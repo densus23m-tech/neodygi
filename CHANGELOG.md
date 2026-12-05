@@ -4,7 +4,19 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.0.4 — 2026-12-05 17:42 WIB *(Aktif Sekarang)*
+## v3.0.5 — 2026-12-05 17:49 WIB *(Aktif Sekarang)*
+**Fokus:** Restart serentak **100% anti-gagal** (`ResolveVmrunPath` x86/x64 + fallback `DiscoverAllVmxPaths` + fallback `reset hard` jika `soft` gagal + laporan hasil live ke `ALERTS WA`) + pemicu update VM serentak untuk verifikasi live.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `76d004892d24022fa83e3663e85b1f79e7780293500af709d2fa107d0e3f3178`
+  - Auto-cari `vmrun.exe` di `Program Files (x86)` maupun `Program Files`.
+  - Jika `vmrun -T ws list` mengembalikan 0 padahal `vmware-vmx` menyala, otomatis fallback ke `DiscoverAllVmxPaths`.
+  - Jika `vmrun reset soft` gagal, otomatis fallback ke `reset hard`, lalu kirim laporan hasil `VM_RESTART_DONE` (`X/Y VM berhasil`) ke Google Sheet.
+- **VM (`VMQueueAgent.exe`)** — SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00`
+  - Cap versi startup `v3.0.5` (Zero-Polling + Pause Macro saat update + Auto-Room Server/PW) sehingga memicu update & restart serentak di seluruh VM.
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.4 — 2026-12-05 17:42 WIB (Commit `169eeae`)
 **Fokus:** Restart semua VM **serentak/paralel** (jeda 0,5 detik saja, total ~14 detik untuk 27 VM) saat ada update `VMQueueAgent.exe` / Macro — tidak lagi menunggu bergantian 12 detik/VM.
 - **Host (`HostSheetBridge.exe`)** — SHA256: `3873ee709d02e4717f304285d51929fcd4dab21a30857de3499a1fd80b67375f`
   - `RestartAllRunningVmsStaggered` mengirim perintah `vmrun reset soft` secara paralel ke semua VM (jeda 500ms antar thread), jauh lebih cepat.
