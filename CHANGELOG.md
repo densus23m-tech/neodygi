@@ -4,7 +4,17 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.1.0 — 2026-12-05 18:10 WIB *(Aktif Sekarang — Arsitektur Final Bersih)*
+## v3.1.1 — 2026-12-05 18:15 WIB *(Aktif Sekarang)*
+**Fokus:** Perbaikan reliabilitas restart serentak 27–36 VM (**maksimal 4 `vmrun.exe` paralel via `Semaphore(4,4)`** + tunggu penuh hingga selesai) agar IPC VMware Workstation tidak drop/timeout dan **100% seluruh VM (27/27) ter-restart bersih** dalam ~15–20 detik.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `beb07b4b0d72e1d851f85b7968ff8ec70c40014f94f9b633de730aa972df0d08`
+  - Unifikasi `ExecuteVmrunResetBatch` dengan `Semaphore(4,4)` (maks 4 proses `vmrun` serentak, timeout tunggu 120 detik) + fallback `soft → hard` + laporan `VM_RESTART_DONE` (`X/Y VM berhasil`).
+- **VM (`VMQueueAgent.exe`)** — SHA256: `00e51e38489637b40841311fdc09a924376256ac8163f1199c8b6ccfd6d0501f`
+  - Cap versi `v3.1.1` (Startup Gate + Zero-Touch GB).
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.1.0 — 2026-12-05 18:10 WIB (Commit `e9e0323`)
 **Fokus:** Arsitektur tunggal **Startup Gate (5–10 detik awal boot) + 100% Zero-Touch GB + Kendali Restart Presisi dari Host (`vmrun`)**. Menghilangkan semua mekanisme tumpang tindih di dalam VM.
 - **VM (`VMQueueAgent.exe`)** — SHA256: `9ee014910a4e1556b7a92419633d33645501280b4fc707286c4860c97cd01136`
   - **Fase A — Startup Gate (1× saat masuk Windows):** Tutup proses `MacroRecorder` jika keburu buka → selesaikan semua tugas sekali jalan (auto-update EXE, `switch_cmd`, `vm_cmds` 1-VM, rename kode `DATABASE ROOM`, `code_rules`, `vm_flags`, kirim 1× `.pong`) → jalankan ulang script `_Single X-Code AIO` dari Desktop VM → tidur total.
