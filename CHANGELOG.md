@@ -4,7 +4,18 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.1.1 — 2026-12-05 18:15 WIB *(Aktif Sekarang)*
+## v3.1.2 — 2026-12-05 18:18 WIB *(Aktif Sekarang)*
+**Fokus:** Cegah VM nyangkut di layar `Z-Launcher` saat Startup Gate + hapus status `NO_RESPONSE` palsu di `DATABASE KODE` (`PongTimeoutMinutes=0`).
+- **VM (`VMQueueAgent.exe`)** — SHA256: `15a587dd1bac741d423534964707f53fe0c37239c9bd414431b4fdbc38d8863a`
+  - Pada Startup Gate, `StopMacroRecorderProcesses()` ikut menutup `PBLauncher` / `ZLauncher` / `Z-Launcher(ID)` / `PointBlank` yang sempat terbuka setengah di detik awal boot, lalu menjalankan `_Single X-Code AIO` dari Desktop dalam kondisi bersih agar tidak pernah nyangkut di Z-Launcher.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6`
+  - Default `PongTimeoutMinutes = 0` (termasuk clamp min `0` agar tidak ada status `NO_RESPONSE` palsu di mode Zero-Touch GB).
+  - Tetap mencakup perbaikan penuh `LaunchSelfSwap` (retry 15× setelah restart VM selesai) + `Semaphore(4,4)` (27/27 VM restart bersih).
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.1.1 — 2026-12-05 18:15 WIB (Commit `93c9b0b`)
 **Fokus:** Perbaikan reliabilitas restart serentak 27–36 VM (**maksimal 4 `vmrun.exe` paralel via `Semaphore(4,4)`** + tunggu penuh hingga selesai) agar IPC VMware Workstation tidak drop/timeout dan **100% seluruh VM (27/27) ter-restart bersih** dalam ~15–20 detik.
 - **Host (`HostSheetBridge.exe`)** — SHA256: `beb07b4b0d72e1d851f85b7968ff8ec70c40014f94f9b633de730aa972df0d08`
   - Unifikasi `ExecuteVmrunResetBatch` dengan `Semaphore(4,4)` (maks 4 proses `vmrun` serentak, timeout tunggu 120 detik) + fallback `soft → hard` + laporan `VM_RESTART_DONE` (`X/Y VM berhasil`).
