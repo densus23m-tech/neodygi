@@ -4,7 +4,24 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.0.6 — 2026-12-05 18:00 WIB *(Aktif Sekarang)*
+## v3.1.0 — 2026-12-05 18:10 WIB *(Aktif Sekarang — Arsitektur Final Bersih)*
+**Fokus:** Arsitektur tunggal **Startup Gate (5–10 detik awal boot) + 100% Zero-Touch GB + Kendali Restart Presisi dari Host (`vmrun`)**. Menghilangkan semua mekanisme tumpang tindih di dalam VM.
+- **VM (`VMQueueAgent.exe`)** — SHA256: `9ee014910a4e1556b7a92419633d33645501280b4fc707286c4860c97cd01136`
+  - **Fase A — Startup Gate (1× saat masuk Windows):** Tutup proses `MacroRecorder` jika keburu buka → selesaikan semua tugas sekali jalan (auto-update EXE, `switch_cmd`, `vm_cmds` 1-VM, rename kode `DATABASE ROOM`, `code_rules`, `vm_flags`, kirim 1× `.pong`) → jalankan ulang script `_Single X-Code AIO` dari Desktop VM → tidur total.
+  - **Fase B — Selama GB Berjalan:** **100% Zero-Touch** (sama persis seringan versi 3 Desember: 0 akses Shared Folder, 0 ping-pong, 0 cek kode, 0 reboot dari dalam VM; hanya bangun saat muncul popup `"ID telah habis"` untuk tukar `idpw.txt`).
+- **Host (`HostSheetBridge.exe`)** — SHA256: `3d4ae3c6584133be54ff6fe29df4296d55dee66a183335ebd3570cd400159b1f`
+  - Kendali restart penuh & presisi dari PC Host via `vmrun reset` (paralel, fallback `soft → hard`):
+    - Ganti 1 VM (`EXP 100%` / Preemption customer) → restart **hanya 1 VM tersebut**.
+    - Ganti kode/ID di `DATABASE ROOM` → restart **hanya VM di Room yang berubah**.
+    - Update `VMQueueAgent.exe` / Macro / `SwitchCmd` → restart **semua VM serentak**.
+    - Update Host / Watchdog saja → **0 VM di-restart**.
+- **Apps Script (`Code.gs`)**
+  - Dropdown `Aksi Room` disederhanakan menjadi `KODE_REBOOT` dan `GANTI_ID_REBOOT` (setiap perubahan kode/ID langsung dieksekusi bersih lewat restart Host).
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.6 — 2026-12-05 18:00 WIB (Commit `582611b`)
 **Fokus:** Perbaikan krusial `LaunchSelfSwap` di `HostSheetBridge.exe` (tidak lagi balapan dengan restart VM, pakai retry loop 15× sampai EXE lama keluar lalu otomatis menyalakan Host baru).
 - **Host (`HostSheetBridge.exe`)** — SHA256: `2bc9648f9a499c0b6defcb4fcfccc55d990abb385c8d58348123e1dfbba1c54e`
   - `LaunchSelfSwap` dipanggil **tepat sebelum `ExitApp()`** (setelah restart VM selesai), bukan saat download, dan menggunakan retry loop 15× agar `HostSheetBridge.exe` dijamin 100% menyala kembali setelah update gabungan Host + VM.
