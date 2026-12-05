@@ -1,132 +1,141 @@
-# CHANGELOG — VMwareBot (Host, VM, Watchdog & Apps Script)
+# CHANGELOG â€” VMwareBot (Host, VM, Watchdog & Apps Script)
 
 Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk memudahkan pemantauan perubahan maupun **rollback ke versi sebelumnya** jika diperlukan.
 
 ---
 
-## v3.1.3 — 2026-12-05 18:25 WIB *(Aktif Sekarang)*
-**Fokus:** Fix tuntas VM nyangkut di Editor `Jitbit Macro Recorder` / `Z-Launcher` — ikut menutup seluruh proses `StopPB.vbs` + menjalankan Jitbit dengan **`/a` (Auto-Play)** dan jaring pengaman `F3` jika Editor masih terbuka.
-- **VM (`VMQueueAgent.exe`)** — SHA256: `4273c3423e2f2c0a5d068ea3d91349360e8987090629701c23032570c7b0ce04`
+## v3.1.4 â€” 2026-12-05 18:26 WIB *(Aktif Sekarang)*
+**Fokus:** Hapus pengiriman tombol `F3` setelah membuka Macro di Startup Gate (karena saat dibuka langsung otomatis Play â€” mengirim `F3` malah berisiko mem-pause Macro).
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `dbb59f9e4616e6e6e49663185e1ada3aae3f8fcdb49d4a0093a8a97b1c2ecc8c`
+  - Setelah Startup Gate selesai (StopPB + MacroRecorder kill â†’ update/kode/ID â†’ lapor `.pong`), cukup jalankan `MacroRecorder.exe /a` (atau shortcut Desktop) **tanpa menekan `F3`**, lalu langsung masuk **100% Zero-Touch GB**.
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6`
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.1.3 â€” 2026-12-05 18:25 WIB (Commit `e8b3f3a`)
+**Fokus:** Fix tuntas VM nyangkut di Editor `Jitbit Macro Recorder` / `Z-Launcher` â€” ikut menutup seluruh proses `StopPB.vbs` + menjalankan Jitbit dengan **`/a` (Auto-Play)** dan jaring pengaman `F3` jika Editor masih terbuka.
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `4273c3423e2f2c0a5d068ea3d91349360e8987090629701c23032570c7b0ce04`
   - Pada Startup Gate, tutup bersih seluruh proses dari `StopPB.vbs` (`PointBlank`, `ZLauncher`, `CB`, `notepad`, `WerFault`) + `MacroRecorder` sebelum memproses update/kode/ID.
   - Selesai Startup Gate: jalankan `MacroRecorder.exe /a "Z:\Documents\_Single X-Code AIO.mcr"` (Auto-Play langsung tanpa nyangkut di Editor), plus cek 2,5 detik kemudian: jika jendela `"Jitbit Macro Recorder"` Editor masih terlihat, otomatis fokus & tekan `F3` (Play).
-  - Setelah Macro berjalan → masuk 100% Zero-Touch GB (tidur total).
-- **Host (`HostSheetBridge.exe`)** — SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6` *(sama dengan v3.1.2 — Host tetap online 100% dan langsung me-restart 27/27 VM paralel 4 jalur)*
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+  - Setelah Macro berjalan â†’ masuk 100% Zero-Touch GB (tidur total).
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6` *(sama dengan v3.1.2 â€” Host tetap online 100% dan langsung me-restart 27/27 VM paralel 4 jalur)*
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.1.2 — 2026-12-05 18:18 WIB (Commit `3cec9e2`)
+## v3.1.2 â€” 2026-12-05 18:18 WIB (Commit `3cec9e2`)
 **Fokus:** Cegah VM nyangkut di layar `Z-Launcher` saat Startup Gate + hapus status `NO_RESPONSE` palsu di `DATABASE KODE` (`PongTimeoutMinutes=0`).
-- **VM (`VMQueueAgent.exe`)** — SHA256: `15a587dd1bac741d423534964707f53fe0c37239c9bd414431b4fdbc38d8863a`
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `15a587dd1bac741d423534964707f53fe0c37239c9bd414431b4fdbc38d8863a`
   - Pada Startup Gate, `StopMacroRecorderProcesses()` ikut menutup `PBLauncher` / `ZLauncher` / `Z-Launcher(ID)` / `PointBlank` yang sempat terbuka setengah di detik awal boot, lalu menjalankan `_Single X-Code AIO` dari Desktop dalam kondisi bersih agar tidak pernah nyangkut di Z-Launcher.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6`
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6`
   - Default `PongTimeoutMinutes = 0` (termasuk clamp min `0` agar tidak ada status `NO_RESPONSE` palsu di mode Zero-Touch GB).
-  - Tetap mencakup perbaikan penuh `LaunchSelfSwap` (retry 15× setelah restart VM selesai) + `Semaphore(4,4)` (27/27 VM restart bersih).
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+  - Tetap mencakup perbaikan penuh `LaunchSelfSwap` (retry 15Ã— setelah restart VM selesai) + `Semaphore(4,4)` (27/27 VM restart bersih).
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.1.1 — 2026-12-05 18:15 WIB (Commit `93c9b0b`)
-**Fokus:** Perbaikan reliabilitas restart serentak 27–36 VM (**maksimal 4 `vmrun.exe` paralel via `Semaphore(4,4)`** + tunggu penuh hingga selesai) agar IPC VMware Workstation tidak drop/timeout dan **100% seluruh VM (27/27) ter-restart bersih** dalam ~15–20 detik.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `beb07b4b0d72e1d851f85b7968ff8ec70c40014f94f9b633de730aa972df0d08`
-  - Unifikasi `ExecuteVmrunResetBatch` dengan `Semaphore(4,4)` (maks 4 proses `vmrun` serentak, timeout tunggu 120 detik) + fallback `soft → hard` + laporan `VM_RESTART_DONE` (`X/Y VM berhasil`).
-- **VM (`VMQueueAgent.exe`)** — SHA256: `00e51e38489637b40841311fdc09a924376256ac8163f1199c8b6ccfd6d0501f`
+## v3.1.1 â€” 2026-12-05 18:15 WIB (Commit `93c9b0b`)
+**Fokus:** Perbaikan reliabilitas restart serentak 27â€“36 VM (**maksimal 4 `vmrun.exe` paralel via `Semaphore(4,4)`** + tunggu penuh hingga selesai) agar IPC VMware Workstation tidak drop/timeout dan **100% seluruh VM (27/27) ter-restart bersih** dalam ~15â€“20 detik.
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `beb07b4b0d72e1d851f85b7968ff8ec70c40014f94f9b633de730aa972df0d08`
+  - Unifikasi `ExecuteVmrunResetBatch` dengan `Semaphore(4,4)` (maks 4 proses `vmrun` serentak, timeout tunggu 120 detik) + fallback `soft â†’ hard` + laporan `VM_RESTART_DONE` (`X/Y VM berhasil`).
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `00e51e38489637b40841311fdc09a924376256ac8163f1199c8b6ccfd6d0501f`
   - Cap versi `v3.1.1` (Startup Gate + Zero-Touch GB).
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.1.0 — 2026-12-05 18:10 WIB (Commit `e9e0323`)
-**Fokus:** Arsitektur tunggal **Startup Gate (5–10 detik awal boot) + 100% Zero-Touch GB + Kendali Restart Presisi dari Host (`vmrun`)**. Menghilangkan semua mekanisme tumpang tindih di dalam VM.
-- **VM (`VMQueueAgent.exe`)** — SHA256: `9ee014910a4e1556b7a92419633d33645501280b4fc707286c4860c97cd01136`
-  - **Fase A — Startup Gate (1× saat masuk Windows):** Tutup proses `MacroRecorder` jika keburu buka → selesaikan semua tugas sekali jalan (auto-update EXE, `switch_cmd`, `vm_cmds` 1-VM, rename kode `DATABASE ROOM`, `code_rules`, `vm_flags`, kirim 1× `.pong`) → jalankan ulang script `_Single X-Code AIO` dari Desktop VM → tidur total.
-  - **Fase B — Selama GB Berjalan:** **100% Zero-Touch** (sama persis seringan versi 3 Desember: 0 akses Shared Folder, 0 ping-pong, 0 cek kode, 0 reboot dari dalam VM; hanya bangun saat muncul popup `"ID telah habis"` untuk tukar `idpw.txt`).
-- **Host (`HostSheetBridge.exe`)** — SHA256: `3d4ae3c6584133be54ff6fe29df4296d55dee66a183335ebd3570cd400159b1f`
-  - Kendali restart penuh & presisi dari PC Host via `vmrun reset` (paralel, fallback `soft → hard`):
-    - Ganti 1 VM (`EXP 100%` / Preemption customer) → restart **hanya 1 VM tersebut**.
-    - Ganti kode/ID di `DATABASE ROOM` → restart **hanya VM di Room yang berubah**.
-    - Update `VMQueueAgent.exe` / Macro / `SwitchCmd` → restart **semua VM serentak**.
-    - Update Host / Watchdog saja → **0 VM di-restart**.
+## v3.1.0 â€” 2026-12-05 18:10 WIB (Commit `e9e0323`)
+**Fokus:** Arsitektur tunggal **Startup Gate (5â€“10 detik awal boot) + 100% Zero-Touch GB + Kendali Restart Presisi dari Host (`vmrun`)**. Menghilangkan semua mekanisme tumpang tindih di dalam VM.
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `9ee014910a4e1556b7a92419633d33645501280b4fc707286c4860c97cd01136`
+  - **Fase A â€” Startup Gate (1Ã— saat masuk Windows):** Tutup proses `MacroRecorder` jika keburu buka â†’ selesaikan semua tugas sekali jalan (auto-update EXE, `switch_cmd`, `vm_cmds` 1-VM, rename kode `DATABASE ROOM`, `code_rules`, `vm_flags`, kirim 1Ã— `.pong`) â†’ jalankan ulang script `_Single X-Code AIO` dari Desktop VM â†’ tidur total.
+  - **Fase B â€” Selama GB Berjalan:** **100% Zero-Touch** (sama persis seringan versi 3 Desember: 0 akses Shared Folder, 0 ping-pong, 0 cek kode, 0 reboot dari dalam VM; hanya bangun saat muncul popup `"ID telah habis"` untuk tukar `idpw.txt`).
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `3d4ae3c6584133be54ff6fe29df4296d55dee66a183335ebd3570cd400159b1f`
+  - Kendali restart penuh & presisi dari PC Host via `vmrun reset` (paralel, fallback `soft â†’ hard`):
+    - Ganti 1 VM (`EXP 100%` / Preemption customer) â†’ restart **hanya 1 VM tersebut**.
+    - Ganti kode/ID di `DATABASE ROOM` â†’ restart **hanya VM di Room yang berubah**.
+    - Update `VMQueueAgent.exe` / Macro / `SwitchCmd` â†’ restart **semua VM serentak**.
+    - Update Host / Watchdog saja â†’ **0 VM di-restart**.
 - **Apps Script (`Code.gs`)**
   - Dropdown `Aksi Room` disederhanakan menjadi `KODE_REBOOT` dan `GANTI_ID_REBOOT` (setiap perubahan kode/ID langsung dieksekusi bersih lewat restart Host).
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.6 — 2026-12-05 18:00 WIB (Commit `582611b`)
-**Fokus:** Perbaikan krusial `LaunchSelfSwap` di `HostSheetBridge.exe` (tidak lagi balapan dengan restart VM, pakai retry loop 15× sampai EXE lama keluar lalu otomatis menyalakan Host baru).
-- **Host (`HostSheetBridge.exe`)** — SHA256: `2bc9648f9a499c0b6defcb4fcfccc55d990abb385c8d58348123e1dfbba1c54e`
-  - `LaunchSelfSwap` dipanggil **tepat sebelum `ExitApp()`** (setelah restart VM selesai), bukan saat download, dan menggunakan retry loop 15× agar `HostSheetBridge.exe` dijamin 100% menyala kembali setelah update gabungan Host + VM.
-- **VM (`VMQueueAgent.exe`)** — SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00` *(sama dengan v3.0.5 — update Host saja, VM tidak di-restart)*
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+## v3.0.6 â€” 2026-12-05 18:00 WIB (Commit `582611b`)
+**Fokus:** Perbaikan krusial `LaunchSelfSwap` di `HostSheetBridge.exe` (tidak lagi balapan dengan restart VM, pakai retry loop 15Ã— sampai EXE lama keluar lalu otomatis menyalakan Host baru).
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `2bc9648f9a499c0b6defcb4fcfccc55d990abb385c8d58348123e1dfbba1c54e`
+  - `LaunchSelfSwap` dipanggil **tepat sebelum `ExitApp()`** (setelah restart VM selesai), bukan saat download, dan menggunakan retry loop 15Ã— agar `HostSheetBridge.exe` dijamin 100% menyala kembali setelah update gabungan Host + VM.
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00` *(sama dengan v3.0.5 â€” update Host saja, VM tidak di-restart)*
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.5 — 2026-12-05 17:49 WIB (Commit `74665f7`)
+## v3.0.5 â€” 2026-12-05 17:49 WIB (Commit `74665f7`)
 **Fokus:** Restart serentak **100% anti-gagal** (`ResolveVmrunPath` x86/x64 + fallback `DiscoverAllVmxPaths` + fallback `reset hard` jika `soft` gagal + laporan hasil live ke `ALERTS WA`) + pemicu update VM serentak untuk verifikasi live.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `76d004892d24022fa83e3663e85b1f79e7780293500af709d2fa107d0e3f3178`
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `76d004892d24022fa83e3663e85b1f79e7780293500af709d2fa107d0e3f3178`
   - Auto-cari `vmrun.exe` di `Program Files (x86)` maupun `Program Files`.
   - Jika `vmrun -T ws list` mengembalikan 0 padahal `vmware-vmx` menyala, otomatis fallback ke `DiscoverAllVmxPaths`.
   - Jika `vmrun reset soft` gagal, otomatis fallback ke `reset hard`, lalu kirim laporan hasil `VM_RESTART_DONE` (`X/Y VM berhasil`) ke Google Sheet.
-- **VM (`VMQueueAgent.exe`)** — SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00`
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00`
   - Cap versi startup `v3.0.5` (Zero-Polling + Pause Macro saat update + Auto-Room Server/PW) sehingga memicu update & restart serentak di seluruh VM.
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.4 — 2026-12-05 17:42 WIB (Commit `169eeae`)
-**Fokus:** Restart semua VM **serentak/paralel** (jeda 0,5 detik saja, total ~14 detik untuk 27 VM) saat ada update `VMQueueAgent.exe` / Macro — tidak lagi menunggu bergantian 12 detik/VM.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `3873ee709d02e4717f304285d51929fcd4dab21a30857de3499a1fd80b67375f`
+## v3.0.4 â€” 2026-12-05 17:42 WIB (Commit `169eeae`)
+**Fokus:** Restart semua VM **serentak/paralel** (jeda 0,5 detik saja, total ~14 detik untuk 27 VM) saat ada update `VMQueueAgent.exe` / Macro â€” tidak lagi menunggu bergantian 12 detik/VM.
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `3873ee709d02e4717f304285d51929fcd4dab21a30857de3499a1fd80b67375f`
   - `RestartAllRunningVmsStaggered` mengirim perintah `vmrun reset soft` secara paralel ke semua VM (jeda 500ms antar thread), jauh lebih cepat.
-- **VM (`VMQueueAgent.exe`)** — SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31` *(sama dengan v3.0.3, sehingga update 3.0.3 → 3.0.4 tidak me-restart VM)*
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31` *(sama dengan v3.0.3, sehingga update 3.0.3 â†’ 3.0.4 tidak me-restart VM)*
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.3 — 2026-12-05 17:37 WIB (Commit `e70b9ac`)
-**Fokus:** Startup cepat (5–15 detik) + **Pause Macro (`F3`) otomatis saat ada update `VMQueueAgent.exe`, selesaikan semua tugas startup, lalu Resume Macro (`F3`) lagi!**
-- **VM (`VMQueueAgent.exe`)** — SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31`
-  - Ganti jeda startup 35–75 detik menjadi cek cepat begitu Shared Folder siap (mulai detik ke-5, retry tiap 3 detik maks 45 detik, lalu berhenti total masuk Zero-Polling).
-  - Jika ada update `VMQueueAgent.exe` di Shared Folder: otomatis **Pause Macro (`F3`)** dulu → timpa diri sendiri (`--resume-macro`) → selesaikan `room_configs`/`code_rules`/lapor `.pong` → **Resume Macro (`F3`)** otomatis!
-  - Pada boot normal tanpa update: langsung kirim 1× `.pong` (<0,05 detik) tanpa menghentikan Macro, lalu 0 polling saat GB.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f` *(sama dengan v3.0.2)*
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+## v3.0.3 â€” 2026-12-05 17:37 WIB (Commit `e70b9ac`)
+**Fokus:** Startup cepat (5â€“15 detik) + **Pause Macro (`F3`) otomatis saat ada update `VMQueueAgent.exe`, selesaikan semua tugas startup, lalu Resume Macro (`F3`) lagi!**
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31`
+  - Ganti jeda startup 35â€“75 detik menjadi cek cepat begitu Shared Folder siap (mulai detik ke-5, retry tiap 3 detik maks 45 detik, lalu berhenti total masuk Zero-Polling).
+  - Jika ada update `VMQueueAgent.exe` di Shared Folder: otomatis **Pause Macro (`F3`)** dulu â†’ timpa diri sendiri (`--resume-macro`) â†’ selesaikan `room_configs`/`code_rules`/lapor `.pong` â†’ **Resume Macro (`F3`)** otomatis!
+  - Pada boot normal tanpa update: langsung kirim 1Ã— `.pong` (<0,05 detik) tanpa menghentikan Macro, lalu 0 polling saat GB.
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f` *(sama dengan v3.0.2)*
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.2 — 2026-12-05 17:25 WIB (Commit `f73ccd4`)
+## v3.0.2 â€” 2026-12-05 17:25 WIB (Commit `f73ccd4`)
 **Fokus:** Auto-Restart VM bertahap saat `VMQueueAgent.exe` berubah (tanpa restart VM jika hanya Host/Watchdog yang berubah) + Changelog & panduan rollback.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f`
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f`
   - Tambah flag `RestartVmsOnVmUpdate=true`: jika `VM\VMQueueAgent.exe` mendapat update baru, Host otomatis me-restart semua VM aktif secara bertahap (`StaggerDelaySec`) agar seluruh VM langsung up-to-date.
   - Jika hanya `HostSheetBridge.exe` atau `VMwareWatchdog.exe` yang berubah, **VM tidak di-restart** (PB tetap berjalan normal).
-- **VM (`VMQueueAgent.exe`)** — SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9` *(sama dengan v3.0.1, sehingga update dari 3.0.1 → 3.0.2 tidak me-restart VM)*
-- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9` *(sama dengan v3.0.1, sehingga update dari 3.0.1 â†’ 3.0.2 tidak me-restart VM)*
+- **Watchdog (`VMwareWatchdog.exe`)** â€” SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
 
 ---
 
-## v3.0.1 — 2026-12-05 17:21 WIB (Commit `bf2ca72`)
+## v3.0.1 â€” 2026-12-05 17:21 WIB (Commit `bf2ca72`)
 **Fokus:** Mode **Zero-Polling saat GB** (hilangkan potensi DC bergantian) + Auto-deteksi Room dari Server & Password + Integrasi GB Customer (DYGI V6 & BOT-EXP).
-- **VM (`VMQueueAgent.exe`)** — SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9`
+- **VM (`VMQueueAgent.exe`)** â€” SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9`
   - Default `PingPongIntervalSeconds=0`: **0 akses Shared Folder (HGFS) saat PB sedang GB**.
-  - Lapor kode `C:\` & Room dilakukan **1× saat startup VM** (jeda acak 35–75 detik setelah boot + cek auto-update) **dan tiap kali selesai rotasi ID**.
-  - Auto-deteksi Room langsung dari **Server + Channel + Password** (contoh: `BUNDIR JOB training 016 PW97 ...` → `training-016-pw97`), tidak perlu tag `room1`–`room4` manual.
-  - Dukungan penuh `ProcessTargetedVmCommandIfPending` (`queue\vm_cmds\<VM>.cmd`) untuk ganti ID **hanya 1 VM** (saat EXP customer ≥ 100% atau preemption antrean customer).
+  - Lapor kode `C:\` & Room dilakukan **1Ã— saat startup VM** (jeda acak 35â€“75 detik setelah boot + cek auto-update) **dan tiap kali selesai rotasi ID**.
+  - Auto-deteksi Room langsung dari **Server + Channel + Password** (contoh: `BUNDIR JOB training 016 PW97 ...` â†’ `training-016-pw97`), tidak perlu tag `room1`â€“`room4` manual.
+  - Dukungan penuh `ProcessTargetedVmCommandIfPending` (`queue\vm_cmds\<VM>.cmd`) untuk ganti ID **hanya 1 VM** (saat EXP customer â‰¥ 100% atau preemption antrean customer).
   - Semua fitur ubah kode (`DATABASE ROOM`, `ATURAN KODE`, `SwitchCmd`) tetap berjalan penuh saat rotasi ID & startup.
-- **Host (`HostSheetBridge.exe`)** — SHA256: `7c2a060d29c9b9969ab53d26002f3f69a3a9d9031cb20fc06cc67e05bad4c79b`
+- **Host (`HostSheetBridge.exe`)** â€” SHA256: `7c2a060d29c9b9969ab53d26002f3f69a3a9d9031cb20fc06cc67e05bad4c79b`
   - Default `PongTimeoutMinutes=0` (tidak ada alert `VM_NO_RESPONSE` palsu pada mode Zero-Polling).
   - Teruskan `room` & `modeGb` ke Apps Script saat rotasi ID, serta tulis `queue\vm_cmds\<VM>.cmd` untuk perintah per-VM.
 - **Apps Script (`Code.gs`)**
   - Auto-daftar PC baru di `CONFIG PC` (`ensurePcInConfigSheet_`).
-  - Auto-rangkum kode `C:\` semua VM → 1 baris per Room di `DATABASE ROOM` (Kode JOB, Kode TB, `ModeGB`).
+  - Auto-rangkum kode `C:\` semua VM â†’ 1 baris per Room di `DATABASE ROOM` (Kode JOB, Kode TB, `ModeGB`).
   - Integrasi `ANTRIAN JOKI GB` (DYGI V6): `CUSTOMER_FIRST` / `CUSTOMER_ONLY`, auto-isi `PROSES GB EXP CHAR`, deteksi `REALISASI >= 100%` (ganti 1 VM + tulis `CHAR DONE`), auto-preemption tarik balik ID ternak ke Baris 2 `[PRIORITAS]` saat antrean customer masuk.
 
 ---
 
-## v2.2.0 — 2026-12-05 (Commit `797a11b`)
+## v2.2.0 â€” 2026-12-05 (Commit `797a11b`)
 **Fokus:** Rilis stabil pertama Auto-Update GitHub (Zero-Touch Host-only monitoring, Watchdog `#32770` strict filter, Pipeline 4 tahap + `OUT CLAN` FIFO).
 - Monitoring Host-only tanpa WMI / `Process.Responding` / CPU polling / `*.lck`.
 - Watchdog filter ketat kelas `#32770` + fix filter `.vmxf`.
-- Pipeline `GO V2 → OUT CLAN → GO D1 → GO M1/B1 → GB TITLE (+ QC QuickChange.txt) → STOK BARU`.
+- Pipeline `GO V2 â†’ OUT CLAN â†’ GO D1 â†’ GO M1/B1 â†’ GB TITLE (+ QC QuickChange.txt) â†’ STOK BARU`.
 
 ---
 
@@ -138,5 +147,5 @@ Jika sewaktu-waktu ingin kembali ke versi sebelumnya (misalnya ke commit `bf2ca7
    git commit -m "Rollback ke <VERSI>"
    git push origin main
    ```
-2. Di Google Sheet `PB Pipeline 80PC` → tab **`CONFIG PC`**, ubah `AppVersion` ke nomor baru (misal `3.0.1-rollback`).
-3. Semua PC Host otomatis mengunduh & kembali ke binary versi tersebut dalam ≤5 menit.
+2. Di Google Sheet `PB Pipeline 80PC` â†’ tab **`CONFIG PC`**, ubah `AppVersion` ke nomor baru (misal `3.0.1-rollback`).
+3. Semua PC Host otomatis mengunduh & kembali ke binary versi tersebut dalam â‰¤5 menit.
