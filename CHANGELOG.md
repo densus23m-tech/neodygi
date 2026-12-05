@@ -4,7 +4,18 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.1.2 — 2026-12-05 18:18 WIB *(Aktif Sekarang)*
+## v3.1.3 — 2026-12-05 18:25 WIB *(Aktif Sekarang)*
+**Fokus:** Fix tuntas VM nyangkut di Editor `Jitbit Macro Recorder` / `Z-Launcher` — ikut menutup seluruh proses `StopPB.vbs` + menjalankan Jitbit dengan **`/a` (Auto-Play)** dan jaring pengaman `F3` jika Editor masih terbuka.
+- **VM (`VMQueueAgent.exe`)** — SHA256: `4273c3423e2f2c0a5d068ea3d91349360e8987090629701c23032570c7b0ce04`
+  - Pada Startup Gate, tutup bersih seluruh proses dari `StopPB.vbs` (`PointBlank`, `ZLauncher`, `CB`, `notepad`, `WerFault`) + `MacroRecorder` sebelum memproses update/kode/ID.
+  - Selesai Startup Gate: jalankan `MacroRecorder.exe /a "Z:\Documents\_Single X-Code AIO.mcr"` (Auto-Play langsung tanpa nyangkut di Editor), plus cek 2,5 detik kemudian: jika jendela `"Jitbit Macro Recorder"` Editor masih terlihat, otomatis fokus & tekan `F3` (Play).
+  - Setelah Macro berjalan → masuk 100% Zero-Touch GB (tidur total).
+- **Host (`HostSheetBridge.exe`)** — SHA256: `407d42524a14635c8120f14e6e3a50ef0a47c537791ced9e6fa5d1dfb913a2b6` *(sama dengan v3.1.2 — Host tetap online 100% dan langsung me-restart 27/27 VM paralel 4 jalur)*
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.1.2 — 2026-12-05 18:18 WIB (Commit `3cec9e2`)
 **Fokus:** Cegah VM nyangkut di layar `Z-Launcher` saat Startup Gate + hapus status `NO_RESPONSE` palsu di `DATABASE KODE` (`PongTimeoutMinutes=0`).
 - **VM (`VMQueueAgent.exe`)** — SHA256: `15a587dd1bac741d423534964707f53fe0c37239c9bd414431b4fdbc38d8863a`
   - Pada Startup Gate, `StopMacroRecorderProcesses()` ikut menutup `PBLauncher` / `ZLauncher` / `Z-Launcher(ID)` / `PointBlank` yang sempat terbuka setengah di detik awal boot, lalu menjalankan `_Single X-Code AIO` dari Desktop dalam kondisi bersih agar tidak pernah nyangkut di Z-Launcher.
