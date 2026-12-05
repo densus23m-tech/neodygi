@@ -4,7 +4,16 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.0.3 — 2026-12-05 17:37 WIB *(Aktif Sekarang)*
+## v3.0.4 — 2026-12-05 17:42 WIB *(Aktif Sekarang)*
+**Fokus:** Restart semua VM **serentak/paralel** (jeda 0,5 detik saja, total ~14 detik untuk 27 VM) saat ada update `VMQueueAgent.exe` / Macro — tidak lagi menunggu bergantian 12 detik/VM.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `3873ee709d02e4717f304285d51929fcd4dab21a30857de3499a1fd80b67375f`
+  - `RestartAllRunningVmsStaggered` mengirim perintah `vmrun reset soft` secara paralel ke semua VM (jeda 500ms antar thread), jauh lebih cepat.
+- **VM (`VMQueueAgent.exe`)** — SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31` *(sama dengan v3.0.3, sehingga update 3.0.3 → 3.0.4 tidak me-restart VM)*
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.3 — 2026-12-05 17:37 WIB (Commit `e70b9ac`)
 **Fokus:** Startup cepat (5–15 detik) + **Pause Macro (`F3`) otomatis saat ada update `VMQueueAgent.exe`, selesaikan semua tugas startup, lalu Resume Macro (`F3`) lagi!**
 - **VM (`VMQueueAgent.exe`)** — SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31`
   - Ganti jeda startup 35–75 detik menjadi cek cepat begitu Shared Folder siap (mulai detik ke-5, retry tiap 3 detik maks 45 detik, lalu berhenti total masuk Zero-Polling).
