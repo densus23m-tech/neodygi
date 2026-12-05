@@ -4,7 +4,18 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.0.2 — 2026-12-05 17:25 WIB *(Aktif Sekarang)*
+## v3.0.3 — 2026-12-05 17:37 WIB *(Aktif Sekarang)*
+**Fokus:** Startup cepat (5–15 detik) + **Pause Macro (`F3`) otomatis saat ada update `VMQueueAgent.exe`, selesaikan semua tugas startup, lalu Resume Macro (`F3`) lagi!**
+- **VM (`VMQueueAgent.exe`)** — SHA256: `08fd9e066be5668ae87a2b5c0b0259c1c059ff87bc031e11f8c861138b87bf31`
+  - Ganti jeda startup 35–75 detik menjadi cek cepat begitu Shared Folder siap (mulai detik ke-5, retry tiap 3 detik maks 45 detik, lalu berhenti total masuk Zero-Polling).
+  - Jika ada update `VMQueueAgent.exe` di Shared Folder: otomatis **Pause Macro (`F3`)** dulu → timpa diri sendiri (`--resume-macro`) → selesaikan `room_configs`/`code_rules`/lapor `.pong` → **Resume Macro (`F3`)** otomatis!
+  - Pada boot normal tanpa update: langsung kirim 1× `.pong` (<0,05 detik) tanpa menghentikan Macro, lalu 0 polling saat GB.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f` *(sama dengan v3.0.2)*
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.2 — 2026-12-05 17:25 WIB (Commit `f73ccd4`)
 **Fokus:** Auto-Restart VM bertahap saat `VMQueueAgent.exe` berubah (tanpa restart VM jika hanya Host/Watchdog yang berubah) + Changelog & panduan rollback.
 - **Host (`HostSheetBridge.exe`)** — SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f`
   - Tambah flag `RestartVmsOnVmUpdate=true`: jika `VM\VMQueueAgent.exe` mendapat update baru, Host otomatis me-restart semua VM aktif secara bertahap (`StaggerDelaySec`) agar seluruh VM langsung up-to-date.
