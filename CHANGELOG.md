@@ -1,0 +1,52 @@
+# CHANGELOG — VMwareBot (Host, VM, Watchdog & Apps Script)
+
+Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk memudahkan pemantauan perubahan maupun **rollback ke versi sebelumnya** jika diperlukan.
+
+---
+
+## v3.0.2 — 2026-12-05 17:25 WIB *(Aktif Sekarang)*
+**Fokus:** Auto-Restart VM bertahap saat `VMQueueAgent.exe` berubah (tanpa restart VM jika hanya Host/Watchdog yang berubah) + Changelog & panduan rollback.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `cb988dbe732dcd8e261620d7ac1f3276646d8d5eb1863b851d11ddace12eaf8f`
+  - Tambah flag `RestartVmsOnVmUpdate=true`: jika `VM\VMQueueAgent.exe` mendapat update baru, Host otomatis me-restart semua VM aktif secara bertahap (`StaggerDelaySec`) agar seluruh VM langsung up-to-date.
+  - Jika hanya `HostSheetBridge.exe` atau `VMwareWatchdog.exe` yang berubah, **VM tidak di-restart** (PB tetap berjalan normal).
+- **VM (`VMQueueAgent.exe`)** — SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9` *(sama dengan v3.0.1, sehingga update dari 3.0.1 → 3.0.2 tidak me-restart VM)*
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.1 — 2026-12-05 17:21 WIB (Commit `bf2ca72`)
+**Fokus:** Mode **Zero-Polling saat GB** (hilangkan potensi DC bergantian) + Auto-deteksi Room dari Server & Password + Integrasi GB Customer (DYGI V6 & BOT-EXP).
+- **VM (`VMQueueAgent.exe`)** — SHA256: `6b084c6b8797456cc3e438dee355e55a5a6355d0857bf1aaea11ced0a0df69e9`
+  - Default `PingPongIntervalSeconds=0`: **0 akses Shared Folder (HGFS) saat PB sedang GB**.
+  - Lapor kode `C:\` & Room dilakukan **1× saat startup VM** (jeda acak 35–75 detik setelah boot + cek auto-update) **dan tiap kali selesai rotasi ID**.
+  - Auto-deteksi Room langsung dari **Server + Channel + Password** (contoh: `BUNDIR JOB training 016 PW97 ...` → `training-016-pw97`), tidak perlu tag `room1`–`room4` manual.
+  - Dukungan penuh `ProcessTargetedVmCommandIfPending` (`queue\vm_cmds\<VM>.cmd`) untuk ganti ID **hanya 1 VM** (saat EXP customer ≥ 100% atau preemption antrean customer).
+  - Semua fitur ubah kode (`DATABASE ROOM`, `ATURAN KODE`, `SwitchCmd`) tetap berjalan penuh saat rotasi ID & startup.
+- **Host (`HostSheetBridge.exe`)** — SHA256: `7c2a060d29c9b9969ab53d26002f3f69a3a9d9031cb20fc06cc67e05bad4c79b`
+  - Default `PongTimeoutMinutes=0` (tidak ada alert `VM_NO_RESPONSE` palsu pada mode Zero-Polling).
+  - Teruskan `room` & `modeGb` ke Apps Script saat rotasi ID, serta tulis `queue\vm_cmds\<VM>.cmd` untuk perintah per-VM.
+- **Apps Script (`Code.gs`)**
+  - Auto-daftar PC baru di `CONFIG PC` (`ensurePcInConfigSheet_`).
+  - Auto-rangkum kode `C:\` semua VM → 1 baris per Room di `DATABASE ROOM` (Kode JOB, Kode TB, `ModeGB`).
+  - Integrasi `ANTRIAN JOKI GB` (DYGI V6): `CUSTOMER_FIRST` / `CUSTOMER_ONLY`, auto-isi `PROSES GB EXP CHAR`, deteksi `REALISASI >= 100%` (ganti 1 VM + tulis `CHAR DONE`), auto-preemption tarik balik ID ternak ke Baris 2 `[PRIORITAS]` saat antrean customer masuk.
+
+---
+
+## v2.2.0 — 2026-12-05 (Commit `797a11b`)
+**Fokus:** Rilis stabil pertama Auto-Update GitHub (Zero-Touch Host-only monitoring, Watchdog `#32770` strict filter, Pipeline 4 tahap + `OUT CLAN` FIFO).
+- Monitoring Host-only tanpa WMI / `Process.Responding` / CPU polling / `*.lck`.
+- Watchdog filter ketat kelas `#32770` + fix filter `.vmxf`.
+- Pipeline `GO V2 → OUT CLAN → GO D1 → GO M1/B1 → GB TITLE (+ QC QuickChange.txt) → STOK BARU`.
+
+---
+
+## Cara Rollback (Kembali ke Versi Sebelumnya)
+Jika sewaktu-waktu ingin kembali ke versi sebelumnya (misalnya ke commit `bf2ca72` atau `797a11b`):
+1. Di PC Admin, buka PowerShell di folder `C:\Users\PC LANA\.gemini\antigravity\scratch\vmwarebot-updates` lalu jalankan:
+   ```powershell
+   git checkout <KODE_COMMIT> -- Host VM Watchdog manifest.ini
+   git commit -m "Rollback ke <VERSI>"
+   git push origin main
+   ```
+2. Di Google Sheet `PB Pipeline 80PC` → tab **`CONFIG PC`**, ubah `AppVersion` ke nomor baru (misal `3.0.1-rollback`).
+3. Semua PC Host otomatis mengunduh & kembali ke binary versi tersebut dalam ≤5 menit.
