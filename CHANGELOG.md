@@ -4,7 +4,16 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.0.5 — 2026-12-05 17:49 WIB *(Aktif Sekarang)*
+## v3.0.6 — 2026-12-05 18:00 WIB *(Aktif Sekarang)*
+**Fokus:** Perbaikan krusial `LaunchSelfSwap` di `HostSheetBridge.exe` (tidak lagi balapan dengan restart VM, pakai retry loop 15× sampai EXE lama keluar lalu otomatis menyalakan Host baru).
+- **Host (`HostSheetBridge.exe`)** — SHA256: `2bc9648f9a499c0b6defcb4fcfccc55d990abb385c8d58348123e1dfbba1c54e`
+  - `LaunchSelfSwap` dipanggil **tepat sebelum `ExitApp()`** (setelah restart VM selesai), bukan saat download, dan menggunakan retry loop 15× agar `HostSheetBridge.exe` dijamin 100% menyala kembali setelah update gabungan Host + VM.
+- **VM (`VMQueueAgent.exe`)** — SHA256: `1b6c13efdd072b9fbd6acaf400ee134d017cf69d89fb68dc14874fcbeeb6be00` *(sama dengan v3.0.5 — update Host saja, VM tidak di-restart)*
+- **Watchdog (`VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.0.5 — 2026-12-05 17:49 WIB (Commit `74665f7`)
 **Fokus:** Restart serentak **100% anti-gagal** (`ResolveVmrunPath` x86/x64 + fallback `DiscoverAllVmxPaths` + fallback `reset hard` jika `soft` gagal + laporan hasil live ke `ALERTS WA`) + pemicu update VM serentak untuk verifikasi live.
 - **Host (`HostSheetBridge.exe`)** — SHA256: `76d004892d24022fa83e3663e85b1f79e7780293500af709d2fa107d0e3f3178`
   - Auto-cari `vmrun.exe` di `Program Files (x86)` maupun `Program Files`.
