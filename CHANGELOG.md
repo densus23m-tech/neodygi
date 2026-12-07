@@ -4,6 +4,16 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.4.8 (Canary — Khusus PC TES `TESS` / `DESKTOP-PCLPLTL`) — 2026-12-07 20:33 WIB
+**Fokus:** Auto-Solve Patroli AI (Opsi A) — menambahkan rule otomatis di `VMwareWatchdog.exe` untuk popup VMware Workstation baru yang tertangkap di `LOG NOTIF VMWARE` (`BELUM ADA RULE` pada `TESS`, `18:41:32 WIB`).
+- **Watchdog (`canary/VMwareWatchdog.exe`)** — SHA256: `98bffe6655c982cd7b4f26710ec2fb8423a5a158fbb465d00572f271a8fb2348`
+  - Rule baru: Popup **`"Taking ownership of this virtual machine failed"`** (*"The virtual machine is in use by an application on your host computer"*, tombol **`OK`**) → otomatis klik **`OK`** secara aman (tanpa menghapus `.lck` dan tanpa mematikan VM yang sedang berjalan).
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `207ef09a242143694286fd52415dede65275e6490d4a7d89fe986e3cb362d24f` *(tidak berubah dari v3.4.7)*
+- **VM (`canary/VMQueueAgent.exe`)** — SHA256: `86a558e9d6c7235b68cbbc301176e2e7eab83a7a1e917c1dfeece72de2b4e3ce` *(tidak berubah dari v3.4.7 — 0 VM di-restart saat auto-update!)*
+- **Status Rollout:** Canary via `manifest_test.ini` (`manifest.ini` & baris `DEFAULT` produksi tetap di `v3.4.7`).
+
+---
+
 ## v3.4.3 (Produksi Aktif Semua PC) — 2026-12-07 16:53 WIB
 **Fokus:** Urutan Rapi & Buka Tab Lebih Dulu untuk PC 4 Room (36 VM / 2 Jendela VMware Workstation) — 0 VM di-restart saat auto-update!
 - **Host (`Host/HostSheetBridge.exe`)** — SHA256: `33abe8357d4922bcb2c7bf8a13c494becd67577d4a6c8c0e8918c32162f1f2cb`
