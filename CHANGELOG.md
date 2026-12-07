@@ -4,6 +4,16 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.4.2 (Produksi Aktif Semua PC) — 2026-12-07 16:16 WIB
+**Fokus:** Auto-Fix tuntas popup **`Failed to lock the file`** / **`Module 'Disk' power on failed`** pada VM Linked Clone (`-cl1.vmdk`) pasca PC tiba-tiba restart/mati lampu — 0 VM di-restart saat auto-update!
+- **Host (`Host/HostSheetBridge.exe`)** — SHA256: `f0982365cfece68ea3214e75d87dee848dc1481856f0c5ca4ebfc367da2dbe50`
+  - **Pembersihan `.lck` Yatim Hingga Folder Base/Master VM (`CleanupOrphanLocksForVms`):** Saat 0 `vmware-vmx.exe` berjalan (PC baru restart), otomatis menghapus folder & file `*.lck` di seluruh folder VM target **termasuk seluruh folder sibling/induk Linked Clone** di direktori `Virtual Machines` sebelum menyalakan VM.
+- **Watchdog (`Watchdog/VMwareWatchdog.exe`)** — SHA256: `af0dd4846c83a5c7c541f393c77552c32eba28ab1b4778acd735df2011de5e12`
+  - **Auto-Solve `Failed to lock the file` / `Module 'Disk' power on failed`:** Otomatis membaca path `.vmdk` dari dialog error, membersihkan `*.lck` yatim di folder VM + folder `parentFileNameHint` (Base VM), lalu klik **`OK`** agar tidak nyangkut di layar.
+- **VM (`VM/VMQueueAgent.exe`)** — SHA256: `f738844bd4b17b1ba5a2ce4bf6de7f8b7c52ed907976b6c1137836cd0b79466a` *(tidak berubah dari v3.4.1 — 0 VM di-restart!)*.
+
+---
+
 ## v3.4.1 (Canary — Khusus PC TES `PC-01`) — 2026-12-07 15:45 WIB
 **Fokus:** Detektor DC Berulang Zero-Touch (`C:\Ssc\LogPB.txt`) + Auto-Split 2 Jendela VMware untuk PC 4 Room (36 VM / batas 29 tab VMware 12) + seluruh fitur Phase 2 (`v3.4.0`).
 - **VM (`canary/VMQueueAgent.exe`)** — SHA256: `f738844bd4b17b1ba5a2ce4bf6de7f8b7c52ed907976b6c1137836cd0b79466a`
