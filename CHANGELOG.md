@@ -14,6 +14,22 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.6.0 (Produksi Stabil — Audit Menyeluruh Anti-Hapus `idpw.txt` & Anti-Nabrak) — 2026-12-07 21:46 WIB
+**Fokus:** Audit & perbaikan tuntas seluruh celah kehilangan `idpw.txt`, salah lapor "Stok Kosong", bentrok boot 36 VM, dan double-take.
+- **Host (`Host/HostSheetBridge.exe`)** — SHA256: `04c9e8fc7998f70abd93206102743187d66682ac8999dedc6bc015d24109ee19`
+  - **Protokol Status Akurat (`OK` / `PAUSED` / `TB_RESTORE` / `EMPTY`):** Tidak lagi salah mengirim `Status=EMPTY` saat `Auto Ambil ID = TIDAK` (`paused: true`) atau saat VM `TB` di-skip (`tbSkipped: true`).
+  - **Gelombang Bertahap Anti-SSD Penuh:** Start & Restart VM berjalan per **6 VM** dengan **jeda 12 detik antar gelombang** (menghilangkan *boot storm* SSD pada PC 36 VM).
+  - **Anti-Double-Take 5 Menit/VM**, **Auto-Split 2 Jendela Urut `inventory.vmls`** (buka tab per 6 VM), **Auto-Fix `.lck` Linked Clone Base VM**, **Fix `ResolveVmName` Chrome Remote Desktop**, serta **Manual `REOPEN_TABS`** + tools `BUKA_ULANG_TAB_VMWARE.bat`.
+- **VM (`VM/VMQueueAgent.exe`)** — SHA256: `2729f5606b5569f7821d1c77809531eee5dc1636f5fcb5a8a579101ea2c30f68`
+  - **Aturan Besi Anti-Hapus `C:\ID\idpw.txt`:** `WriteEmptyIdpw` kini memblokir keras penimpaan jika masih ada baris `idpb:` aktif, jika status `PAUSED` / `TB_RESTORE`, atau jika bukan benar-benar `Status=EMPTY` di 4 fungsi (`ProcessNotification`, `SwitchCmd`, `TargetedVmCmd`, `RoomConfig`). Otomatis backup ke `C:\ID\idpw.last_backup.txt` sebelum menulis ulang.
+  - **Startup Pasif Murni (0% kill Macro/Z-Launcher)** + **Auto-Solve `MacroRecorder.exe - System Error (0xc0000005)` & Reopen Script**.
+  - **VM TB 2-Tahap:** Tidak pernah ambil stok JOB; percobaan ke-1 ubah `id_Kelar`/`id_ERROR` → `idpb:` + OK + F3; jika terulang <30 menit kirim alert WA `TB_ID_ERROR` (digabung di laporan 30 menit).
+  - **Self-Update Anti-Hilang:** `Environment.Exit(0)` + `_vm_self_swap.bat` (`taskkill` + `copy /y` 20×) + Mutex retry 30× (15 detik) + `ResponseTimeoutMs=180000` (3 menit).
+- **Installer (`Host/SetupEngine.ps1`):** Bersihkan `queue\switch_cmd.txt` & `.req`/`.resp` basi sebelum install baru, reset bertahap per 6 VM (jeda 10s), tunggu hingga 110 detik untuk 36 VM.
+- **Watchdog (`Watchdog/VMwareWatchdog.exe`)** — SHA256: `3cf4a3222d8792526287a08a478e66e50e498d6d1ca9339a51257e0fc7a7be58` (auto-solve `Take Ownership`, `I Copied It`, `Failed to lock` + `.lck` cleanup, `Too many concurrent operations`).
+
+---
+
 ## v3.4.3 (Produksi Aktif Semua PC) — 2026-12-07 16:53 WIB
 **Fokus:** Urutan Rapi & Buka Tab Lebih Dulu untuk PC 4 Room (36 VM / 2 Jendela VMware Workstation) — 0 VM di-restart saat auto-update!
 - **Host (`Host/HostSheetBridge.exe`)** — SHA256: `33abe8357d4922bcb2c7bf8a13c494becd67577d4a6c8c0e8918c32162f1f2cb`
