@@ -4,6 +4,20 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.4.0 (Canary — Khusus PC TES `PC-01`) — 2026-12-07 14:52 WIB
+**Fokus:** Phase 2 — Auto-Check Website Point Blank ID (`pointblank.id/news/page`) + Auto-Update `C:\Zepetto\PointBlank\PBLauncher.exe` Pasca Maintenance Selasa (tanpa bergantung pada user!) + Host Auto-Recovery VM Mati Mendadak (`>= 10 menit`, cooldown 30 menit).
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `c407b2a1738116325f242b90b243cda86bc576d08353d942afde0b900765118e`
+  - **Perintah `MT_RESUME:<YYYYMMDD>` (Anti-Loop 1× per Selasa):**
+    - Jika `C:\Zepetto\PointBlank\PBLauncher.exe` ada di Host: buka launcher → pantau `PBLauncher.log` (`UPDATER_STATE_PATCH_END`, klik aman tombol `UPDATE` saat `PATCH_COMMAND_WAIT`, auto-retry 5 menit hingga 6× jika `UPDATER_STATE_FAIL`/server masih MT) → tutup `PBLauncher.exe` → otomatis nyalakan semua VM aktif dari snapshot!
+    - Jika `PBLauncher.exe` tidak ada di Host (PB di dalam VM): otomatis lewati update Host → langsung nyalakan semua VM aktif agar auto-update di dalam VM!
+  - **Host Auto-Recovery VM Mati (`CheckAndRecoverMissingVms`):** Jika VM nyala < snapshot selama ≥ 10 menit di luar jam MT Selasa, otomatis menyalakan hanya VM yang hilang (cooldown 30 menit).
+- **Bot WA (`BotWA\bot.js` + `INSTALL_AUTOSTART_BOTWA.bat`):**
+  - Auto-cek website `pointblank.id` tiap 5 menit di hari Selasa (`07:00–12:00 WIB`) + fallback `10:05 WIB` → otomatis picu `MT_RESUME` & lapor WA.
+  - Perintah baru: `!cekmt`, `!mtselesai [PC]`, `!reboot <PC>`, `!startvm <PC>`, `!rename <Lama> <Baru>`, `!help`, plus Auto-Report `08:00 & 20:00 WIB` dan template ringkas stok per stage.
+- **Status Rollout:** Canary khusus `PC-01` (`manifest_test.ini`), produksi tetap di `v3.3.1` sampai acc rollout.
+
+---
+
 ## v3.3.1 (Produksi Aktif Semua PC) — 2026-12-07 13:48 WIB
 **Fokus:** Promosi Produksi penuh setelah lulus seluruh tes live di PC TES (`TESS`) — All-in-One Setup 1-Klik (`VMwareBot_SETUP_1KLIK.bat`), SmartBoot pasca restart PC (≤3 menit, snapshot VM aktif anti VM cadangan, mode `gui` paralel cepat, tahan MT Selasa `05:00–10:00 WIB`), Auto-WIB (`SE Asia Standard Time`), Watchdog Auto-Solve (`Take Ownership` & `I Copied It`), Auto-Nama Google Remote Desktop (`host.json` dengan konversi rapi `|` → `-`), serta kontrol remote `RENAME_PC:<nama>` / `REBOOT_HOST:<id>` / `START_ALL_VMS` dari `CONFIG PC`. Heartbeat kembali normal **5 menit** untuk efisiensi 80 PC.
 - **Host (`Host/HostSheetBridge.exe`)** — SHA256: `2c8eed629482fd24f0c0623888f05179eddad8bf4fb01dffc67e4af14d0718f8`
