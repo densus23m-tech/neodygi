@@ -4,6 +4,15 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.3.1 (Produksi Aktif Semua PC) — 2026-12-07 13:48 WIB
+**Fokus:** Promosi Produksi penuh setelah lulus seluruh tes live di PC TES (`TESS`) — All-in-One Setup 1-Klik (`VMwareBot_SETUP_1KLIK.bat`), SmartBoot pasca restart PC (≤3 menit, snapshot VM aktif anti VM cadangan, mode `gui` paralel cepat, tahan MT Selasa `05:00–10:00 WIB`), Auto-WIB (`SE Asia Standard Time`), Watchdog Auto-Solve (`Take Ownership` & `I Copied It`), Auto-Nama Google Remote Desktop (`host.json` dengan konversi rapi `|` → `-`), serta kontrol remote `RENAME_PC:<nama>` / `REBOOT_HOST:<id>` / `START_ALL_VMS` dari `CONFIG PC`. Heartbeat kembali normal **5 menit** untuk efisiensi 80 PC.
+- **Host (`Host/HostSheetBridge.exe`)** — SHA256: `2c8eed629482fd24f0c0623888f05179eddad8bf4fb01dffc67e4af14d0718f8`
+- **Watchdog (`Watchdog/VMwareWatchdog.exe`)** — SHA256: `fb6236a316f069a32f9bf5d1d2082ef7d3ace3bde51a3544de521dbc570b7dc4`
+- **VM (`VM/VMQueueAgent.exe`)** — SHA256: `02e437f417d331bc0a1a5fde00a08031429f7a271a7a544783087f1d7468fa49` *(0 VM di-restart saat rollout `v3.3.1` dari `v3.1.8`!)*
+- **Rollback cepat:** Kembalikan `manifest.ini` ke commit `71e7d8d` (`v3.1.8`) dan ubah `CONFIG PC!J2` ke `v3.1.8`.
+
+---
+
 ## v3.2.1 (Canary — Khusus PC TES `DESKTOP-PCLPLTL`) — 2026-12-07 12:10 WIB
 **Fokus:** Auto-Solve perdana dari patroli `LOG NOTIF VMWARE` — menambahkan 2 rule otomatis di `VMwareWatchdog.exe` untuk 2 popup VMware nyata yang tertangkap (`BELUM ADA RULE`).
 - **Watchdog (`canary/VMwareWatchdog.exe`)** — SHA256: `fb6236a316f069a32f9bf5d1d2082ef7d3ace3bde51a3544de521dbc570b7dc4`
