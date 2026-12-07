@@ -4,6 +4,17 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.4.3 (Produksi Aktif Semua PC) — 2026-12-07 16:53 WIB
+**Fokus:** Urutan Rapi & Buka Tab Lebih Dulu untuk PC 4 Room (36 VM / 2 Jendela VMware Workstation) — 0 VM di-restart saat auto-update!
+- **Host (`Host/HostSheetBridge.exe`)** — SHA256: `33abe8357d4922bcb2c7bf8a13c494becd67577d4a6c8c0e8918c32162f1f2cb`
+  - **Urutan Folder Library (`inventory.vmls`) + Natural Sort:** Membaca pembagian folder Library VMware (misal `VM KE 1` & `VM KE 2`, atau `1` & `2`) + natural numeric sort (`VM 1..27`, `VM 28..36`) sehingga tidak pernah acak antar jendela.
+  - **Buka Tab Dulu → Baru Power-On (Jendela 1 dulu, lalu Jendela 2):**
+    1. Membuka seluruh tab Jendela 1 (`VM KE 1` / 27 VM) secara berurutan via `vmware.exe` → jeda 4 detik agar posisi GUI tertata rapi → menyalakan seluruh VM Jendela 1.
+    2. Lanjut membuka Jendela 2 terpisah (`vmware.exe -n`) dengan seluruh tab `VM KE 2` (9 VM) secara berurutan → jeda 4 detik → menyalakan seluruh VM Jendela 2.
+- **VM & Watchdog:** Tidak berubah dari `v3.4.2` (0 VM di-restart saat rollout).
+
+---
+
 ## v3.4.2 (Produksi Aktif Semua PC) — 2026-12-07 16:16 WIB
 **Fokus:** Auto-Fix tuntas popup **`Failed to lock the file`** / **`Module 'Disk' power on failed`** pada VM Linked Clone (`-cl1.vmdk`) pasca PC tiba-tiba restart/mati lampu — 0 VM di-restart saat auto-update!
 - **Host (`Host/HostSheetBridge.exe`)** — SHA256: `f0982365cfece68ea3214e75d87dee848dc1481856f0c5ca4ebfc367da2dbe50`
