@@ -4,7 +4,28 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
-## v3.1.4 â€” 2026-12-05 18:26 WIB *(Aktif Sekarang)*
+## v3.2.0 (Canary — Khusus PC TES `DESKTOP-PCLPLTL`) — 2026-12-07 11:52 WIB
+**Fokus:** Smart Boot Auto-Start VM saat PC baru restart (≤ 3 menit uptime, anti nyalain VM cadangan, mode `gui` paralel cepat, tahan MT Selasa `05:00–10:00` WIB) + Pengaman auto-restore `_Single X-Code AIO.mcr` + installer 1-klik `AUTO_INSTALL_VM_1KLIK.bat`.
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `bffd33a38fd4296546b52d33eb852378ac92e6654164dc9481cf8dfb823ff613`
+  - **Deteksi Restart PC Akurat (`<= 180 detik`):** Pakai Win32 `GetTickCount64()` + `last_autostart_boot.txt` (tidak pernah salah jalan saat auto-update / restart aplikasi).
+  - **Snapshot VM Aktif (`Host\active_vms_snapshot.txt`):** Otomatis mencatat daftar `.vmx` yang benar-benar sedang menyala (`vmrun list`) saat PC sehat; VM cadangan yang mati 100% tidak pernah ikut dinyalakan. Fallback: hanya tab terbuka di `VMware\preferences.ini`.
+  - **Auto-Start Bersamaan Mode `gui`:** Bersihkan folder `*.lck` yatim saat 0 VM jalan → nyalakan semua VM target secara paralel cepat (`Semaphore(4,4)`) + 1× Retry Pass → lapor ke `ALERTS WA`.
+  - **Tahan Maintenance Selasa (`05:00–10:00` WIB):** Jika PC restart di jam MT Selasa, auto-start ditahan & lapor `BOOT_MT_HOLD`.
+  - **Crash-Recovery Swap MCR:** Jika PC mati di tengah proses `AUTO_INSTALL_VM_1KLIK.bat`, Host otomatis mengembalikan `_Single X-Code AIO.mcr` asli dari `Backup_MCR_Asli\`.
+- **Installer Baru:** `AUTO_INSTALL_VM_1KLIK.bat` — Otomatis backup & pindah `_Single X-Code AIO.mcr` → pasang `Install_VMwareBot.mcr` → restart semua VM (4 paralel) → tunggu 60 detik → kembalikan file asli + verifikasi >10 KB → restart semua VM untuk GB normal.
+- **Status Rollout:** Canary via `manifest_test.ini` khusus `DESKTOP-PCLPLTL` (`manifest.ini` produksi tetap di `v3.1.8`).
+
+---
+
+## v3.1.8 (Produksi Aktif Semua PC) — 2026-12-05 19:35 WIB (Commit `71e7d8d`)
+**Fokus:** Stabilitas penuh 5 tes live (`reset hard` 4 paralel, hapus `/a` & `F3`, auto-detect Room tanpa tag manual, 100% Zero-Touch GB).
+- **Host (`Host/HostSheetBridge.exe`)** — SHA256: `d6d93d5a14f79d82dc7e778df8c42cfb85b136d5e863c04371426aa06a2e062f`
+- **VM (`VM/VMQueueAgent.exe`)** — SHA256: `02e437f417d331bc0a1a5fde00a08031429f7a271a7a544783087f1d7468fa49`
+- **Watchdog (`Watchdog/VMwareWatchdog.exe`)** — SHA256: `4480a825caba8cfb4439e1d43d3a4ee929fbef2507580a4a6dc9ddf964251f91`
+
+---
+
+## v3.1.4 â€” 2026-12-05 18:26 WIB
 **Fokus:** Hapus pengiriman tombol `F3` setelah membuka Macro di Startup Gate (karena saat dibuka langsung otomatis Play â€” mengirim `F3` malah berisiko mem-pause Macro).
 - **VM (`VMQueueAgent.exe`)** â€” SHA256: `dbb59f9e4616e6e6e49663185e1ada3aae3f8fcdb49d4a0093a8a97b1c2ecc8c`
   - Setelah Startup Gate selesai (StopPB + MacroRecorder kill â†’ update/kode/ID â†’ lapor `.pong`), cukup jalankan `MacroRecorder.exe /a` (atau shortcut Desktop) **tanpa menekan `F3`**, lalu langsung masuk **100% Zero-Touch GB**.
