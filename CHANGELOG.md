@@ -4,6 +4,17 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.4.1 (Canary — Khusus PC TES `PC-01`) — 2026-12-07 15:45 WIB
+**Fokus:** Detektor DC Berulang Zero-Touch (`C:\Ssc\LogPB.txt`) + Auto-Split 2 Jendela VMware untuk PC 4 Room (36 VM / batas 29 tab VMware 12) + seluruh fitur Phase 2 (`v3.4.0`).
+- **VM (`canary/VMQueueAgent.exe`)** — SHA256: `f738844bd4b17b1ba5a2ce4bf6de7f8b7c52ed907976b6c1137836cd0b79466a`
+  - **Passive LogPB DC-Loop Watcher (`C:\Ssc\LogPB.txt`):** Memakai `FileSystemWatcher` lokal 100% pasif **HANYA saat `PointBlank.exe` TIDAK berjalan** (sebelum PB mulai — 0% CPU/disk/Shared Folder saat gameplay!). Jika `id_Login:` yang sama muncul **≥ 3× dalam 30 menit**, menulis sinyal ringan `queue\alerts\dc_<SafeId>.dcloop` (cooldown 30 menit per VM).
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `a990d218bc0b20d349399bd5e9578b4fc9fc461b14e9a8fdc92c60be679b060b`
+  - **DC-Loop 30-Min Aggregator (`IngestDcLoopAlerts`):** Mengumpulkan semua sinyal `.dcloop` dari VM di PC yang sama dalam rolling window 30 menit dan mengirim 1 laporan ringkas ke WA/Dashboard: `PC 1 - 3 ID DC Berulang kali ( VM 1, VM 2, VM 3 )` (cooldown 15 menit).
+  - **36-VM (4-Room) 2-Window VMware Auto-Split (`StartVmxBatchParallel`):** Jika target VM > 27 (batas hard 29 tab per jendela di VMware Workstation 12), otomatis membagi: Jendela 1 = 27 VM pertama (`vmrun start gui`), Jendela 2 = sisa VM (VM 28–36) dibuka lewat `vmware.exe -n -x` (jendela baru terpisah).
+- **Status Rollout:** Canary khusus `PC-01` (`manifest_test.ini`), produksi tetap di `v3.3.1` sampai acc rollout.
+
+---
+
 ## v3.4.0 (Canary — Khusus PC TES `PC-01`) — 2026-12-07 14:52 WIB
 **Fokus:** Phase 2 — Auto-Check Website Point Blank ID (`pointblank.id/news/page`) + Auto-Update `C:\Zepetto\PointBlank\PBLauncher.exe` Pasca Maintenance Selasa (tanpa bergantung pada user!) + Host Auto-Recovery VM Mati Mendadak (`>= 10 menit`, cooldown 30 menit).
 - **Host (`canary/HostSheetBridge.exe`)** — SHA256: `c407b2a1738116325f242b90b243cda86bc576d08353d942afde0b900765118e`
