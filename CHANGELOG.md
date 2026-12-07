@@ -4,6 +4,17 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.2.1 (Canary — Khusus PC TES `DESKTOP-PCLPLTL`) — 2026-12-07 12:10 WIB
+**Fokus:** Auto-Solve perdana dari patroli `LOG NOTIF VMWARE` — menambahkan 2 rule otomatis di `VMwareWatchdog.exe` untuk 2 popup VMware nyata yang tertangkap (`BELUM ADA RULE`).
+- **Watchdog (`canary/VMwareWatchdog.exe`)** — SHA256: `fb6236a316f069a32f9bf5d1d2082ef7d3ace3bde51a3544de521dbc570b7dc4`
+  - Rule 1: Popup **`"This virtual machine appears to be in use"`** → otomatis klik **`Take Ownership`** (tanpa mematikan VM).
+  - Rule 2: Popup **`"This virtual machine might have been moved or copied"`** → otomatis klik **`I Copied It`** (tanpa mematikan VM).
+  - Filter ketat `#32770` + proses/judul VMware tetap dipertahankan 100%.
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `bffd33a38fd4296546b52d33eb852378ac92e6654164dc9481cf8dfb823ff613` *(sama dengan v3.2.0)*
+- **Status Rollout:** Canary khusus `DESKTOP-PCLPLTL` (`manifest.ini` produksi tetap di `v3.1.8`).
+
+---
+
 ## v3.2.0 (Canary — Khusus PC TES `DESKTOP-PCLPLTL`) — 2026-12-07 11:52 WIB
 **Fokus:** Smart Boot Auto-Start VM saat PC baru restart (≤ 3 menit uptime, anti nyalain VM cadangan, mode `gui` paralel cepat, tahan MT Selasa `05:00–10:00` WIB) + Pengaman auto-restore `_Single X-Code AIO.mcr` + installer 1-klik `AUTO_INSTALL_VM_1KLIK.bat`.
 - **Host (`canary/HostSheetBridge.exe`)** — SHA256: `bffd33a38fd4296546b52d33eb852378ac92e6654164dc9481cf8dfb823ff613`
