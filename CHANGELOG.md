@@ -4,6 +4,17 @@ Catatan resmi setiap versi rilis di repository `densus23m-tech/neodygi` untuk me
 
 ---
 
+## v3.6.1 (Canary — Khusus PC TES `TESS`) — 2026-12-08 07:33 WIB
+**Fokus:** Auto-Solve Patroli AI (Opsi A) — perbaikan sinkronisasi `WatchdogSha256` di `manifest_test.ini` + auto-recover & diagnostik akurat `TB_ID_ERROR` di `VMQueueAgent.exe`.
+- **VM (`canary/VMQueueAgent.exe`)** — SHA256: `34cde386295adeced70fb0f35cb427aec04e23440e642aba2afa741a3739530c`
+  - **`RestoreTbIdpwAndResume` Auto-Recover & Diagnostik TB:** Fallback baca `sampleId` dari baris `idpb:` jika tidak ada `id_Kelar:`/`id_ERROR:`, auto-recover `idpw.txt` dari `idpw.last_backup.txt` bila file `idpw.txt` TB sempat terhapus, dan kirim pesan WA yang jelas jika `idpw.txt` TB benar-benar kosong (tanpa looping tekan OK/F3).
+- **Watchdog (`canary/VMwareWatchdog.exe`)** — SHA256: `98bffe6655c982cd7b4f26710ec2fb8423a5a158fbb465d00572f271a8fb2348`
+  - Sinkronkan `WatchdogSha256` di `manifest_test.ini` yang sempat tertinggal pada `v3.6.0` agar rule auto-dismiss **`"Taking ownership of this virtual machine failed"`** (`OK`) aktif di Canary `TESS`.
+- **Host (`canary/HostSheetBridge.exe`)** — SHA256: `04c9e8fc7998f70abd93206102743187d66682ac8999dedc6bc015d24109ee19` *(sama dengan v3.6.0)*
+- **Status Rollout:** Canary via `manifest_test.ini` (`RestartVmsOnVmUpdate=false` — **0 VM di-restart**; `manifest.ini` & baris `DEFAULT` produksi tetap di `v3.6.0`).
+
+---
+
 ## v3.4.8 (Canary — Khusus PC TES `TESS` / `DESKTOP-PCLPLTL`) — 2026-12-07 20:33 WIB
 **Fokus:** Auto-Solve Patroli AI (Opsi A) — menambahkan rule otomatis di `VMwareWatchdog.exe` untuk popup VMware Workstation baru yang tertangkap di `LOG NOTIF VMWARE` (`BELUM ADA RULE` pada `TESS`, `18:41:32 WIB`).
 - **Watchdog (`canary/VMwareWatchdog.exe`)** — SHA256: `98bffe6655c982cd7b4f26710ec2fb8423a5a158fbb465d00572f271a8fb2348`
