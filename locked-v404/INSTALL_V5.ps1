@@ -15,7 +15,7 @@ $WD_DIR = Join-Path $INSTALL_DIR "Watchdog"
 $QUEUE_DIR = Join-Path $INSTALL_DIR "queue"
 
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "  PB BOT INSTALLER v4.0.6-LOCKED (METODE SWAP MACRO + UNLOCK VMRUN)" -ForegroundColor Cyan
+Write-Host "  PB BOT INSTALLER v4.0.7-LOCKED (METODE SWAP MACRO + UNLOCK VMRUN)" -ForegroundColor Cyan
 Write-Host "  1. Host v4.0.5 (5s Instan, AutoUpdate DIKUNCI, Auto ID = TIDAK)" -ForegroundColor Cyan
 Write-Host "  2. Install VMQueueAgent v3.9.3 + Buka vmrun + Fix id_Kelar->idpb" -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
@@ -51,7 +51,7 @@ function Fetch-File($remoteName, $destPath) {
     }
 }
 
-Fetch-File "HostSheetBridge_v406.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
+Fetch-File "HostSheetBridge_v407.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
 Fetch-File "VMQueueAgent.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
 Fetch-File "VMwareWatchdog.exe" (Join-Path $WD_DIR "VMwareWatchdog.exe")
 Fetch-File "install_autostart.bat" (Join-Path $VM_DIR "install_autostart.bat")
@@ -141,9 +141,9 @@ $lnk.Arguments = "--noupdate"
 $lnk.Save()
 Write-Host "[OK] Auto-start Windows dipasang." -ForegroundColor Green
 
-# Jalankan HostSheetBridge v4.0.6-LOCKED
+# Jalankan HostSheetBridge v4.0.7-LOCKED
 Start-Process -FilePath (Join-Path $HOST_DIR "HostSheetBridge.exe") -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
-Write-Host "[OK] HostSheetBridge v4.0.6-LOCKED (Instan 5s) berjalan untuk '$PcName'!" -ForegroundColor Green
+Write-Host "[OK] HostSheetBridge v4.0.7-LOCKED (Instan 5s) berjalan untuk '$PcName'!" -ForegroundColor Green
 
 # Jalankan metode lama yang sudah TERBUKTI 100% berhasil (auto_install_vms.ps1 -> swap makro sementara)
 if (-not $SkipVmInstall) {
@@ -151,4 +151,5 @@ if (-not $SkipVmInstall) {
     Write-Host "[VM INSTALL] Menjalankan auto_install_vms.ps1 (Swap Makro Sementara + Unlock vmrun + Fix idpb)..." -ForegroundColor Cyan
     & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
 }
+
 
