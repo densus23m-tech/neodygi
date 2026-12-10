@@ -147,6 +147,21 @@ if (-not $SkipVmInstall) {
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
     if ($vmrun) {
+        function Invoke-VmrunRaw([string]$argLine, [int]$timeoutMs = 20000) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = $argLine
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $out = $p.StandardOutput.ReadToEnd()
+            $err = $p.StandardError.ReadToEnd()
+            $p.WaitForExit($timeoutMs) | Out-Null
+            return ($out + " " + $err).Trim()
+        }
+
         $vms = (& $vmrun -T ws list 2>&1) | Where-Object { $_ -match '\.vmx$' }
         if ($vms.Count -gt 0) {
             Write-Host ""
@@ -157,14 +172,14 @@ if (-not $SkipVmInstall) {
             foreach ($vmx in $vms) {
                 $vName = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
                 try {
-                    & $vmrun -T ws -gu Administrator -gp "" createDirectoryInGuest "$vmx" "C:\VMQueueAgent" 2>$null | Out-Null
-                    & $vmrun -T ws -gu Administrator -gp "" runProgramInGuest "$vmx" -noWait "C:\Windows\System32\taskkill.exe" /F /IM VMQueueAgent.exe 2>$null | Out-Null
-                    Start-Sleep -Milliseconds 300
-                    $o1 = & $vmrun -T ws -gu Administrator -gp "" copyFileFromHostToGuest "$vmx" "$vmExeLocal" "C:\VMQueueAgent\VMQueueAgent.exe" 2>&1
-                    $o2 = & $vmrun -T ws -gu Administrator -gp "" copyFileFromHostToGuest "$vmx" "$vmCfgLocal" "C:\VMQueueAgent\config.ini" 2>&1
-                    & $vmrun -T ws -gu Administrator -gp "" runProgramInGuest "$vmx" -noWait "C:\Windows\System32\reg.exe" add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v VMQueueAgent /t REG_SZ /d "\"C:\VMQueueAgent\VMQueueAgent.exe\"" /f 2>$null | Out-Null
-                    & $vmrun -T ws -gu Administrator -gp "" runProgramInGuest "$vmx" -activeWindow -interactive -noWait "C:\VMQueueAgent\VMQueueAgent.exe" 2>$null | Out-Null
-                    if (($o1 -join " ") -notmatch "Error:") {
+                    Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" createDirectoryInGuest `"$vmx`" `"C:\VMQueueAgent`"" 10000 | Out-Null
+                    Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" -noWait `"C:\Windows\System32\taskkill.exe`" /F /IM VMQueueAgent.exe" 8000 | Out-Null
+                    Start-Sleep -Milliseconds 350
+                    $o1 = Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$vmExeLocal`" `"C:\VMQueueAgent\VMQueueAgent.exe`"" 15000
+                    $o2 = Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$vmCfgLocal`" `"C:\VMQueueAgent\config.ini`"" 15000
+                    Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" -noWait `"C:\Windows\System32\reg.exe`" add `"HKCU\Software\Microsoft\Windows\CurrentVersion\Run`" /v VMQueueAgent /t REG_SZ /d `"\`"C:\VMQueueAgent\VMQueueAgent.exe\`"`" /f" 10000 | Out-Null
+                    Invoke-VmrunRaw "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" -activeWindow -interactive -noWait `"C:\VMQueueAgent\VMQueueAgent.exe`"" 10000 | Out-Null
+                    if ($o1 -notmatch "Error:") {
                         $okVm++
                         Write-Host "  [OK] $vName" -ForegroundColor Green
                     } else {
