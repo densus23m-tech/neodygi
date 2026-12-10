@@ -23,9 +23,9 @@ copy /y "%SRC_VM%\VMQueueAgent.exe" "%DST_VM%\VMQueueAgent.exe" >nul
 copy /y "%SRC_VM%\install_autostart.bat" "%DST_VM%\install_autostart.bat" >nul
 if not exist "%DST_VM%\config.ini" copy /y "%SRC_VM%\config.ini" "%DST_VM%\config.ini" >nul
 
-:: 3. Sekalian kembalikan id_Kelar / id_ERROR -> idpb: di C:\ID\idpw.txt (aman untuk MT dadakan)
+:: 3. Sekalian kembalikan id_Kelar / id_ERROR -> idpb: di C:\ID\idpw.txt (UTF-8 tanpa BOM, aman untuk Win7 & makro)
 if exist "C:\ID\idpw.txt" (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='C:\ID\idpw.txt'; $lines=Get-Content $p -Encoding UTF8; $out=@(); $seen=@{}; foreach($l in $lines){ $t=$l.Trim(); if(!$t){continue}; $f=$l -replace '^\s*(id_Kelar|id_ERROR|id_RED|id_MINPOIN|id_NoNick)\s*:?\s*','idpb:	'; $sp=($f.Trim() -split '\s+'); $k=if($sp.Length -ge 2){$sp[1].ToLower()}else{$f.Trim().ToLower()}; if(!$seen.ContainsKey($k)){ $seen[$k]=$true; $out+=$f } }; if($out.Count -gt 0){ Set-Content -Path $p -Value $out -Encoding UTF8 }" >nul 2>&1
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='C:\ID\idpw.txt'; $lines=[System.IO.File]::ReadAllLines($p); $out=New-Object System.Collections.Generic.List[string]; $seen=@{}; foreach($l in $lines){ $t=$l.Trim(); if(!$t){continue}; $f=$l -replace '^\s*(id_Kelar|id_ERROR|id_RED|id_MINPOIN|id_NoNick)\s*:?\s*','idpb:	'; $sp=($f.Trim() -split '\s+'); $k=if($sp.Length -ge 2){$sp[1].ToLower()}else{$f.Trim().ToLower()}; if(!$seen.ContainsKey($k)){ $seen[$k]=$true; $out.Add($f) } }; if($out.Count -gt 0){ [System.IO.File]::WriteAllLines($p, $out.ToArray(), (New-Object System.Text.UTF8Encoding($false))) }" >nul 2>&1
 )
 
 if /i "%~1"=="--from-macro" (
