@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$PcName = "",
     [switch]$SkipVmInstall
 )
@@ -14,7 +14,7 @@ $WD_DIR = Join-Path $INSTALL_DIR "Watchdog"
 $QUEUE_DIR = Join-Path $INSTALL_DIR "queue"
 
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "  PB BOT INSTALLER v4.0.4-LOCKED (AUTO-UPDATE DIKUNCI / AMAN)" -ForegroundColor Cyan
+Write-Host "  PB BOT INSTALLER v4.0.5-LOCKED (INSTAN 5s) (AUTO-UPDATE DIKUNCI / AMAN)" -ForegroundColor Cyan
 Write-Host "  Mode: Pantau + Fix id_Kelar->idpb + ZLauncher MT (Auto ID=OFF)" -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
@@ -49,7 +49,7 @@ function Fetch-Bin($name, $dest) {
     }
 }
 
-Fetch-Bin "HostSheetBridge.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
+Fetch-Bin "HostSheetBridge_v405.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
 Fetch-Bin "VMQueueAgent.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
 Fetch-Bin "VMwareWatchdog.exe" (Join-Path $WD_DIR "VMwareWatchdog.exe")
 
@@ -76,8 +76,8 @@ UpdateCheckMinutes=0
 
 [Monitoring]
 Enabled=true
-HeartbeatMinutes=5
-SampleSeconds=300
+HeartbeatMinutes=1
+SampleSeconds=60
 NoRotationMinutes=0
 AlertCooldownMinutes=30
 PongTimeoutMinutes=0
@@ -137,7 +137,7 @@ Write-Host "[OK] Auto-start Windows dipasang." -ForegroundColor Green
 
 # Jalankan HostSheetBridge (dengan --noupdate)
 Start-Process -FilePath (Join-Path $HOST_DIR "HostSheetBridge.exe") -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
-Write-Host "[OK] HostSheetBridge v4.0.4-LOCKED berjalan! Dalam ~10 detik PC '$PcName' muncul AKTIF di Spreadsheet & Dashboard." -ForegroundColor Green
+Write-Host "[OK] HostSheetBridge v4.0.5-LOCKED (INSTAN 5s) berjalan! Dalam ~10 detik PC '$PcName' muncul AKTIF di Spreadsheet & Dashboard." -ForegroundColor Green
 
 # Opsional: Deploy VMQueueAgent ke seluruh VM yang sedang nyala via vmrun (0 restart!)
 if (-not $SkipVmInstall) {
@@ -198,7 +198,8 @@ if (-not $SkipVmInstall) {
 
 Write-Host ""
 Write-Host "================================================================" -ForegroundColor Green
-Write-Host "  INSTALASI SELESAI! PC: $PcName (v4.0.4-LOCKED)" -ForegroundColor Green
+Write-Host "  INSTALASI SELESAI! PC: $PcName (v4.0.5-LOCKED (INSTAN 5s))" -ForegroundColor Green
 Write-Host "  - Versi DIKUNCI (tidak akan auto-update)" -ForegroundColor Green
 Write-Host "  - Auto Ambil ID = TIDAK (aman, khusus pantau & fix MT)" -ForegroundColor Green
 Write-Host "================================================================" -ForegroundColor Green
+
