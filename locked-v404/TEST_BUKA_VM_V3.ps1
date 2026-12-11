@@ -612,9 +612,15 @@ public static class VmNativeOpenerV3
         }
 
         IntPtr h2 = IntPtr.Zero;
-        if (need2Win && !string.IsNullOrEmpty(f2))
+            if (need2Win && !string.IsNullOrEmpty(f2))
         {
-            Console.WriteLine("\n[5/6] JENDELA 2: Membuka jendela baru (-n) untuk Folder '" + f2 + "' (" + f2c + " VM)...");
+            Console.WriteLine("\n[5/6] Jeda aman 45 detik setelah Jendela 1 Power On (mencegah code 6 di VM 36)...");
+            for (int g = 45; g > 0; g -= 5)
+            {
+                if (g == 45 || g % 15 == 0 || g <= 5) Console.WriteLine("      sisa jeda antar jendela " + g + " detik...");
+                Thread.Sleep(Math.Min(5, g) * 1000);
+            }
+            Console.WriteLine("      Membuka Jendela 2 (-n) untuk Folder '" + f2 + "' (" + f2c + " VM)...");
             HashSet<IntPtr> known = new HashSet<IntPtr>(FindVmwareWindows());
             Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = false });
             for (int w = 0; w < 24; w++)

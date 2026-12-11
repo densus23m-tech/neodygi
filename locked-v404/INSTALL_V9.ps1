@@ -52,7 +52,7 @@ function Fetch-File($remoteName, $destPath) {
     }
 }
 
-Fetch-File "HostSheetBridge_v410.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
+Fetch-File "HostSheetBridge_v411.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
 Fetch-File "VMQueueAgent_v396.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
 Fetch-File "VMwareWatchdog.exe" (Join-Path $WD_DIR "VMwareWatchdog.exe")
 Fetch-File "install_autostart.bat" (Join-Path $VM_DIR "install_autostart.bat")
