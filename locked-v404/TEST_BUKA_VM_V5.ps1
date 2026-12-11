@@ -577,10 +577,22 @@ public static class VmNativeOpenerV5
             }
             while (IsHungAppWindow(frameHwnd)) Thread.Sleep(1000);
 
+            StringBuilder titleSb = new StringBuilder(256);
+            GetWindowText(frameHwnd, titleSb, 256);
+            string curTitle = titleSb.ToString().Trim();
+            bool hasVmTabActive = curTitle.IndexOf(" - VMware Workstation", StringComparison.OrdinalIgnoreCase) > 0;
+            if (hasVmTabActive)
+            {
+                Console.WriteLine("  [CEK TAB] OK! Tab VM aktif terkonfirmasi ('" + curTitle + "') -> lanjut Power On!");
+                break;
+            }
             int openTabs = CountNonHomeTabs(frameHwnd);
-            Console.WriteLine("  [CEK TAB] Terdeteksi " + openTabs + " tab terbuka (target " + vmCount + " VM).");
-            if (openTabs < 0 || openTabs >= Math.Max(2, vmCount / 2) || vmCount <= 2) break;
-            Console.WriteLine("  [RETRY] Tab yang terbuka terlalu sedikit (" + openTabs + ") -> mengulang Open sekali lagi!");
+            if (openTabs > 0 || vmCount <= 1)
+            {
+                Console.WriteLine("  [CEK TAB] OK! Terdeteksi " + openTabs + " tab terbuka -> lanjut Power On!");
+                break;
+            }
+            Console.WriteLine("  [RETRY] Judul masih '" + curTitle + "' (belum ada tab VM aktif) -> mengulang Open sekali lagi!");
         }
 
         Console.WriteLine("  [Step D] Balik ke " + disp + " -> Details View -> Ctrl+A -> Klik Kanan -> Power On!");
