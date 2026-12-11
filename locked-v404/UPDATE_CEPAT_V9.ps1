@@ -62,7 +62,7 @@ function Fetch-File($remoteName, $destPath) {
     Write-Host "  [OK] $remoteName" -ForegroundColor Green
 }
 
-Fetch-File "HostSheetBridge_v412.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
+Fetch-File "HostSheetBridge_v413.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
 Fetch-File "VMQueueAgent_v396.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
 Fetch-File "VMwareWatchdog.exe" (Join-Path $WD_DIR "VMwareWatchdog.exe")
 Fetch-File "install_autostart.bat" (Join-Path $VM_DIR "install_autostart.bat")
