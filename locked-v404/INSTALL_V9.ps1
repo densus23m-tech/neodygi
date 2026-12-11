@@ -138,24 +138,42 @@ $lnk.WorkingDirectory = $HOST_DIR
 $lnk.Arguments = "--noupdate"
 $lnk.Save()
 
+$wdExe = Join-Path $WD_DIR "VMwareWatchdog.exe"
+if (Test-Path $wdExe) {
+    $lnkWd = $wsh.CreateShortcut((Join-Path $startupDir "PB_VMwareWatchdog.lnk"))
+    $lnkWd.TargetPath = $wdExe
+    $lnkWd.WorkingDirectory = $WD_DIR
+    $lnkWd.Save()
+}
+
 $guardBat = Join-Path $HOST_DIR "keepalive_host.vbs"
 $hostExe = Join-Path $HOST_DIR "HostSheetBridge.exe"
 $vbsTxt = @"
 Set wmi = GetObject("winmgmts://./root/cimv2")
+Set sh = CreateObject("WScript.Shell")
 Set procs = wmi.ExecQuery("Select * from Win32_Process Where Name = 'HostSheetBridge.exe'")
 If procs.Count = 0 Then
-  Set sh = CreateObject("WScript.Shell")
   sh.CurrentDirectory = "$HOST_DIR"
   sh.Run """$hostExe"" --noupdate", 1, False
+End If
+Set wdProcs = wmi.ExecQuery("Select * from Win32_Process Where Name = 'VMwareWatchdog.exe'")
+If wdProcs.Count = 0 Then
+  sh.CurrentDirectory = "$WD_DIR"
+  sh.Run """$wdExe""", 1, False
 End If
 "@
 Set-Content -Path $guardBat -Value $vbsTxt -Encoding Ascii
 try {
     & schtasks.exe /Create /TN "PB_HostSheetBridge_Guard" /TR "wscript.exe //B `"$guardBat`"" /SC MINUTE /MO 5 /F 2>$null | Out-Null
-    Write-Host "[OK] Auto-Restart Guard (tiap 5 menit) terpasang." -ForegroundColor Green
+    Write-Host "[OK] Auto-Restart Guard (Host + Watchdog tiap 5 menit) terpasang." -ForegroundColor Green
 } catch {}
 
+Get-Process -Name "VMwareWatchdog" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $hostExe -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
+if (Test-Path $wdExe) {
+    Start-Process -FilePath $wdExe -WorkingDirectory $WD_DIR
+    Write-Host "[OK] VMwareWatchdog.exe ikut berjalan di tray!" -ForegroundColor Green
+}
 Write-Host "[OK] HostSheetBridge v4.1.0-LOCKED berjalan untuk '$PcName'!" -ForegroundColor Green
 
 if (-not $SkipVmInstall) {
