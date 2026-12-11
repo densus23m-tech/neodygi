@@ -27,21 +27,21 @@ function Resolve-Vmrun {
 
 function Reset-VmsParallel {
     param([string]$VmrunExe, [string[]]$VmxList)
-    $jobs = @()
     $ok = 0; $fail = 0
     for ($i = 0; $i -lt $VmxList.Count; $i += 4) {
         $batch = $VmxList[$i..([Math]::Min($i + 3, $VmxList.Count - 1))]
         $procs = @()
         foreach ($vmx in $batch) {
+            # Gunakan SOFT reset dulu agar Windows 7 flush NTFS (anti idpw.txt 0 byte) & vmtoolsd clipboard tetap sehat!
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $VmrunExe
-            $psi.Arguments = "-T ws reset `"$vmx`" hard"
+            $psi.Arguments = "-T ws reset `"$vmx`" soft"
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $procs += [PSCustomObject]@{ Proc = $p; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
+            $procs += [PSCustomObject]@{ Proc = $p; Vmx = $vmx; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
         }
         foreach ($item in $procs) {
             $item.Proc.WaitForExit(20000) | Out-Null
@@ -49,8 +49,15 @@ function Reset-VmsParallel {
             if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') {
                 $ok++
             } else {
-                $fail++
-                Write-Host "    [WARN] Reset gagal: $($item.Name) ($out)" -ForegroundColor Yellow
+                # Fallback hard reset HANYA jika soft reset gagal (VMware Tools belum respon)
+                $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+                $psi2.FileName = $VmrunExe
+                $psi2.Arguments = "-T ws reset `"$($item.Vmx)`" hard"
+                $psi2.UseShellExecute = $false
+                $psi2.CreateNoWindow = $true
+                $p2 = [System.Diagnostics.Process]::Start($psi2)
+                $p2.WaitForExit(15000) | Out-Null
+                if ($p2.ExitCode -eq 0) { $ok++ } else { $fail++; Write-Host "    [WARN] Reset gagal: $($item.Name)" -ForegroundColor Yellow }
             }
         }
     }

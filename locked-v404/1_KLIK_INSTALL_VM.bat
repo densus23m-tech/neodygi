@@ -11,29 +11,33 @@ if not exist "%SRC_VM%\VMQueueAgent.exe" (
     exit /b 1
 )
 
-echo === 1-Klik Install VMQueueAgent v3.9.3 + Unlock vmrun + Fix idpb ===
+echo === 1-Klik Install VMQueueAgent v3.9.4 + Unlock vmrun + Clipboard Guard ===
 if not exist "%DST_VM%" mkdir "%DST_VM%"
 taskkill /im VMQueueAgent.exe /f >nul 2>&1
 
-:: 1. Buka izin vmrun blank password (LimitBlankPasswordUse = 0) agar Host bisa Audit/Fix/X-Ray langsung!
+:: 1. Buka izin vmrun blank password (LimitBlankPasswordUse = 0)
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" /v LimitBlankPasswordUse /t REG_DWORD /d 0 /f >nul 2>&1
 
-:: 2. Copy VMQueueAgent terbaru & config
+:: 2. Copy VMQueueAgent v3.9.4 & config
 copy /y "%SRC_VM%\VMQueueAgent.exe" "%DST_VM%\VMQueueAgent.exe" >nul
 copy /y "%SRC_VM%\install_autostart.bat" "%DST_VM%\install_autostart.bat" >nul
 if not exist "%DST_VM%\config.ini" copy /y "%SRC_VM%\config.ini" "%DST_VM%\config.ini" >nul
 
-:: 3. Sekalian kembalikan id_Kelar / id_ERROR -> idpb: di C:\ID\idpw.txt (UTF-8 tanpa BOM, aman untuk Win7 & makro)
-if exist "C:\ID\idpw.txt" (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='C:\ID\idpw.txt'; $lines=[System.IO.File]::ReadAllLines($p); $out=New-Object System.Collections.Generic.List[string]; $seen=@{}; foreach($l in $lines){ $t=$l.Trim(); if(!$t){continue}; $f=$l -replace '^\s*(id_Kelar|id_ERROR|id_RED|id_MINPOIN|id_NoNick)\s*:?\s*','idpb:	'; $sp=($f.Trim() -split '\s+'); $k=if($sp.Length -ge 2){$sp[1].ToLower()}else{$f.Trim().ToLower()}; if(!$seen.ContainsKey($k)){ $seen[$k]=$true; $out.Add($f) } }; if($out.Count -gt 0){ [System.IO.File]::WriteAllLines($p, $out.ToArray(), (New-Object System.Text.UTF8Encoding($false))) }" >nul 2>&1
-)
+:: 3. Backup C:\ID\idpw.txt dulu (100% anti-hilang!), lalu kembalikan id_Kelar/id_ERROR -> idpb: via WriteThrough flush (tanpa bug tanda kurung CMD!)
+if not exist "C:\ID\idpw.txt" goto :skip_idpw
+if not exist "C:\ID\idpw.last_backup.txt" copy /y "C:\ID\idpw.txt" "C:\ID\idpw.last_backup.txt" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='C:\ID\idpw.txt'; $lines=[System.IO.File]::ReadAllLines($p); $out=New-Object System.Collections.Generic.List[string]; $seen=@{}; $chg=0; foreach($l in $lines){ $t=$l.Trim(); if(!$t){continue}; $f=$l -replace '^\s*(id_Kelar|id_ERROR|id_RED|id_MINPOIN|id_NoNick)\s*:?\s*','idpb:	'; if($f -ne $l){$chg++}; $sp=($f.Trim() -split '\s+'); $k=if($sp.Length -ge 2){$sp[1].ToLower()}else{$f.Trim().ToLower()}; if(!$seen.ContainsKey($k)){ $seen[$k]=$true; $out.Add($f) } }; if($chg -gt 0 -and $out.Count -gt 0){ $tmp=$p+'.tmp'; $bytes=(New-Object System.Text.UTF8Encoding($false)).GetBytes(($out -join [Environment]::NewLine)+[Environment]::NewLine); $fs=New-Object System.IO.FileStream($tmp,[System.IO.FileMode]::Create,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None,4096,[System.IO.FileOptions]::WriteThrough); $fs.Write($bytes,0,$bytes.Length); $fs.Flush($true); $fs.Close(); Copy-Item $p 'C:\ID\idpw.last_backup.txt' -Force; Move-Item $tmp $p -Force }" >nul 2>&1
+:skip_idpw
+
+:: 4. Pastikan VMware Tools Clipboard Daemon (vmtoolsd -n vmusr) aktif agar Copy-Paste Host <-> VM lancar
+if exist "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe" start "" "C:\Program Files\VMware\VMware Tools\vmtoolsd.exe" -n vmusr >nul 2>&1
 
 if /i "%~1"=="--from-macro" (
     call "%DST_VM%\install_autostart.bat" --nopause --from-macro
 ) else (
     call "%DST_VM%\install_autostart.bat" --nopause
 )
-echo installed_v393 > "%DST_VM%\v393.ok"
+echo installed_v394 > "%DST_VM%\v394.ok"
 "%DST_VM%\VMQueueAgent.exe" --check --quiet
 
 echo [OK] Selesai!
