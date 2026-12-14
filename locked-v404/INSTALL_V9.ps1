@@ -52,8 +52,8 @@ function Fetch-File($remoteName, $destPath) {
     }
 }
 
-Fetch-File "HostSheetBridge_v418.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
-Fetch-File "VMQueueAgent_v397.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
+Fetch-File "HostSheetBridge_v419.exe" (Join-Path $HOST_DIR "HostSheetBridge.exe")
+Fetch-File "VMQueueAgent_v398.exe" (Join-Path $VM_DIR "VMQueueAgent.exe")
 Fetch-File "VMwareWatchdog_v418.exe" (Join-Path $WD_DIR "VMwareWatchdog.exe")
 Fetch-File "install_autostart.bat" (Join-Path $VM_DIR "install_autostart.bat")
 Fetch-File "1_KLIK_INSTALL_VM.bat" (Join-Path $INSTALL_DIR "1_KLIK_INSTALL_VM.bat")
