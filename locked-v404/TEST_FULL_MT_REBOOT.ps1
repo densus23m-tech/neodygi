@@ -302,7 +302,10 @@ Write-Host '====================================================================
 
 # 1. Hapus Scheduled Task One-Shot segera agar TIDAK pernah jalan 2x di restart berikutnya!
 try {
-    & schtasks.exe /Delete /TN '$escTaskName' /F 2>`$null | Out-Null
+    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName '$escTaskName' -Confirm:`$false -ErrorAction SilentlyContinue
+    }
+    cmd.exe /c "schtasks /Delete /TN $escTaskName /F >nul 2>&1" | Out-Null
     LogS2 'Scheduled Task one-shot dihapus bersih (tidak akan terulang di reboot berikutnya).' Green
 } catch {}
 
@@ -366,7 +369,17 @@ Write-TestLog "[OK] Skrip auto-resume pasca-restart disimpan: $STAGE2_RUN" Green
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $psArgs = "-NoExit -ExecutionPolicy Bypass -File `"$STAGE2_RUN`""
 
-& schtasks.exe /Delete /TN $TASK_NAME /F 2>$null | Out-Null
+# Bersihkan task lama tanpa memicu NativeCommandError saat task belum ada!
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $TASK_NAME -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    cmd.exe /c "schtasks /Delete /TN `"$TASK_NAME`" /F >nul 2>&1" | Out-Null
+} catch {}
+$ErrorActionPreference = $prevEap
+
 $taskRegistered = $false
 
 try {
@@ -420,9 +433,13 @@ if (-not $taskRegistered) {
 </Task>
 "@
     Set-Content -Path $xmlPath -Value $taskXml -Encoding Unicode
+    $prevEap2 = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     $schOut = & schtasks.exe /Create /TN $TASK_NAME /XML $xmlPath /F 2>&1
+    $schCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap2
     Remove-Item $xmlPath -Force -ErrorAction SilentlyContinue
-    if ($LASTEXITCODE -eq 0) { $taskRegistered = $true }
+    if ($schCode -eq 0) { $taskRegistered = $true }
     else { Write-TestLog "[ERROR] schtasks XML gagal: $schOut" Red }
 }
 
