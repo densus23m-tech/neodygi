@@ -5,8 +5,9 @@
     [int]$TargetVm = 0,
     [int]$DelaySec = 4,
     [int]$RoomDelaySec = 18,
-    [int]$MaxRetry = 3,
-    [int]$RetryWaitSec = 60,
+    [int]$MaxRetry = 6,
+    [int]$RetryWaitSec = 15,
+    [int]$StuckTimeoutSec = 120,
     [int]$MaxPatchMinutes = 35,
     [switch]$DryRun,
     [switch]$UpdatePbOnly,
@@ -25,9 +26,9 @@ $V75_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V75_COM
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING PASCA-MT v2: UPDATE PB LAUNCHER (100% EXACT) -> OPEN VM v7.5" -ForegroundColor Cyan
+Write-Host "  BOT TESTING PASCA-MT v2.2: UPDATE PB LAUNCHER (ANTI-STUCK 2m) -> OPEN VM v7.5" -ForegroundColor Cyan
 Write-Host "  - Tahap 1 : ZLauncher.log (Node_ReadyToPlay) + WPF UIA + Disk/Net I/O" -ForegroundColor Green
-Write-Host "              (0% tutup prematur saat download/ekstrak masih berjalan!)" -ForegroundColor Green
+Write-Host "              + Auto-Kill & Buka Ulang jika stuck > ${StuckTimeoutSec}s tanpa pergerakan!" -ForegroundColor Green
 Write-Host "  - Tahap 2 : Open VM v7.5 (Autofit=OFF, Library UIA, Anti-Home/VM Stuck)" -ForegroundColor Green
 Write-Host "  - Admin   : $(if ($isAdmin) { 'YA' } else { 'TIDAK (disarankan Run as Administrator!)' })" -ForegroundColor $(if ($isAdmin) { "Cyan" } else { "Yellow" })
 Write-Host "============================================================================" -ForegroundColor Cyan
@@ -511,6 +512,13 @@ public static class PbLauncherAutoUpdaterV2
 
         if (interestingTexts.Count > 0)
             snap.StatusSummary = string.Join(" | ", interestingTexts.ToArray());
+
+        // FIX v2.2 (live-verified!): Z-Launcher membiarkan teks file terakhir di Bar 1 (mis. "MENGECEK FILE :SHADER\DEFAULTSHGL")
+        // tertinggal meskipun header utama sudah "SIAP UNTUK MEMAINKAN GAME. TEKAN TOMBOL START UNTUK BERMAIN."!
+        // Jadi jika header sudah ReadyToPlay & bukan NeedsUpdate, teks sisa Bar 1 TIDAK BOLEH memblokir selesai!
+        if (snap.IsReadyToPlay && !snap.NeedsUpdate)
+            snap.IsBusyPatching = false;
+
         return snap;
     }
 
@@ -661,11 +669,12 @@ public static class PbLauncherAutoUpdaterV2
         catch { return ""; }
     }
 
-    public static bool RunAutoUpdate(string launcherExe, string pbGameDir, int maxRetry, int retryWaitSec, int maxPatchMinutes)
+    public static bool RunAutoUpdate(string launcherExe, string pbGameDir, int maxRetry, int retryWaitSec, int stuckTimeoutSec, int maxPatchMinutes)
     {
         try { SetProcessDPIAware(); } catch { }
         if (maxRetry < 1) maxRetry = 1;
-        if (retryWaitSec < 10) retryWaitSec = 10;
+        if (retryWaitSec < 5) retryWaitSec = 5;
+        if (stuckTimeoutSec < 30) stuckTimeoutSec = 30;
         if (maxPatchMinutes < 5) maxPatchMinutes = 5;
 
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
@@ -709,6 +718,8 @@ public static class PbLauncherAutoUpdaterV2
             DateTime windowFirstSeenUtc = DateTime.MinValue;
             DateTime clickedAtUtc = DateTime.MinValue;
             DateTime lastStatusPrintUtc = DateTime.MinValue;
+            DateTime lastProgressMoveUtc = DateTime.UtcNow;
+            string lastProgressSig = "";
             ulong prevIoBytes = 0;
 
             StringBuilder sessionZLog = new StringBuilder();
@@ -720,6 +731,7 @@ public static class PbLauncherAutoUpdaterV2
             bool sawPatchActivity = false;
             int updateClickCount = 0;
             bool failedMtOrError = false;
+            bool stuckDetected = false;
             bool needSelfUpdatePass = false;
             bool patchReady = false;
             int quietReadyStreak = 0;
@@ -775,6 +787,7 @@ public static class PbLauncherAutoUpdaterV2
                     string zd = ReadSessionLog(zLogPath, ref zLogOff, launchUtc, true);
                     if (!string.IsNullOrEmpty(zd))
                     {
+                        lastProgressMoveUtc = DateTime.UtcNow;
                         sessionZLog.AppendLine(zd);
                         foreach (string rawLn in zd.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                         {
@@ -880,41 +893,48 @@ public static class PbLauncherAutoUpdaterV2
 
                         if (uia.IsBusyPatching) sawPatchActivity = true;
 
+                        // Anti-Stuck Watchdog: catat pergerakan nyata (teks UIA berubah / Bar% berubah / IO >= 256KB/3s)
+                        string curSig = (uia.StatusSummary ?? "") + "|" + Math.Round(uia.ProgressPct, 1).ToString();
+                        if (curSig != lastProgressSig || isActiveIo)
+                        {
+                            lastProgressSig = curSig;
+                            lastProgressMoveUtc = DateTime.UtcNow;
+                        }
+                        double stuckSec = (DateTime.UtcNow - lastProgressMoveUtc).TotalSeconds;
+
                         // Print live monitor tiap 6 detik (atau saat status berubah penting)
                         if ((DateTime.UtcNow - lastStatusPrintUtc).TotalSeconds >= 6.0 || sawZReadyToPlay || uia.NeedsUpdate)
                         {
                             lastStatusPrintUtc = DateTime.UtcNow;
                             string pctStr = (uia.ProgressPct >= 0) ? string.Format(" | Bar={0:0}%", uia.ProgressPct) : "";
+                            string stuckStr = (stuckSec >= 15.0 && !sawZReadyToPlay && !uia.IsReadyToPlay) ? string.Format(" | Diam={0:0}/{1}s", stuckSec, stuckTimeoutSec) : "";
                             string uiTxt = string.IsNullOrEmpty(uia.StatusSummary) ? "(menunggu teks UIA)" : uia.StatusSummary;
-                            if (uiTxt.Length > 100) uiTxt = uiTxt.Substring(0, 100) + "...";
-                            Log(string.Format("  [LIVE {0:0}s] ZCheck={1} ZReady={2} | IO={3}KB/3s{4} | UIA: {5}",
-                                elapsedSec, sawZCheckingUpdate ? "YA" : "BELUM", sawZReadyToPlay ? "YA" : "BELUM", ioDeltaKb, pctStr, uiTxt),
-                                sawZReadyToPlay ? ConsoleColor.Green : (uia.IsBusyPatching || isActiveIo ? ConsoleColor.Cyan : ConsoleColor.DarkCyan));
+                            if (uiTxt.Length > 95) uiTxt = uiTxt.Substring(0, 95) + "...";
+                            Log(string.Format("  [LIVE {0:0}s] ZCheck={1} ZReady={2} | IO={3}KB/3s{4}{5} | UIA: {6}",
+                                elapsedSec, sawZCheckingUpdate ? "YA" : "BELUM", sawZReadyToPlay ? "YA" : "BELUM", ioDeltaKb, pctStr, stuckStr, uiTxt),
+                                sawZReadyToPlay ? ConsoleColor.Green : (stuckSec >= 60.0 ? ConsoleColor.Yellow : (uia.IsBusyPatching || isActiveIo ? ConsoleColor.Cyan : ConsoleColor.DarkCyan)));
                         }
 
                         // === GERBANG SELESAI 100% ANTI-PREMATUR UNTUK ZLAUNCHER.EXE ===
-                        // Sinyal Utama: ZLauncher.log sudah menulis GameUpdate.Node_ReadyToPlay.OnEnter
-                        // DAN UIA TIDAK sedang download/ekstrak/butuh update DAN I/O sudah tenang (<64 KB/3s) 2x berturut-turut (6 detik)!
-                        bool uiaBlocksDone = uia.IsBusyPatching || uia.NeedsUpdate;
+                        bool uiaBlocksDone = (!uia.IsReadyToPlay && uia.IsBusyPatching) || uia.NeedsUpdate;
                         if (sawZReadyToPlay && !uiaBlocksDone && !isActiveIo)
                         {
                             quietReadyStreak++;
                             if (quietReadyStreak >= 2)
                             {
                                 patchReady = true;
-                                Log("  [100% VERIFIED] ZLauncher.log = GameUpdate.Node_ReadyToPlay + I/O tenang 6 detik + UIA bersih -> PB 100% SELESAI UPDATE!", ConsoleColor.Green);
+                                Log("  [100% VERIFIED] ZLauncher.log = GameUpdate.Node_ReadyToPlay + I/O tenang 6 detik + UIA SIAP START -> PB 100% SELESAI UPDATE!", ConsoleColor.Green);
                                 break;
                             }
                             continue;
                         }
                         else if (uia.IsReadyToPlay && !uiaBlocksDone && !isActiveIo && winVisSec >= 10.0)
                         {
-                            // Fallback jika ZLauncher.log tidak di folder biasa tapi teks WPF jelas berkata "Siap untuk memainkan game"
                             uiaReadyOnlyStreak++;
-                            if (uiaReadyOnlyStreak >= 3)
+                            if (uiaReadyOnlyStreak >= 2)
                             {
                                 patchReady = true;
-                                Log("  [100% VERIFIED] UIA 3x konfirmasi 'Siap untuk memainkan game' + I/O tenang -> PB 100% SELESAI UPDATE!", ConsoleColor.Green);
+                                Log("  [100% VERIFIED] UIA 2x konfirmasi 'Siap untuk memainkan game' + I/O tenang -> PB 100% SELESAI UPDATE!", ConsoleColor.Green);
                                 break;
                             }
                             continue;
@@ -923,6 +943,15 @@ public static class PbLauncherAutoUpdaterV2
                         {
                             quietReadyStreak = 0;
                             uiaReadyOnlyStreak = 0;
+                        }
+
+                        // === ANTI-STUCK 2 MENIT: jika tidak ada pergerakan teks/Bar%/IO selama >= stuckTimeoutSec -> KILL & BUKA ULANG! ===
+                        if (!sawZReadyToPlay && !uia.IsReadyToPlay && stuckSec >= stuckTimeoutSec)
+                        {
+                            Log(string.Format("  [STUCK {0:0}s >= {1}s!] Z-Launcher macet tanpa pergerakan (mentok di: {2}) -> KILL ZLauncher & buka ulang otomatis!",
+                                stuckSec, stuckTimeoutSec, string.IsNullOrEmpty(uia.StatusSummary) ? "kosong" : uia.StatusSummary), ConsoleColor.Red);
+                            stuckDetected = true;
+                            break;
                         }
 
                         // === KLIK TOMBOL UPDATE (HANYA JIKA MEMANG BUTUH UPDATE & BELUM READY!) ===
@@ -1020,6 +1049,13 @@ public static class PbLauncherAutoUpdaterV2
                 continue;
             }
 
+            if (stuckDetected && attempt < maxRetry)
+            {
+                Log("  [RESTART STUCK] Z-Launcher sudah di-kill. Menunggu 4 detik lalu membuka ulang otomatis...", ConsoleColor.Yellow);
+                Thread.Sleep(4000);
+                continue;
+            }
+
             if (attempt < maxRetry)
             {
                 Log(string.Format("[WARN] Percobaan {0}/{1} belum berhasil ({2}). Menunggu {3} detik lalu coba lagi...",
@@ -1065,7 +1101,7 @@ if ($SkipPbUpdate) {
 } elseif ($resolvedLauncher) {
     Write-Host "  - Launcher   : $resolvedLauncher" -ForegroundColor Green
     Write-Host "  - Folder PB  : $resolvedGameDir" -ForegroundColor Green
-    Write-Host "  - Retry/Wait : maks $MaxRetry percobaan (jeda ${RetryWaitSec}s jika MT/error, maks ${MaxPatchMinutes}m/sesi)" -ForegroundColor DarkGray
+    Write-Host "  - Retry/Stuck: maks $MaxRetry percobaan | Auto-Kill & buka ulang jika macet > ${StuckTimeoutSec}s (jeda MT ${RetryWaitSec}s)" -ForegroundColor DarkGray
 } else {
     Write-Host "  - Launcher   : TIDAK DITEMUKAN di Host (PB di dalam VM -> Tahap 1 dilewati)" -ForegroundColor Yellow
 }
@@ -1116,8 +1152,8 @@ $pbOk = $true
 if (-not $SkipPbUpdate) {
     if ($resolvedLauncher) {
         Write-Host ""
-        Write-Host "================ [TAHAP 1/2: UPDATE PB LAUNCHER v2] ================" -ForegroundColor Cyan
-        $pbOk = [PbLauncherAutoUpdaterV2]::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $MaxPatchMinutes)
+        Write-Host "================ [TAHAP 1/2: UPDATE PB LAUNCHER v2.2] ================" -ForegroundColor Cyan
+        $pbOk = [PbLauncherAutoUpdaterV2]::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $StuckTimeoutSec, $MaxPatchMinutes)
     } else {
         Write-Host "[TAHAP 1/2] Z-Launcher tidak ditemukan di Host -> skip update Host, lanjut Open VM v7.5..." -ForegroundColor Yellow
         $pbOk = $true
