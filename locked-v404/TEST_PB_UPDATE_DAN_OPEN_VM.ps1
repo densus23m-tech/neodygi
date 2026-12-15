@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$LauncherPath = "",
     [string]$Folders = "",
     [int]$MaxFolders = 0,
@@ -457,12 +457,22 @@ public static class PbLauncherAutoUpdaterV2
                     }
                 }
 
-                // 2) Baca tombol WPF ("UPDATE", "OK")
+                // 2) Baca tombol WPF ("UPDATE", "OK") — cek Name tombol DAN child TextBlock di dalam Button (khas WPF StackPanel!)
                 AutomationElementCollection btns = root.FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
                 foreach (AutomationElement bt in btns)
                 {
                     string bn = (bt.Current.Name ?? "").Replace("&", "").Trim();
+                    if (string.IsNullOrEmpty(bn))
+                    {
+                        try
+                        {
+                            AutomationElement childTxt = bt.FindFirst(TreeScope.Descendants,
+                                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                            if (childTxt != null) bn = (childTxt.Current.Name ?? "").Replace("&", "").Trim();
+                        }
+                        catch { }
+                    }
                     if (string.IsNullOrEmpty(bn)) continue;
                     if (bn.Equals("UPDATE", StringComparison.OrdinalIgnoreCase) && bt.Current.IsEnabled)
                     {
@@ -618,7 +628,8 @@ public static class PbLauncherAutoUpdaterV2
             int w = r.Right - r.Left, h = r.Bottom - r.Top;
             if (w < 450 || h < 250) return false;
 
-            int absX = r.Left + (int)(w * 0.87);
+            // Live-verified Z-Launcher(ID): tombol UPDATE berada tepat di X=0.81..0.97 (tengah 0.89), Y=0.82..0.94 (tengah 0.88)
+            int absX = r.Left + (int)(w * 0.89);
             int absY = r.Top + (int)(h * 0.88);
             ClickPoint(absX, absY);
             SetCursorPos(r.Left + (int)(w * 0.50), r.Top + 18);
@@ -707,8 +718,7 @@ public static class PbLauncherAutoUpdaterV2
             bool sawZReadyToPlay = false;
             bool sawZUpToDateMsg = false;
             bool sawPatchActivity = false;
-            bool clickedUpdate = false;
-            bool clickedRetry = false;
+            int updateClickCount = 0;
             bool failedMtOrError = false;
             bool needSelfUpdatePass = false;
             bool patchReady = false;
@@ -823,8 +833,7 @@ public static class PbLauncherAutoUpdaterV2
                 ulong ioNow = GetLauncherTotalIoBytes();
                 ulong ioDeltaKb = (prevIoBytes > 0 && ioNow >= prevIoBytes) ? ((ioNow - prevIoBytes) / 1024UL) : 0UL;
                 prevIoBytes = ioNow;
-                bool isActiveIo = (ioDeltaKb >= 64UL);
-                if (ioDeltaKb >= 512UL) sawPatchActivity = true;
+                bool isActiveIo = (ioDeltaKb >= 256UL);
 
                 // Temukan window launcher & inspeksi WPF UIA!
                 IntPtr zHwnd; RECT zRect;
@@ -917,23 +926,25 @@ public static class PbLauncherAutoUpdaterV2
                         }
 
                         // === KLIK TOMBOL UPDATE (HANYA JIKA MEMANG BUTUH UPDATE & BELUM READY!) ===
-                        if (zHwnd != IntPtr.Zero && !sawZReadyToPlay && !uia.IsReadyToPlay && !uia.IsBusyPatching && !isActiveIo)
+                        // Jika UIA jelas melihat "KAMU HARUS MELAKUKAN UPDATE" / tombol UPDATE -> LANGSUNG KLIK (jangan terhalang I/O banner!)
+                        if (zHwnd != IntPtr.Zero && !sawZReadyToPlay && !uia.IsReadyToPlay && !uia.IsBusyPatching)
                         {
-                            bool shouldClickFirst = (!clickedUpdate) && (uia.NeedsUpdate || (winVisSec >= 14.0 && !sawZUpToDateMsg));
-                            bool shouldClickRetry = (clickedUpdate && !clickedRetry && !sawPatchActivity && (DateTime.UtcNow - clickedAtUtc).TotalSeconds >= 20.0);
+                            bool canRetryNow = (updateClickCount == 0)
+                                ? (uia.NeedsUpdate || (winVisSec >= 12.0 && !sawZUpToDateMsg && !isActiveIo))
+                                : (updateClickCount < 3 && (DateTime.UtcNow - clickedAtUtc).TotalSeconds >= 15.0 && (uia.NeedsUpdate || !isActiveIo));
 
-                            if (shouldClickFirst || shouldClickRetry)
+                            if (canRetryNow)
                             {
-                                if (shouldClickFirst) { clickedUpdate = true; clickedAtUtc = DateTime.UtcNow; }
-                                else clickedRetry = true;
+                                updateClickCount++;
+                                clickedAtUtc = DateTime.UtcNow;
 
                                 if (uia.UpdateButton != null && InvokeOrClickUiaButton(uia.UpdateButton, zHwnd))
                                 {
-                                    Log("  [AKSI] Klik tombol WPF UIA 'UPDATE' pada Z-Launcher!" + (shouldClickRetry ? " (retry)" : ""), ConsoleColor.Yellow);
+                                    Log("  [AKSI] Klik tombol WPF UIA 'UPDATE' pada Z-Launcher! (klik #" + updateClickCount + ")", ConsoleColor.Yellow);
                                 }
                                 else if (ClickFallbackUpdateCoord(zHwnd))
                                 {
-                                    Log("  [AKSI] Klik tombol UPDATE pada Z-Launcher (fallback koordinat 0.87, 0.88)..." + (shouldClickRetry ? " (retry)" : ""), ConsoleColor.Yellow);
+                                    Log("  [AKSI] Klik tombol UPDATE pada Z-Launcher (koordinat 0.89, 0.88, klik #" + updateClickCount + ")...", ConsoleColor.Yellow);
                                 }
                             }
                         }
@@ -968,9 +979,9 @@ public static class PbLauncherAutoUpdaterV2
                         }
                         else quietReadyStreak = 0;
 
-                        if (zHwnd != IntPtr.Zero && !clickedUpdate && !isActiveIo && winVisSec >= 12.0 && !pPatchEnd)
+                        if (zHwnd != IntPtr.Zero && updateClickCount == 0 && !isActiveIo && winVisSec >= 12.0 && !pPatchEnd)
                         {
-                            clickedUpdate = true; clickedAtUtc = DateTime.UtcNow;
+                            updateClickCount++; clickedAtUtc = DateTime.UtcNow;
                             ClickFallbackUpdateCoord(zHwnd);
                             Log("  [AKSI] Klik tombol UPDATE pada PBLauncher...", ConsoleColor.Yellow);
                         }
