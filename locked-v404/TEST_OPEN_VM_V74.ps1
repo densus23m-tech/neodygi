@@ -1116,6 +1116,8 @@ public static class VmHybridOpenerV74
         int w2Width = wa.Width - w1Width;
 
         Log("[1/6] Versi VMware   : " + vmwVer + " | Admin=" + (isAdmin ? "YA" : "TIDAK") + (string.IsNullOrEmpty(heapInfo) ? "" : (" | Heap=" + heapInfo)), isAdmin ? ConsoleColor.Cyan : ConsoleColor.Yellow);
+        if (!isAdmin)
+            Log("      [TIP ADMIN]    : PowerShell non-Admin -> jika VMware 'Run as Admin', tombol Small Thumbnails & Resize bisa tertahan. Disarankan Run as Administrator!", ConsoleColor.Yellow);
         Log("      Strategi v7.4  : " + (windowsVms.Count == 2 ? ("2 Jendela proporsional " + (int)Math.Round(leftRatio * 100) + "%|" + (100 - (int)Math.Round(leftRatio * 100)) + "% (J1=GUI, J2=-n kosong+nogui)") : "1 Jendela Full (GUI 1-per-1)") + " | jeda " + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
         Log(string.Format("      Status Saat Ini: {0} VM menyala | {1}/{2} target ON | {3} target akan dinyalakan",
             runningNowSet.Count, alreadyOnTargetCount, allTargetVms.Count, totalToStart), ConsoleColor.Cyan);
@@ -1234,7 +1236,12 @@ public static class VmHybridOpenerV74
         {
             CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2);
             Log("\n[4/6] JENDELA 1: Buka VMware bersih -> start " + w1ToStart.Count + " VM bertahap mode GUI (100% live MKS, 0% blackscreen)...", ConsoleColor.Cyan);
-            Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = false });
+            try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); }
+            catch (Exception exW1)
+            {
+                Log("  [ERROR] Gagal membuka vmware.exe (" + exW1.Message + "). Buka PowerShell 'Run as Administrator' lalu ulangi!", ConsoleColor.Red);
+                return;
+            }
             for (int w = 0; w < 30; w++)
             {
                 Thread.Sleep(500);
@@ -1256,7 +1263,8 @@ public static class VmHybridOpenerV74
                 HashSet<IntPtr> known = new HashSet<IntPtr>(FindVmwareWindows());
                 // ANTI "Too many concurrent operations": JANGAN kirim 12 path .vmx sekaligus di CLI!
                 // Cukup buka jendela baru kosong (-n) lalu arahkan ke Tab Folder 2 -> start 1-per-1 via vmrun nogui!
-                Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = false });
+                try { Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = true }); }
+                catch (Exception exW2) { Log("  [WARN] Gagal membuka Jendela 2 (-n): " + exW2.Message, ConsoleColor.Yellow); }
                 for (int w = 0; w < 30; w++)
                 {
                     Thread.Sleep(500);
