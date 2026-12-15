@@ -34,7 +34,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  BOT PENGETESAN FULL 4 TAHAP PASCA-MT (OTOMATIS SAMBUNG PASCA-RESTART!)" -ForegroundColor Cyan
-Write-Host "  1. Matikan semua VM dengan bersih (soft -> hard fallback, 0 VM tersisa)" -ForegroundColor Green
+Write-Host "  1. Matikan semua VM langsung mode HARD (cepat ~10 detik, 0 VM tersisa)" -ForegroundColor Green
 Write-Host "  2. Pasang jadwal One-Shot pasca-login (Admin, interaktif) -> Restart PC" -ForegroundColor Green
 Write-Host "  3. Setelah masuk Windows -> Tunggu jaringan -> Tes Update Z-Launcher v2.2" -ForegroundColor Green
 Write-Host "     (tunggu 100% START / Node_ReadyToPlay + anti-stuck ${StuckTimeoutSec}s kill & ulang)" -ForegroundColor Green
@@ -186,9 +186,9 @@ if ($runningVms.Count -eq 0) {
     Write-TestLog "[OK] Saat ini sudah 0 VM menyala -> lanjut!" Green
 }
 else {
-    Write-TestLog "Mematikan $($runningVms.Count) VM aktif secara bertahap (4 VM paralel: soft -> hard fallback)..." Yellow
-    for ($i = 0; $i -lt $runningVms.Count; $i += 4) {
-        $batch = $runningVms[$i..([Math]::Min($i + 3, $runningVms.Count - 1))]
+    Write-TestLog "Mematikan $($runningVms.Count) VM aktif langsung mode HARD (6 VM paralel, cepat)..." Yellow
+    for ($i = 0; $i -lt $runningVms.Count; $i += 6) {
+        $batch = $runningVms[$i..([Math]::Min($i + 5, $runningVms.Count - 1))]
         $jobs = @()
         foreach ($vmx in $batch) {
             $jobs += Start-Job -ScriptBlock {
@@ -202,38 +202,40 @@ else {
                     return ($p.StandardOutput.ReadToEnd() + " " + $p.StandardError.ReadToEnd()).Trim()
                 }
                 $nm = [System.IO.Path]::GetFileNameWithoutExtension($vmxPath)
-                $rSoft = RunRaw $vmrunExe "-T ws stop `"$vmxPath`" soft" 25000
-                if ($rSoft -match 'Error:') {
-                    $rHard = RunRaw $vmrunExe "-T ws stop `"$vmxPath`" hard" 15000
-                    return [PSCustomObject]@{ Name = $nm; Mode = "HARD"; Msg = $rHard }
-                }
-                return [PSCustomObject]@{ Name = $nm; Mode = "SOFT"; Msg = "OK" }
+                $rHard = RunRaw $vmrunExe "-T ws stop `"$vmxPath`" hard" 15000
+                return [PSCustomObject]@{ Name = $nm; Mode = "HARD"; Msg = $rHard }
             } -ArgumentList $vmrun, $vmx
         }
-        $resList = $jobs | Wait-Job -Timeout 45 | Receive-Job
+        $resList = $jobs | Wait-Job -Timeout 25 | Receive-Job
         $jobs | Remove-Job -Force -ErrorAction SilentlyContinue
         foreach ($r in $resList) {
-            Write-TestLog "  [OFF/$($r.Mode)] $($r.Name)" $(if ($r.Mode -eq "SOFT") { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow })
+            Write-TestLog "  [OFF/HARD] $($r.Name)" Green
         }
     }
 
-    # Verifikasi ulang jika ada sisa VM yang bandel -> stop hard!
-    Start-Sleep -Seconds 3
+    # Verifikasi ulang jika ada sisa VM yang bandel -> stop hard lagi!
+    Start-Sleep -Seconds 2
     $leftover = Get-RunningVms $vmrun
     if ($leftover.Count -gt 0) {
-        Write-TestLog "[WARN] Masih ada $($leftover.Count) VM tersisa -> paksa stop hard..." Yellow
+        Write-TestLog "[WARN] Masih ada $($leftover.Count) VM tersisa -> stop hard ulang..." Yellow
         foreach ($vmx in $leftover) {
             Invoke-VmrunRaw $vmrun "-T ws stop `"$vmx`" hard" 15000 | Out-Null
             Write-TestLog "  [OFF/HARD] $([System.IO.Path]::GetFileNameWithoutExtension($vmx))" Yellow
         }
-        Start-Sleep -Seconds 3
+        Start-Sleep -Seconds 2
     }
 
-    # Tunggu sampai semua proses vmware-vmx benar-benar exit (maks 20 detik)
-    for ($w = 0; $w -lt 20; $w++) {
+    # Tunggu sampai semua proses vmware-vmx benar-benar exit (maks 15 detik, jika masih bandel langsung kill paksa)
+    for ($w = 0; $w -lt 15; $w++) {
         $vmxProcs = Get-Process -Name "vmware-vmx" -ErrorAction SilentlyContinue
         if (-not $vmxProcs -or $vmxProcs.Count -eq 0) { break }
         Start-Sleep -Seconds 1
+    }
+    $stubborn = Get-Process -Name "vmware-vmx" -ErrorAction SilentlyContinue
+    if ($stubborn) {
+        Write-TestLog "[HARD-KILL] Memaksa kill $($stubborn.Count) proses vmware-vmx tersisa..." Yellow
+        $stubborn | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
     }
     $finalRunning = Get-RunningVms $vmrun
     Write-TestLog "[VERIFIKASI] VM tersisa menyala: $($finalRunning.Count) | Proses vmware-vmx: $((Get-Process -Name 'vmware-vmx' -ErrorAction SilentlyContinue | Measure-Object).Count)" Green
