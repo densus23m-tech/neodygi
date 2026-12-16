@@ -15,11 +15,12 @@
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING OPEN VM v8.0 (PRE-OPEN ALL TABS -> SMALL THUMB -> BG START)" -ForegroundColor Cyan
+Write-Host "  BOT TESTING OPEN VM v8.1 (PRE-OPEN ALL TABS -> SMALL THUMB -> BG START)" -ForegroundColor Cyan
 Write-Host "  1. Jendela 1 -> Folder terbanyak -> Open ALL Tabs (masih OFF, 0% error)" -ForegroundColor Green
 Write-Host "  2. Jendela 2 (-n) -> Folder sedikit -> Open ALL Tabs (masih OFF)" -ForegroundColor Green
 Write-Host "  3. Pindah Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
 Write-Host "  4. Nyalakan VM 1-per-1 lewat background (nogui) + delay -> 0% sentuh GUI" -ForegroundColor Green
+Write-Host "  [FIX v8.1] Deteksi Folder View Universal VMware 10/12 + kalibrasi View Slider!" -ForegroundColor Yellow
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -439,27 +440,31 @@ public static class VmHybridOpenerV8
         return false;
     }
 
-    // Universal View Switcher: bisa ke "Small" (0.70) atau "Detail" (0.90) dengan verifikasi SysHeader32!
+    // Universal View Switcher v8.1: pakai UIA + Universal Popup Diff terkalibrasi VMware 10/12!
+    // Posisi 5 baris pada View Slider VMware 12:
+    //   Extra Large (~10%), Large (~33%), Medium (~50%), Small Thumbnails (~73.5%), Details (~90%)
+    //   X = 62% lebar popup (tepat di tengah label teks, bebas dari track slider kiri!)
     private static bool SwitchFolderViewModeUniversal(IntPtr frameHwnd, string targetName, string modeKeyword, double heightRatio, bool expectDetailsHeader)
     {
         FocusWindow(frameHwnd);
         Thread.Sleep(300);
         RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
-        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
-        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+        FolderViewState st0 = DetectActiveFolderView(frameHwnd, targetName);
 
-        if (expectDetailsHeader && hasHdr)
+        if (expectDetailsHeader && st0.HasDetailsHeader)
         {
             Log("  [VIEW] '" + targetName + "' sudah dalam mode Details (siap Ctrl+A).", ConsoleColor.DarkGreen);
             return true;
         }
 
         List<int[]> anchors = new List<int[]>();
-        if (hL != IntPtr.Zero && lr.Top > fr.Top + 80)
-            anchors.Add(new int[] { lr.Right - 22, lr.Top - 22 });
-        anchors.Add(new int[] { fr.Right - 30, fr.Top + 128 });
+        if (st0.HasViewButton)
+            anchors.Add(new int[] { st0.ViewBtnX, st0.ViewBtnY });
+        if (st0.ListHwnd != IntPtr.Zero && st0.ListRect.Top > fr.Top + 85)
+            anchors.Add(new int[] { st0.ListRect.Right - 22, st0.ListRect.Top - 22 });
+        anchors.Add(new int[] { fr.Right - 30, fr.Top + 124 });
         anchors.Add(new int[] { fr.Right - 36, fr.Top + 114 });
-        anchors.Add(new int[] { fr.Right - 32, fr.Top + 144 });
+        anchors.Add(new int[] { fr.Right - 32, fr.Top + 138 });
 
         foreach (int[] pt in anchors)
         {
@@ -474,33 +479,46 @@ public static class VmHybridOpenerV8
             IntPtr popHwnd; RECT menuRect; string popCls;
             bool gotPop = FindNewlyAppearedPopupMenu(before, bx, by, out popHwnd, out menuRect, out popCls);
 
-            // Prioritas 1: UIA exact MenuItem di dalam popup (super cepat) atau RootElement
+            // Prioritas 1: UIA exact MenuItem di dalam popup atau RootElement
             if (TryClickUiaMenuItemByKeyword(popHwnd, modeKeyword, by, false) ||
                 (!gotPop && TryClickUiaMenuItemByKeyword(IntPtr.Zero, modeKeyword, by, false)))
             {
-                Thread.Sleep(450);
-                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-                if (hasHdr == expectDetailsHeader)
+                Thread.Sleep(500);
+                FolderViewState stCheck = DetectActiveFolderView(frameHwnd, targetName);
+                if (!gotPop || !IsWindowVisible(popHwnd) || stCheck.HasDetailsHeader == expectDetailsHeader)
                 {
                     Log("  [VIEW] OK! '" + targetName + "' diset ke mode '" + modeKeyword + "' via UIA.", ConsoleColor.Green);
                     return true;
                 }
             }
 
-            // Prioritas 2: Universal Popup Diff -> klik tepat rasio baris menu!
-            // 5 baris sama tinggi: [1] Extra Large (10%), [2] Large (30%), [3] Medium (50%), [4] Small Thumbnails (70%), [5] Details (90%)
+            // Prioritas 2: Universal Popup Diff -> klik tepat teks label di sisi kanan slider (X=62%, Y=heightRatio)!
             if (gotPop)
             {
                 int mw = menuRect.Right - menuRect.Left;
                 int mh = menuRect.Bottom - menuRect.Top;
-                int tx = menuRect.Left + (mw / 2);
+                int tx = menuRect.Left + (int)Math.Round(mw * 0.62);
                 int ty = menuRect.Top + (int)Math.Round(mh * heightRatio);
-                Log(string.Format("  [VIEW] Popup terdeteksi [class={0}, {1}x{2}] -> klik mode '{3}' ({4},{5})!",
+                Log(string.Format("  [VIEW] Popup terdeteksi [class={0}, {1}x{2}] -> klik '{3}' ({4},{5})!",
                     popCls, mw, mh, modeKeyword, tx, ty), ConsoleColor.Green);
                 ClickPoint(tx, ty);
                 Thread.Sleep(700);
-                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-                if (hasHdr == expectDetailsHeader) return true;
+
+                // Backup keyboard khusus slider VMware 12 jika popup belum tertutup setelah klik koordinat
+                if (IsWindowVisible(popHwnd))
+                {
+                    Log("  [VIEW] Popup slider masih terbuka -> kirim tombol keyboard slider backup...", ConsoleColor.DarkYellow);
+                    SendKeys.SendWait(expectDetailsHeader ? "{END}{ENTER}" : "{END}{UP}{ENTER}");
+                    Thread.Sleep(600);
+                }
+
+                if (!IsWindowVisible(popHwnd))
+                {
+                    Log("  [VIEW] OK! Popup '" + modeKeyword + "' sukses diterapkan untuk '" + targetName + "'.", ConsoleColor.Green);
+                    return true;
+                }
+                FolderViewState stAfter = DetectActiveFolderView(frameHwnd, targetName);
+                if (stAfter.HasDetailsHeader == expectDetailsHeader) return true;
             }
             else
             {
@@ -854,16 +872,43 @@ public static class VmHybridOpenerV8
         ClickPoint(x, y);
     }
 
+    private class FolderViewState
+    {
+        public bool Active = false;
+        public string ActiveReason = "";
+        public IntPtr ListHwnd = IntPtr.Zero;
+        public RECT ListRect = new RECT();
+        public bool HasDetailsHeader = false;
+        public int HeaderBottom = 0;
+        public bool HasFirstItem = false;
+        public int FirstItemX = 0;
+        public int FirstItemY = 0;
+        public bool HasViewButton = false;
+        public int ViewBtnX = 0;
+        public int ViewBtnY = 0;
+        public int PaneLeft = 0;
+    }
+
     private static void FindLibraryAndListControls(
         IntPtr frameHwnd,
         out IntPtr hEdit, out IntPtr hTree, out RECT treeRect,
         out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader)
     {
+        int hdrBot;
+        FindLibraryAndListControlsEx(frameHwnd, out hEdit, out hTree, out treeRect, out hList, out listRect, out hasVisibleListHeader, out hdrBot);
+    }
+
+    private static void FindLibraryAndListControlsEx(
+        IntPtr frameHwnd,
+        out IntPtr hEdit, out IntPtr hTree, out RECT treeRect,
+        out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader, out int headerBottom)
+    {
         hEdit = IntPtr.Zero; hTree = IntPtr.Zero; treeRect = new RECT();
-        hList = IntPtr.Zero; listRect = new RECT(); hasVisibleListHeader = false;
+        hList = IntPtr.Zero; listRect = new RECT(); hasVisibleListHeader = false; headerBottom = 0;
         IntPtr fE = IntPtr.Zero, fT = IntPtr.Zero, fL = IntPtr.Zero;
         RECT fTr = new RECT(), fLr = new RECT();
         bool fHdr = false;
+        int fHdrBot = 0;
         RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return;
 
         EnumChildWindows(frameHwnd, delegate(IntPtr child, IntPtr lp)
@@ -883,12 +928,171 @@ public static class VmHybridOpenerV8
                 { fL = child; fLr = cr; }
             }
             else if (cls.Equals("SysHeader32", StringComparison.OrdinalIgnoreCase) && w >= 100 && h >= 10)
+            {
                 fHdr = true;
+                if (cr.Bottom > fHdrBot) fHdrBot = cr.Bottom;
+            }
             return true;
         }, IntPtr.Zero);
 
         hEdit = fE; hTree = fT; treeRect = fTr;
-        hList = fL; listRect = fLr; hasVisibleListHeader = fHdr;
+        hList = fL; listRect = fLr; hasVisibleListHeader = fHdr; headerBottom = fHdrBot;
+    }
+
+    // Deteksi Folder View 100% Universal (VMware 10, 12.0.1, 15, 16, 17 — tidak hanya bergantung pada SysListView32!)
+    private static FolderViewState DetectActiveFolderView(IntPtr frameHwnd, string targetName)
+    {
+        FolderViewState st = new FolderViewState();
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return st;
+
+        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr; int hdrBot;
+        FindLibraryAndListControlsEx(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr, out hdrBot);
+
+        st.PaneLeft = (hT != IntPtr.Zero && tr.Right > fr.Left + 80) ? (tr.Right + 8) : (fr.Left + 12);
+        st.ListRect = new RECT { Left = st.PaneLeft, Top = fr.Top + 142, Right = fr.Right - 10, Bottom = fr.Bottom - 26 };
+
+        if (hL != IntPtr.Zero)
+        {
+            st.Active = true;
+            st.ActiveReason = "Win32-SysListView32";
+            st.ListHwnd = hL;
+            st.ListRect = lr;
+        }
+        if (hasHdr)
+        {
+            st.HasDetailsHeader = true;
+            st.HeaderBottom = hdrBot;
+            if (!st.Active) { st.Active = true; st.ActiveReason = "Win32-SysHeader32"; }
+        }
+
+        try
+        {
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win != null)
+            {
+                // 1) Cek TabItem target aktif (IsSelected, atau fallback TabExists bila bukan tab VM!)
+                if (!string.IsNullOrEmpty(targetName))
+                {
+                    AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                    bool tabNameFound = false;
+                    bool tabHasSelPat = false;
+                    foreach (AutomationElement tab in tabs)
+                    {
+                        string nm = (tab.Current.Name ?? "").Trim();
+                        if (!nm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) continue;
+                        tabNameFound = true;
+                        object selObj;
+                        if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out selObj))
+                        {
+                            tabHasSelPat = true;
+                            try
+                            {
+                                if (((SelectionItemPattern)selObj).Current.IsSelected)
+                                {
+                                    if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-TabSelected"; }
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    if (!st.Active && tabNameFound && !tabHasSelPat)
+                    {
+                        string wt = GetWindowTitle(frameHwnd);
+                        if (wt.Equals("VMware Workstation", StringComparison.OrdinalIgnoreCase) ||
+                            wt.IndexOf(targetName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            st.Active = true;
+                            st.ActiveReason = "UIA-TabExists";
+                        }
+                    }
+                }
+
+                // 2) Cek UIA List / DataGrid / Table di panel konten kanan
+                Condition listCond = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Table));
+                AutomationElementCollection lists = win.FindAll(TreeScope.Descendants, listCond);
+                foreach (AutomationElement el in lists)
+                {
+                    Rect r = el.Current.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width >= 140 && r.Height >= 80 && r.Left >= st.PaneLeft - 20 && r.Top >= fr.Top + 100)
+                    {
+                        if (st.ListHwnd == IntPtr.Zero)
+                        {
+                            st.ListRect = new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom };
+                        }
+                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-List"; }
+                        break;
+                    }
+                }
+
+                // 3) Cek UIA ListItem / DataItem paling atas di panel konten kanan (target klik baris #1!)
+                Condition itemCond = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
+                AutomationElementCollection items = win.FindAll(TreeScope.Descendants, itemCond);
+                double bestTop = double.MaxValue;
+                foreach (AutomationElement it in items)
+                {
+                    Rect ir = it.Current.BoundingRectangle;
+                    if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
+                        ir.Left >= st.PaneLeft - 20 && ir.Top >= fr.Top + 130 && ir.Bottom <= fr.Bottom - 12)
+                    {
+                        if (ir.Top < bestTop)
+                        {
+                            bestTop = ir.Top;
+                            st.HasFirstItem = true;
+                            st.FirstItemX = (int)(ir.Left + Math.Min(70, Math.Max(18, ir.Width / 3)));
+                            st.FirstItemY = (int)(ir.Top + ir.Height / 2);
+                            if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-ListItem"; }
+                        }
+                    }
+                }
+
+                // 4) Cek UIA Header / HeaderItem ("Name", "Status", "State") untuk mendeteksi mode Details!
+                Condition hdrCond = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Header),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.HeaderItem));
+                AutomationElementCollection hdrs = win.FindAll(TreeScope.Descendants, hdrCond);
+                foreach (AutomationElement hd in hdrs)
+                {
+                    Rect hr = hd.Current.BoundingRectangle;
+                    if (!hr.IsEmpty && hr.Width >= 20 && hr.Height >= 10 &&
+                        hr.Left >= st.PaneLeft - 20 && hr.Top >= fr.Top + 115 && hr.Top <= fr.Top + 210)
+                    {
+                        st.HasDetailsHeader = true;
+                        if ((int)hr.Bottom > st.HeaderBottom) st.HeaderBottom = (int)hr.Bottom;
+                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-Header"; }
+                    }
+                }
+
+                // 5) Cek tombol dropdown View Mode di sudut kanan-atas header Folder
+                Condition btnCond = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.SplitButton));
+                AutomationElementCollection btns = win.FindAll(TreeScope.Descendants, btnCond);
+                foreach (AutomationElement b in btns)
+                {
+                    Rect br = b.Current.BoundingRectangle;
+                    if (!br.IsEmpty && br.Width >= 14 && br.Width <= 70 && br.Height >= 14 && br.Height <= 40 &&
+                        br.Left >= fr.Right - 95 && br.Right <= fr.Right - 4 &&
+                        br.Top >= fr.Top + 95 && br.Top <= fr.Top + 160)
+                    {
+                        st.HasViewButton = true;
+                        st.ViewBtnX = (int)(br.Left + br.Width / 2);
+                        st.ViewBtnY = (int)(br.Top + br.Height / 2);
+                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-ViewButton"; }
+                        break;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return st;
     }
 
     private static bool TryClickLibraryToolbarButton(IntPtr frameHwnd)
@@ -992,13 +1196,22 @@ public static class VmHybridOpenerV8
         IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
         bool folderOpened = false;
 
-        if (allowFastTabClick && TryClickExistingFolderTab(frameHwnd, targetName, tabDelayMs))
+        if (allowFastTabClick)
         {
-            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-            if (hL != IntPtr.Zero)
+            FolderViewState stNow = DetectActiveFolderView(frameHwnd, targetName);
+            if (stNow.Active)
             {
                 folderOpened = true;
-                Log("  [TAB] Pindah cepat ke tab folder '" + targetName + "' yang sudah terlihat di Tab Bar.", ConsoleColor.Green);
+                Log("  [TAB] Tab folder '" + targetName + "' sudah aktif (" + stNow.ActiveReason + ").", ConsoleColor.Green);
+            }
+            else if (TryClickExistingFolderTab(frameHwnd, targetName, tabDelayMs))
+            {
+                FolderViewState stClick = DetectActiveFolderView(frameHwnd, targetName);
+                if (stClick.Active)
+                {
+                    folderOpened = true;
+                    Log("  [TAB] Pindah cepat ke tab folder '" + targetName + "' di Tab Bar (" + stClick.ActiveReason + ").", ConsoleColor.Green);
+                }
             }
         }
 
@@ -1100,25 +1313,25 @@ public static class VmHybridOpenerV8
                             int cy = (int)(br.Top + br.Height / 2);
                             ClickPoint(cx, cy);
                             Thread.Sleep(tabDelayMs);
-                            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-                            if (hL == IntPtr.Zero)
+                            FolderViewState stAfter = DetectActiveFolderView(frameHwnd, targetName);
+                            if (!stAfter.Active)
                             {
                                 SendKeys.SendWait("{ENTER}");
                                 Thread.Sleep(500);
                                 DoubleClickPoint(cx, cy);
                                 Thread.Sleep(tabDelayMs);
-                                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                                stAfter = DetectActiveFolderView(frameHwnd, targetName);
                             }
-                        }
-                        if (hL != IntPtr.Zero)
-                        {
-                            folderOpened = true;
-                            Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (attempt " + attempt + ").", ConsoleColor.Green);
-                        }
-                        else
-                        {
-                            Log("  [WARN] Klik folder '" + targetName + "' belum menampilkan isi folder (attempt " + attempt + "/3) -> retry...", ConsoleColor.Yellow);
-                            Thread.Sleep(600);
+                            if (stAfter.Active)
+                            {
+                                folderOpened = true;
+                                Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (" + stAfter.ActiveReason + ", attempt " + attempt + ").", ConsoleColor.Green);
+                            }
+                            else
+                            {
+                                Log("  [WARN] Klik folder '" + targetName + "' belum menampilkan isi folder (attempt " + attempt + "/3) -> retry...", ConsoleColor.Yellow);
+                                Thread.Sleep(600);
+                            }
                         }
                     }
                     else
@@ -1137,66 +1350,48 @@ public static class VmHybridOpenerV8
         return folderOpened;
     }
 
-    // V8 INTI: Buka SEMUA tabs isi folder aktif (Details View -> Ctrl+A -> Right-Click -> Open -> tunggu selesai + delay aman!)
+    // V8.1 INTI: Buka SEMUA tabs isi folder aktif (Universal VMware 10/12 -> Details View -> Ctrl+A -> Right-Click -> Open!)
     private static bool OpenAllTabsInActiveFolder(IntPtr frameHwnd, string folderName, int expectedVmCount, int tabDelayMs, int settleSec)
     {
         string targetName = string.IsNullOrEmpty(folderName) ? "My Computer" : folderName.Trim();
         FocusWindow(frameHwnd);
         Thread.Sleep(350);
 
-        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
-        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-        if (hL == IntPtr.Zero)
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+        FolderViewState st = DetectActiveFolderView(frameHwnd, targetName);
+        if (!st.Active)
         {
-            Log("  [OPEN-TABS] ERROR: Daftar VM (SysListView32) tidak terlihat untuk folder '" + targetName + "'!", ConsoleColor.Red);
+            Log("  [OPEN-TABS] ERROR: Tab folder '" + targetName + "' tidak terdeteksi aktif!", ConsoleColor.Red);
             return false;
         }
 
         // 1) WAJIB Details View SEBELUM Ctrl+A -> Klik Kanan!
         //    Di mode Thumbnail, klik kanan membatalkan blok Ctrl+A sehingga cuma 1 VM yang terbuka!
-        if (!hasHdr)
+        if (!st.HasDetailsHeader)
         {
-            Log("  [OPEN-TABS] Folder '" + targetName + "' bukan Details View -> paksa ke Details View dulu...", ConsoleColor.Cyan);
+            Log("  [OPEN-TABS] Folder '" + targetName + "' belum terdeteksi Details Header -> paksa ke Details View dulu...", ConsoleColor.Cyan);
             SwitchFolderViewModeUniversal(frameHwnd, targetName, "Detail", 0.90, true);
             Thread.Sleep(550);
-            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+            st = DetectActiveFolderView(frameHwnd, targetName);
         }
 
         for (int openTry = 1; openTry <= 2; openTry++)
         {
             FocusWindow(frameHwnd);
-            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
-            if (hL == IntPtr.Zero) return false;
+            GetWindowRect(frameHwnd, out fr);
+            st = DetectActiveFolderView(frameHwnd, targetName);
 
-            // Cari posisi baris pertama VM yang valid di dalam SysListView32
-            int clickX = lr.Left + Math.Min(75, Math.Max(30, (lr.Right - lr.Left) / 4));
-            int clickY = lr.Top + (hasHdr ? 40 : 48);
-            try
-            {
-                AutomationElement listEl = AutomationElement.FromHandle(hL);
-                if (listEl != null)
-                {
-                    AutomationElementCollection listItems = listEl.FindAll(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
-                    foreach (AutomationElement li in listItems)
-                    {
-                        Rect ir = li.Current.BoundingRectangle;
-                        if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
-                            ir.Left >= lr.Left && ir.Top >= lr.Top + (hasHdr ? 18 : 4) && ir.Bottom <= lr.Bottom)
-                        {
-                            clickX = (int)(ir.Left + Math.Min(65, ir.Width / 3));
-                            clickY = (int)(ir.Top + ir.Height / 2);
-                            break;
-                        }
-                    }
-                }
-            }
-            catch { }
+            // Cari posisi baris pertama VM (prioritas UIA ListItem/DataItem -> fallback tepat di bawah Header / koordinat terkalibrasi VMware 12!)
+            int clickX = st.HasFirstItem ? st.FirstItemX : (st.PaneLeft + 75);
+            int clickY = st.HasFirstItem
+                ? st.FirstItemY
+                : ((st.HasDetailsHeader && st.HeaderBottom > fr.Top + 120) ? (st.HeaderBottom + 11) : (fr.Top + 176));
 
             int tabsBefore = CountOpenTabs(frameHwnd);
             string titleBefore = GetWindowTitle(frameHwnd);
 
-            Log(string.Format("  [OPEN-TABS] Klik item #1 ({0},{1}) -> Ctrl+A (jeda {2}ms) -> Klik Kanan -> Open ({3} VM, tab awal={4})...",
+            Log(string.Format("  [OPEN-TABS] Active={0} | DetailsHdr={1} | UIAItem={2} | Klik #1 ({3},{4}) -> Ctrl+A (jeda {5}ms) -> Klik Kanan -> Open ({6} VM, tab awal={7})...",
+                st.ActiveReason, st.HasDetailsHeader ? "YA" : "TIDAK", st.HasFirstItem ? "YA" : "FALLBACK",
                 clickX, clickY, tabDelayMs, expectedVmCount, tabsBefore), ConsoleColor.Cyan);
 
             // Klik baris pertama -> Ctrl+A -> tunggu aman agar SEMUA VM terblok biru 100%
@@ -1231,7 +1426,7 @@ public static class VmHybridOpenerV8
                         if (!isOpenExact) continue;
                         Rect mr = mi.Current.BoundingRectangle;
                         if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
-                        if (popHwnd != IntPtr.Zero || (mr.Left >= lr.Left - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
+                        if (popHwnd != IntPtr.Zero || (mr.Left >= st.PaneLeft - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
                         {
                             int mx = (int)(mr.Left + mr.Width / 2);
                             int my = (int)(mr.Top + mr.Height / 2);
@@ -1352,10 +1547,10 @@ public static class VmHybridOpenerV8
         EnsureLibraryVisible(frameHwnd, false);
         Thread.Sleep(550);
 
-        // 3) Ubah ke Small Thumbnails
+        // 3) Ubah ke Small Thumbnails (rasio Y=0.735 terkalibrasi tepat di tengah baris Small Thumbnails VMware 12!)
         if (folderActive)
         {
-            SwitchFolderViewModeUniversal(frameHwnd, targetName, "Small", 0.70, false);
+            SwitchFolderViewModeUniversal(frameHwnd, targetName, "Small", 0.735, false);
             Thread.Sleep(550);
         }
         else
@@ -1485,7 +1680,7 @@ public static class VmHybridOpenerV8
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
         Directory.CreateDirectory(hostDir);
         _logPath = Path.Combine(hostDir, "open_vm_v8_test.log");
-        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.0 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.1 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
 
         string vmwExe = FindVmwareExe();
         string vmrunExe = !string.IsNullOrEmpty(vmwExe) ? Path.Combine(Path.GetDirectoryName(vmwExe), "vmrun.exe") : "";
@@ -1581,7 +1776,7 @@ public static class VmHybridOpenerV8
         Log("[1/7] Versi VMware   : " + vmwVer + " | Admin=" + (isAdmin ? "YA" : "TIDAK") + (string.IsNullOrEmpty(heapInfo) ? "" : (" | Heap=" + heapInfo)), isAdmin ? ConsoleColor.Cyan : ConsoleColor.Yellow);
         if (!isAdmin)
             Log("      [TIP ADMIN]    : PowerShell non-Admin -> disarankan Run as Administrator agar klik UIA & Resize 100% tembus!", ConsoleColor.Yellow);
-        Log("      Strategi v8.0  : " + (windowsVms.Count == 2
+        Log("      Strategi v8.1  : " + (windowsVms.Count == 2
                 ? ("Pre-Open Tabs 2 Jendela (" + (int)Math.Round(leftRatio * 100) + "%|" + (100 - (int)Math.Round(leftRatio * 100)) + "%) -> Small Thumb+Resize -> Start BG (" + startMode + ")")
                 : ("Pre-Open Tabs 1 Jendela Full -> Small Thumb+Resize -> Start BG (" + startMode + ")")) +
             " | jeda tab=" + tabDelayMs + "ms, start=" + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
@@ -1672,7 +1867,7 @@ public static class VmHybridOpenerV8
         {
             Console.WriteLine("");
             Console.ForegroundColor = ConsoleColor.White;
-            Console.Write("Siap menjalankan OPEN VM v8.0 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
+            Console.Write("Siap menjalankan OPEN VM v8.1 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
             Console.ResetColor();
             string ans = (Console.ReadLine() ?? "").Trim();
             if (!ans.Equals("Y", StringComparison.OrdinalIgnoreCase))
@@ -1834,7 +2029,7 @@ public static class VmHybridOpenerV8
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
         Log("\n============================================================================", ConsoleColor.Cyan);
-        Log(string.Format("[SELESAI v8.0] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+        Log(string.Format("[SELESAI v8.1] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
             finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (failedVms.Count > 0)
         {
