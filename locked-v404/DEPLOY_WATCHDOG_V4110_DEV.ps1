@@ -1,8 +1,8 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$WD_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/961b9c011cef6439b81bd5ef58987a2afb66a594/locked-v404/VMwareWatchdog_v4110.exe"
-$WD_SHA = "9950ec41b8a62112bfa19cadb6b3e958409261c3a3fb8035fb4c3c946bcc5314"
+$WD_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa49694b4ce8ad751099423556093787c/locked-v404/VMwareWatchdog_v4110.exe"
+$WD_SHA = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
 
 $docs = [Environment]::GetFolderPath("MyDocuments")
 $wdPaths = @(
