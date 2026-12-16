@@ -1,19 +1,17 @@
 $ErrorActionPreference = "Continue"
 $docs = [Environment]::GetFolderPath("MyDocuments")
-$vmwVer = "?"
-foreach ($vp in @("C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe", "C:\Program Files\VMware\VMware Workstation\vmware.exe")) {
-    if (Test-Path $vp) { $vmwVer = (Get-Item $vp).VersionInfo.ProductVersion; break }
+Write-Output "HOST=$env:COMPUTERNAME | USER=$env:USERNAME | vmware=$(@(Get-Process vmware -EA SilentlyContinue).Count) | vmx=$(@(Get-Process vmware-vmx -EA SilentlyContinue).Count)"
+$inv = Join-Path $env:APPDATA "VMware\inventory.vmls"
+if (Test-Path $inv) {
+    Write-Output "=== inventory.vmls FOLDERS ==="
+    Get-Content $inv | Select-String -Pattern "Type|DisplayName|folder|Parent" | Select-Object -First 40 | ForEach-Object { Write-Output "  $($_.Line)" }
 }
-$vmwProcs = @(Get-Process -Name vmware -ErrorAction SilentlyContinue)
-$vmxProcs = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue)
-Write-Output "HOST=$env:COMPUTERNAME | VMware=$vmwVer | vmware.exe=$($vmwProcs.Count) | vmware-vmx=$($vmxProcs.Count)"
 $log = Join-Path $docs "VMwareBot\Host\open_vm_v8_test.log"
 if (Test-Path $log) {
-    Write-Output "=== open_vm_v8_test.log (head 45) ==="
-    Get-Content $log -TotalCount 45 | ForEach-Object { Write-Output "  $_" }
-} else {
-    Write-Output "NO open_vm_v8_test.log"
+    Write-Output "=== open_vm_v8_test.log (tail 25) ==="
+    Get-Content $log -Tail 25 | ForEach-Object { Write-Output "  $_" }
 }
+
 
 
 
