@@ -1,19 +1,20 @@
 $ErrorActionPreference = "Continue"
 $docs = [Environment]::GetFolderPath("MyDocuments")
-$wdLog = Join-Path $docs "VMwareBot\Watchdog\watchdog.log"
-Write-Output "ADMIN=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
-if (Test-Path $wdLog) {
-    Write-Output "=== VMwareBot\Watchdog\watchdog.log (tail 15) ==="
-    Get-Content $wdLog -Tail 15 | ForEach-Object { Write-Output "  $_" }
+$vmwVer = "?"
+foreach ($vp in @("C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe", "C:\Program Files\VMware\VMware Workstation\vmware.exe")) {
+    if (Test-Path $vp) { $vmwVer = (Get-Item $vp).VersionInfo.ProductVersion; break }
 }
-$wdExe = Join-Path $docs "VMwareBot\Watchdog\VMwareWatchdog.exe"
-Write-Output "=== LIVE RE-TEST --return-folder-now (Admin!) ==="
-$p = Start-Process -FilePath $wdExe -ArgumentList "--return-folder-now" -WorkingDirectory (Split-Path $wdExe -Parent) -PassThru -Wait
-Write-Output "ExitCode=$($p.ExitCode)"
-if (Test-Path $wdLog) {
-    Write-Output "=== watchdog.log AFTER RE-TEST (tail 6) ==="
-    Get-Content $wdLog -Tail 6 | ForEach-Object { Write-Output "  $_" }
+$vmwProcs = @(Get-Process -Name vmware -ErrorAction SilentlyContinue)
+$vmxProcs = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue)
+Write-Output "HOST=$env:COMPUTERNAME | VMware=$vmwVer | vmware.exe=$($vmwProcs.Count) | vmware-vmx=$($vmxProcs.Count)"
+$log = Join-Path $docs "VMwareBot\Host\open_vm_v8_test.log"
+if (Test-Path $log) {
+    Write-Output "=== open_vm_v8_test.log (head 45) ==="
+    Get-Content $log -TotalCount 45 | ForEach-Object { Write-Output "  $_" }
+} else {
+    Write-Output "NO open_vm_v8_test.log"
 }
+
 
 
 
