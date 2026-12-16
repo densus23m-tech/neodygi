@@ -7,7 +7,7 @@
     [int]$MaxFolders = 0,
     [int]$TargetVm = 0,
     [int]$MaxRetriesPerHour = 2,
-    [double]$MaxRamPct = 96.0,
+    [double]$MaxRamPct = 98.0,
     [int]$MaxRedoLogs = 90,
     [int]$DelaySec = 4,
     [int]$RoomDelaySec = 18,
