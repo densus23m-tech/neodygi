@@ -5,10 +5,13 @@ param(
     [int]$TargetVm = 0,
     [int]$DelaySec = 4,
     [int]$RoomDelaySec = 18,
-    [int]$BootWaitSec = 25,
+    [int]$BootWaitSec = 35,
     [int]$StuckTimeoutSec = 120,
     [int]$MaxRetry = 6,
     [int]$RetryWaitSec = 15,
+    [int]$MtRetryIntervalMin = 10,
+    [switch]$InstallPermanentAutoBoot,
+    [switch]$UninstallPermanentAutoBoot,
     [switch]$SkipReboot,
     [switch]$DryRun,
     [switch]$NoPrompt
@@ -17,31 +20,50 @@ param(
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$PB_OPEN_COMMIT = "3d5eafe"
+$PB_OPEN_COMMIT = "8bc6b20bc7b514d36cea70fd54fc61c9781d301c"
+$PB_OPEN_SHORT  = $PB_OPEN_COMMIT.Substring(0,7)
 $PB_OPEN_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$PB_OPEN_COMMIT/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$V75_COMMIT     = "13c65a0"
-$V75_URL        = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V75_COMMIT/locked-v404/TEST_OPEN_VM_V75.ps1"
-$HOST_V4112_SHA = "c4f16a3eca320902df7f19c6fcdb52c520ceadd28eb029388fc5ce593d1ed55c"
+$V83_COMMIT     = "d09199ccca3b6e81c785bd7d6aedb577dd83f6e4"
+$V83_SHORT      = $V83_COMMIT.Substring(0,7)
+$V83_URL        = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
+$SAFE_HOST_SHAS = @(
+    "c4f16a3eca320902df7f19c6fcdb52c520ceadd28eb029388fc5ce593d1ed55c", # v4.1.12
+    "e3cfcb47377dddf4b70e96af209c74ecbf9c30677907667f4af52cd6f8dc9c5d", # v4.1.13
+    "c6b925d36a4c31767dfb49cf571ff8ea358d9a96d340ed28507675ebf27ec842", # v4.1.14
+    "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"  # v4.1.15
+)
 
 $DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
 $HOST_DIR   = Join-Path $DOCS_DIR "VMwareBot\Host"
-$TASK_NAME  = "PB_TestFullMt_OneShot"
-$STAGE2_PB  = Join-Path $HOST_DIR "stage2_pb_open_vm_$PB_OPEN_COMMIT.ps1"
-$STAGE2_RUN = Join-Path $HOST_DIR "stage2_resume_mt.ps1"
+$TASK_NAME  = if ($InstallPermanentAutoBoot -or $UninstallPermanentAutoBoot) { "PB_AutoBoot_PbOpenVm_V83" } else { "PB_TestFullMt_OneShot" }
+$STAGE2_PB  = Join-Path $HOST_DIR "stage2_pb_open_vm_$PB_OPEN_SHORT.ps1"
+$STAGE2_RUN = Join-Path $HOST_DIR $(if ($InstallPermanentAutoBoot) { "autoboot_pb_open_vm_v83.ps1" } else { "stage2_resume_mt.ps1" })
 $LOG_FILE   = Join-Path $HOST_DIR "test_full_mt_reboot.log"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT PENGETESAN FULL 4 TAHAP PASCA-MT (OTOMATIS SAMBUNG PASCA-RESTART!)" -ForegroundColor Cyan
-Write-Host "  1. Matikan semua VM langsung mode HARD (cepat ~10 detik, 0 VM tersisa)" -ForegroundColor Green
-Write-Host "  2. Pasang jadwal One-Shot pasca-login (Admin, interaktif) -> Restart PC" -ForegroundColor Green
-Write-Host "  3. Setelah masuk Windows -> Tunggu jaringan -> Tes Update Z-Launcher v2.2" -ForegroundColor Green
-Write-Host "     (tunggu 100% START / Node_ReadyToPlay + anti-stuck ${StuckTimeoutSec}s kill & ulang)" -ForegroundColor Green
-Write-Host "  4. Langsung nyalakan semua VM pakai Open VM v7.5 (Small Thumb + Resize)" -ForegroundColor Green
+Write-Host "  BOT PASCA-RESTART & FULL MT v2.0 (Z-LAUNCHER v2.2 -> OPEN VM v8.3)" -ForegroundColor Cyan
+Write-Host "  1. Matikan semua VM mode HARD -> pasang jadwal pasca-login -> Restart PC" -ForegroundColor Green
+Write-Host "  2. Setelah login Windows (+${BootWaitSec}s) -> Cek Z-Launcher PB 1x (MT retry ${MtRetryIntervalMin}m)" -ForegroundColor Green
+Write-Host "  3. Langsung jalankan Open VM v8.3 (Pre-Open All Tabs -> Small Thumb -> BG)" -ForegroundColor Green
+Write-Host "  - Opsi  : -InstallPermanentAutoBoot untuk pasang otomatis tiap PC nyala!" -ForegroundColor Yellow
 Write-Host "  - Admin : $(if ($isAdmin) { 'YA' } else { 'TIDAK!' })" -ForegroundColor $(if ($isAdmin) { "Cyan" } else { "Red" })
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+if ($UninstallPermanentAutoBoot) {
+    $prevEapU = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName "PB_AutoBoot_PbOpenVm_V83" -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        cmd.exe /c "schtasks /Delete /TN `"PB_AutoBoot_PbOpenVm_V83`" /F >nul 2>&1" | Out-Null
+    } catch {}
+    $ErrorActionPreference = $prevEapU
+    Write-Host "[OK] Jadwal Auto-Boot permanen 'PB_AutoBoot_PbOpenVm_V83' sudah dihapus." -ForegroundColor Green
+    exit 0
+}
 
 if (-not $isAdmin -and -not $DryRun -and -not $SkipReboot) {
     Write-Host "[ERROR] Skrip ini WAJIB dijalankan di PowerShell 'Run as Administrator'!" -ForegroundColor Red
@@ -83,10 +105,10 @@ $hostWarn = $false
 if (Test-Path $hostExe) {
     try {
         $hSha = (Get-FileHash -Path $hostExe -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($hSha -eq $HOST_V4112_SHA) {
-            $hostStatus = "v4.1.12 (AutoOpenVm=OFF -> AMAN tidak bentrok saat boot!)"
+        if ($SAFE_HOST_SHAS -contains $hSha) {
+            $hostStatus = "v4.1.12+ (AutoOpenVm=OFF -> AMAN tidak bentrok saat boot!)"
         } else {
-            $hostStatus = "Versi lama (SHA berbeda dari v4.1.12 -> hati-hati AutoOpenVm mungkin masih ON!)"
+            $hostStatus = "Versi lama (SHA berbeda dari v4.1.12+ -> hati-hati AutoOpenVm mungkin masih ON!)"
             $hostWarn = $true
         }
     } catch { $hostStatus = "Terpasang (gagal cek SHA)" }
@@ -150,9 +172,9 @@ if (-not $NoPrompt) {
     Write-Host "   1) Mematikan $($runningVms.Count) VM yang sedang menyala" -ForegroundColor Yellow
     if (-not $SkipReboot) {
         Write-Host "   2) MERESTART WINDOWS secara otomatis!" -ForegroundColor Yellow
-        Write-Host "   3) Setelah masuk Windows, otomatis buka Z-Launcher -> update PB -> Open VM v7.5" -ForegroundColor Yellow
+        Write-Host "   3) Setelah masuk Windows, otomatis buka Z-Launcher -> update PB -> Open VM v8.3" -ForegroundColor Yellow
     } else {
-        Write-Host "   2) (Skip Restart PC) Langsung buka Z-Launcher -> update PB -> Open VM v7.5" -ForegroundColor Yellow
+        Write-Host "   2) (Skip Restart PC) Langsung buka Z-Launcher -> update PB -> Open VM v8.3" -ForegroundColor Yellow
     }
     Write-Host "  (Pastikan Windows di PC ini Auto-Login ke Desktop, tidak nyangkut layar password!)" -ForegroundColor Cyan
     Write-Host "============================================================================" -ForegroundColor Yellow
@@ -172,8 +194,9 @@ function Write-TestLog([string]$msg, [ConsoleColor]$col = [ConsoleColor]::Gray) 
 Set-Content -Path $LOG_FILE -Value "=== TEST FULL 4 TAHAP MT STARTED $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ===" -Encoding UTF8
 
 # ============================================================================
-# TAHAP 1: MATIKAN SEMUA VM DENGAN BERSIH
+# TAHAP 1: MATIKAN SEMUA VM (SKIP jika -InstallPermanentAutoBoot -> 0 VM disentuh!)
 # ============================================================================
+if (-not $InstallPermanentAutoBoot) {
 Write-Host ""
 Write-TestLog "================ [TAHAP 1/4: MATIKAN SEMUA VM] ================" Cyan
 
@@ -250,14 +273,15 @@ if ((Get-Process -Name "vmware-vmx" -ErrorAction SilentlyContinue | Measure-Obje
     Get-Process -Name "vmware" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Write-TestLog "[OK] Jendela VMware Workstation ditutup bersih." Green
 }
+} # end if (-not $InstallPermanentAutoBoot)
 
 # ============================================================================
-# TAHAP 2: PASANG ONE-SHOT AUTO-RESUME & RESTART PC (ATAU LANJUT LANGSUNG JIKA -SkipReboot)
+# TAHAP 2: PASANG ONE-SHOT / PERMANEN AUTO-BOOT & RESTART PC
 # ============================================================================
-if ($SkipReboot) {
+if ($SkipReboot -and -not $InstallPermanentAutoBoot) {
     Write-Host ""
     Write-TestLog "================ [TAHAP 2/4: SKIP RESTART (-SkipReboot)] ================" Yellow
-    Write-TestLog "Langsung menjalankan Tahap 3 (Z-Launcher) -> Tahap 4 (Open VM v7.5)..." Cyan
+    Write-TestLog "Langsung menjalankan Tahap 3 (Z-Launcher) -> Tahap 4 (Open VM v8.3)..." Cyan
     $runArgs = @{
         DelaySec        = $DelaySec
         RoomDelaySec    = $RoomDelaySec
@@ -277,20 +301,34 @@ if ($SkipReboot) {
 Write-Host ""
 Write-TestLog "================ [TAHAP 2/4: JADWAL PASCA-RESTART + RESTART PC] ================" Cyan
 
-# Cache juga TEST_OPEN_VM_V75.ps1 ke TEMP & Host folder sebelum reboot
-$cachedV75 = Join-Path $HOST_DIR "stage2_open_vm_v75_$V75_COMMIT.ps1"
-try { Invoke-WebRequest -Uri $V75_URL -OutFile $cachedV75 -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop } catch {}
+# Cache juga TEST_OPEN_VM_V8.ps1 (v8.3) ke Host folder sebelum reboot
+$cachedV83 = Join-Path $HOST_DIR "stage2_open_vm_v83_$V83_SHORT.ps1"
+try { Invoke-WebRequest -Uri $V83_URL -OutFile $cachedV83 -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop } catch {}
 
-# Bangun argumen untuk Stage 2 (di-escape aman)
 $escLauncher = $LauncherPath.Replace("'", "''")
 $escFolders  = $Folders.Replace("'", "''")
 $escStage2Pb = $STAGE2_PB.Replace("'", "''")
 $escLogFile  = $LOG_FILE.Replace("'", "''")
 $escTaskName = $TASK_NAME.Replace("'", "''")
+$keepPermanent = [bool]$InstallPermanentAutoBoot
+
+$deleteSelfBlock = if ($keepPermanent) {
+    "LogS2 'Mode Auto-Boot PERMANEN aktif (akan otomatis jalan setiap kali Windows nyala).' Cyan"
+} else {
+@"
+try {
+    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName '$escTaskName' -Confirm:`$false -ErrorAction SilentlyContinue
+    }
+    cmd.exe /c "schtasks /Delete /TN $escTaskName /F >nul 2>&1" | Out-Null
+    LogS2 'Scheduled Task one-shot dihapus bersih (tidak akan terulang di reboot berikutnya).' Green
+} catch {}
+"@
+}
 
 $stage2Code = @"
 `$ErrorActionPreference = 'Continue'
-`$host.UI.RawUI.WindowTitle = 'AUTO-RESUME TES FULL MT (TAHAP 3: Z-LAUNCHER -> TAHAP 4: OPEN VM v7.5)'
+`$host.UI.RawUI.WindowTitle = 'AUTO-BOOT PASCA-RESTART (Z-LAUNCHER v2.2 -> OPEN VM v8.3)'
 
 function LogS2([string]`$m, [ConsoleColor]`$c = [ConsoleColor]::Cyan) {
     `$line = "[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [PASCA-RESTART] `$m"
@@ -299,17 +337,11 @@ function LogS2([string]`$m, [ConsoleColor]`$c = [ConsoleColor]::Cyan) {
 }
 
 Write-Host '============================================================================' -ForegroundColor Cyan
-Write-Host '  AUTO-RESUME PASCA-RESTART WINDOWS (TAHAP 3: Z-LAUNCHER -> TAHAP 4: OPEN VM)' -ForegroundColor Cyan
+Write-Host '  AUTO-BOOT PASCA-RESTART WINDOWS (Z-LAUNCHER v2.2 -> OPEN VM v8.3)' -ForegroundColor Cyan
 Write-Host '============================================================================' -ForegroundColor Cyan
 
-# 1. Hapus Scheduled Task One-Shot segera agar TIDAK pernah jalan 2x di restart berikutnya!
-try {
-    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName '$escTaskName' -Confirm:`$false -ErrorAction SilentlyContinue
-    }
-    cmd.exe /c "schtasks /Delete /TN $escTaskName /F >nul 2>&1" | Out-Null
-    LogS2 'Scheduled Task one-shot dihapus bersih (tidak akan terulang di reboot berikutnya).' Green
-} catch {}
+# 1. Atur lifecycle Scheduled Task (hapus jika one-shot, pertahankan jika permanen)
+$deleteSelfBlock
 
 # 2. Tunggu desktop & layanan VMware stabil setelah boot
 LogS2 'Menunggu $BootWaitSec detik agar desktop, driver, & service VMware stabil setelah login...' Yellow
@@ -339,15 +371,16 @@ for (`$n = 1; `$n -le 30; `$n++) {
 if (`$netOk) { LogS2 'Koneksi internet AKTIF (OK)!' Green }
 else { LogS2 'WARN: Cek internet timeout 90s, tetap mencoba menjalankan Z-Launcher...' Yellow }
 
-# 4. Jalankan Tahap 3 (Update PB Launcher v2.2) -> langsung sambung Tahap 4 (Open VM v7.5) TANPA prompt!
-LogS2 'Memulai TAHAP 3 (Z-Launcher Auto-Update v2.2) -> TAHAP 4 (Open VM v7.5)...' Green
+# 4. Jalankan Tahap 3 (Update PB Launcher v2.2 + MT retry ${MtRetryIntervalMin}m) -> langsung sambung Tahap 4 (Open VM v8.3) TANPA prompt!
+LogS2 'Memulai TAHAP 3 (Z-Launcher Auto-Update v2.2) -> TAHAP 4 (Open VM v8.3)...' Green
 `$runArgs = @{
-    DelaySec        = $DelaySec
-    RoomDelaySec    = $RoomDelaySec
-    StuckTimeoutSec = $StuckTimeoutSec
-    MaxRetry        = $MaxRetry
-    RetryWaitSec    = $RetryWaitSec
-    NoPrompt        = `$true
+    DelaySec           = $DelaySec
+    RoomDelaySec       = $RoomDelaySec
+    StuckTimeoutSec    = $StuckTimeoutSec
+    MaxRetry           = $MaxRetry
+    RetryWaitSec       = $RetryWaitSec
+    MtRetryIntervalMin = $MtRetryIntervalMin
+    NoPrompt           = `$true
 }
 if (-not [string]::IsNullOrWhiteSpace('$escLauncher')) { `$runArgs['LauncherPath'] = '$escLauncher' }
 if (-not [string]::IsNullOrWhiteSpace('$escFolders'))  { `$runArgs['Folders']      = '$escFolders' }
@@ -358,7 +391,7 @@ if ($TargetVm -gt 0)   { `$runArgs['TargetVm']   = $TargetVm }
 `$exitCode = `$LASTEXITCODE
 
 Write-Host ''
-LogS2 "SEMUA 4 TAHAP SELESAI! (ExitCode=`$exitCode | Log: $escLogFile)" `$(if (`$exitCode -eq 0) { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow })
+LogS2 "SEMUA TAHAP PASCA-RESTART SELESAI! (ExitCode=`$exitCode | Log: $escLogFile)" `$(if (`$exitCode -eq 0) { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow })
 Write-Host '============================================================================' -ForegroundColor Green
 Write-Host '  Jendela ini sengaja dibiarkan terbuka agar kamu bisa cek hasil log-nya.' -ForegroundColor Cyan
 Write-Host '============================================================================' -ForegroundColor Green
@@ -449,7 +482,14 @@ if (-not $taskRegistered) {
     Write-TestLog "[ERROR] Gagal membuat Scheduled Task '$TASK_NAME'. PC TIDAK direstart agar aman!" Red
     exit 1
 }
-Write-TestLog "[OK] Scheduled Task One-Shot '$TASK_NAME' terpasang untuk '$currentUser' (Admin + Interaktif, 0 prompt password)!" Green
+Write-TestLog "[OK] Scheduled Task '$TASK_NAME' terpasang untuk '$currentUser' (Admin + Interaktif, 0 prompt password)!" Green
+
+if ($InstallPermanentAutoBoot) {
+    Write-Host ""
+    Write-TestLog "[SELESAI PASANG AUTO-BOOT PERMANEN] PC TIDAK direstart sekarang." Green
+    Write-TestLog "Mulai restart/mati lampu berikutnya, PC otomatis: Tunggu ${BootWaitSec}s -> Cek Z-Launcher (retry MT ${MtRetryIntervalMin}m) -> Open VM v8.3!" Cyan
+    exit 0
+}
 
 Write-Host ""
 Write-TestLog "PC akan RESTART dalam 8 detik... (Tekan Ctrl+C dalam 8 detik untuk membatalkan restart)" Yellow
@@ -459,4 +499,4 @@ for ($c = 8; $c -ge 1; $c--) {
 }
 
 Write-TestLog "Mengirim perintah Restart PC sekarang (shutdown /r /t 2 /f)..." Cyan
-& shutdown.exe /r /t 2 /f /c "Bot Tes Full MT: Restart PC -> Auto Z-Launcher -> Auto Open VM v7.5"
+& shutdown.exe /r /t 2 /f /c "Bot Pasca-MT v2.0: Restart PC -> Auto Z-Launcher -> Auto Open VM v8.3"
