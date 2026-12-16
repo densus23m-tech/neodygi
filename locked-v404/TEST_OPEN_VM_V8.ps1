@@ -15,12 +15,12 @@
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING OPEN VM v8.1 (PRE-OPEN ALL TABS -> SMALL THUMB -> BG START)" -ForegroundColor Cyan
-Write-Host "  1. Jendela 1 -> Folder terbanyak -> Open ALL Tabs (masih OFF, 0% error)" -ForegroundColor Green
-Write-Host "  2. Jendela 2 (-n) -> Folder sedikit -> Open ALL Tabs (masih OFF)" -ForegroundColor Green
-Write-Host "  3. Pindah Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
-Write-Host "  4. Nyalakan VM 1-per-1 lewat background (nogui) + delay -> 0% sentuh GUI" -ForegroundColor Green
-Write-Host "  [FIX v8.1] Deteksi Folder View Universal VMware 10/12 + kalibrasi View Slider!" -ForegroundColor Yellow
+Write-Host "  BOT TESTING OPEN VM v8.2 (WAJIB 0 VM -> PRE-OPEN TABS -> SMALL THUMB -> BG)" -ForegroundColor Cyan
+Write-Host "  0. Guard 0 VM : jika ada VM nyala -> tampilkan daftar -> opsi Hard Stop 0 VM" -ForegroundColor Yellow
+Write-Host "  1. Jendela 1  : Folder terbanyak -> Open ALL Tabs (masih OFF, 0% error)" -ForegroundColor Green
+Write-Host "  2. Jendela 2  : (-n) Folder sedikit -> Open ALL Tabs (masih OFF)" -ForegroundColor Green
+Write-Host "  3. GUI Locked : Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
+Write-Host "  4. Start BG   : Nyalakan VM 1-per-1 lewat background (nogui) + delay aman" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -1666,6 +1666,71 @@ public static class VmHybridOpenerV8
         return ok;
     }
 
+    private static bool HardStopAllRunningVmsAndVerifyZero(string vmrunExe, HashSet<string> runningSet)
+    {
+        Log("\n[0/7] Mematikan paksa semua VM yang masih menyala sampai benar-benar 0 VM...", ConsoleColor.Yellow);
+        List<string> paths = new List<string>();
+        if (runningSet != null)
+        {
+            foreach (string p in runningSet) if (!string.IsNullOrEmpty(p)) paths.Add(p);
+        }
+
+        // 1) Jalankan vmrun stop hard secara paralel (maks 6 sekaligus) agar cepat & rapi
+        if (!string.IsNullOrEmpty(vmrunExe) && File.Exists(vmrunExe) && paths.Count > 0)
+        {
+            int idx = 0;
+            while (idx < paths.Count)
+            {
+                List<Thread> batch = new List<Thread>();
+                for (int k = 0; k < 6 && idx < paths.Count; k++, idx++)
+                {
+                    string vmx = paths[idx];
+                    Thread th = new Thread(delegate()
+                    {
+                        string o;
+                        RunVmrunCommand(vmrunExe, string.Format("-T ws stop \"{0}\" hard", vmx), 15000, out o);
+                    });
+                    th.IsBackground = true;
+                    th.Start();
+                    batch.Add(th);
+                }
+                foreach (Thread th in batch) th.Join(18000);
+            }
+        }
+
+        // 2) Tunggu proses vmware-vmx.exe benar-benar habis (maks 8 detik)
+        for (int w = 0; w < 16; w++)
+        {
+            if (Process.GetProcessesByName("vmware-vmx").Length == 0) break;
+            Thread.Sleep(500);
+        }
+
+        // 3) Jika masih ada proses vmware-vmx.exe bandel/nyangkut -> kill langsung!
+        Process[] stubborn = Process.GetProcessesByName("vmware-vmx");
+        if (stubborn.Length > 0)
+        {
+            Log("  [CLEANUP] Masih ada " + stubborn.Length + " proses vmware-vmx.exe nyangkut -> paksa kill...", ConsoleColor.Yellow);
+            foreach (Process p in stubborn)
+            {
+                try { p.Kill(); p.WaitForExit(3000); } catch { }
+                finally { try { p.Dispose(); } catch { } }
+            }
+            Thread.Sleep(1500);
+        }
+
+        // 4) Verifikasi ulang 100% harus 0 proses vmware-vmx.exe!
+        int remProcs = Process.GetProcessesByName("vmware-vmx").Length;
+        int remVmx = GetRunningVmxPaths().Count;
+        if (remProcs == 0 && remVmx == 0)
+        {
+            Log("  [OK] Terverifikasi 100%: 0 VM menyala (0 proses vmware-vmx.exe) -> SIAP alur 9-step bersih!", ConsoleColor.Green);
+            Thread.Sleep(1200);
+            return true;
+        }
+        Log(string.Format("  [ERROR] Gagal mengosongkan VM! Masih tersisa {0} proses vmware-vmx.exe ({1} vmx).", remProcs, remVmx), ConsoleColor.Red);
+        return false;
+    }
+
     public static void RunTest(
         bool dryRun, bool fixViewOnly, string foldersArg, int maxFoldersArg, int targetVmArg,
         int delaySec, int roomDelaySec, int tabDelayMs, int openTabsSettleSec, string startMode, bool noPrompt)
@@ -1680,7 +1745,7 @@ public static class VmHybridOpenerV8
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
         Directory.CreateDirectory(hostDir);
         _logPath = Path.Combine(hostDir, "open_vm_v8_test.log");
-        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.1 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.2 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
 
         string vmwExe = FindVmwareExe();
         string vmrunExe = !string.IsNullOrEmpty(vmwExe) ? Path.Combine(Path.GetDirectoryName(vmwExe), "vmrun.exe") : "";
@@ -1776,7 +1841,7 @@ public static class VmHybridOpenerV8
         Log("[1/7] Versi VMware   : " + vmwVer + " | Admin=" + (isAdmin ? "YA" : "TIDAK") + (string.IsNullOrEmpty(heapInfo) ? "" : (" | Heap=" + heapInfo)), isAdmin ? ConsoleColor.Cyan : ConsoleColor.Yellow);
         if (!isAdmin)
             Log("      [TIP ADMIN]    : PowerShell non-Admin -> disarankan Run as Administrator agar klik UIA & Resize 100% tembus!", ConsoleColor.Yellow);
-        Log("      Strategi v8.1  : " + (windowsVms.Count == 2
+        Log("      Strategi v8.2  : " + (windowsVms.Count == 2
                 ? ("Pre-Open Tabs 2 Jendela (" + (int)Math.Round(leftRatio * 100) + "%|" + (100 - (int)Math.Round(leftRatio * 100)) + "%) -> Small Thumb+Resize -> Start BG (" + startMode + ")")
                 : ("Pre-Open Tabs 1 Jendela Full -> Small Thumb+Resize -> Start BG (" + startMode + ")")) +
             " | jeda tab=" + tabDelayMs + "ms, start=" + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
@@ -1808,7 +1873,7 @@ public static class VmHybridOpenerV8
         // MODE CEPAT -FixViewOnly: rapikan Tab Folder + Small Thumbnails + Resize rapat (0 restart VM!)
         if (fixViewOnly)
         {
-            Log(string.Format("\n[FIX-VIEW-ONLY v8.0] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
+            Log(string.Format("\n[FIX-VIEW-ONLY v8.2] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
                 (int)Math.Round(leftRatio * 100), 100 - (int)Math.Round(leftRatio * 100)), ConsoleColor.Cyan);
             List<IntPtr> openWins = FindVmwareWindows();
             openWins.Sort(delegate(IntPtr a, IntPtr b) { RECT ra, rb; GetWindowRect(a, out ra); GetWindowRect(b, out rb); return ra.Left.CompareTo(rb.Left); });
@@ -1857,17 +1922,54 @@ public static class VmHybridOpenerV8
             Log("[STOP AMAN] Jumlah VM 1 jendela > 28 batas keras VMware 12. Bagi ke 2 folder dulu!", ConsoleColor.Red);
             return;
         }
-        if (totalToStart == 0)
-        {
-            Log("\n[SELESAI] Semua " + allTargetVms.Count + " VM target SUDAH menyala (0% spam)!", ConsoleColor.Green);
-            return;
-        }
+        int runningProcCount = Process.GetProcessesByName("vmware-vmx").Length;
+        int actualRunningCount = Math.Max(runningNowSet.Count, runningProcCount);
 
-        if (!noPrompt)
+        // PILIHAN A (WAJIB 0 VM): Tampilkan persis VM mana yang masih nyala -> tanyakan Hard Stop sampai 0 VM -> JANGAN diam-diam masuk Mode Recovery!
+        if (actualRunningCount > 0)
+        {
+            Log("\n[PERHATIAN - WAJIB 0 VM] Masih ada " + actualRunningCount + " VM yang sedang menyala:", ConsoleColor.Yellow);
+            if (runningNowSet.Count > 0)
+            {
+                foreach (string rp in runningNowSet)
+                    Log("  - " + Path.GetFileNameWithoutExtension(rp) + " (" + rp + ")", ConsoleColor.Yellow);
+            }
+            else
+            {
+                Log("  - Terdeteksi " + runningProcCount + " proses vmware-vmx.exe aktif di background.", ConsoleColor.Yellow);
+            }
+
+            if (!noPrompt)
+            {
+                Console.WriteLine("");
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.Write("Matikan paksa semua " + actualRunningCount + " VM tersebut sampai 0 VM lalu jalankan OPEN VM v8.2 (" + allTargetVms.Count + " VM)? Ketik Y lalu Enter (selain Y = batal): ");
+                Console.ResetColor();
+                string ansKill = (Console.ReadLine() ?? "").Trim();
+                if (!ansKill.Equals("Y", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log("[DIBATALKAN USER] Tidak ada VM yang dimatikan atau dinyalakan.", ConsoleColor.Yellow);
+                    return;
+                }
+            }
+
+            if (!HardStopAllRunningVmsAndVerifyZero(vmrunExe, runningNowSet))
+            {
+                Log("[STOP AMAN] Belum terverifikasi 0 VM. Silakan cek Task Manager -> vmware-vmx.exe lalu ulangi.", ConsoleColor.Red);
+                return;
+            }
+
+            // Refresh daftar target penuh karena sekarang 100% terverifikasi 0 VM!
+            runningNowSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            w1ToStart = (windowsVms.Count >= 1) ? new List<VmItemInfo>(windowsVms[0]) : new List<VmItemInfo>();
+            w2ToStart = (windowsVms.Count >= 2) ? new List<VmItemInfo>(windowsVms[1]) : new List<VmItemInfo>();
+            totalToStart = w1ToStart.Count + w2ToStart.Count;
+        }
+        else if (!noPrompt)
         {
             Console.WriteLine("");
             Console.ForegroundColor = ConsoleColor.White;
-            Console.Write("Siap menjalankan OPEN VM v8.1 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
+            Console.Write("Status 0 VM OK! Siap menjalankan OPEN VM v8.2 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
             Console.ResetColor();
             string ans = (Console.ReadLine() ?? "").Trim();
             if (!ans.Equals("Y", StringComparison.OrdinalIgnoreCase))
@@ -1887,138 +1989,127 @@ public static class VmHybridOpenerV8
 
         IntPtr h1 = IntPtr.Zero;
         IntPtr h2 = IntPtr.Zero;
-        bool freshStart = (runningNowSet.Count == 0);
         List<VmItemInfo> failedVms = new List<VmItemInfo>();
 
-        if (freshStart)
-        {
-            CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
+        CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
 
-            // =========================================================================
-            // STEP 1-3: JENDELA 1 -> BUKA FOLDER TERBANYAK -> OPEN ALL TABS (MASIH OFF)
-            // =========================================================================
-            string f1Label = string.IsNullOrEmpty(windowFolderNames[0]) ? "My Computer" : windowFolderNames[0];
-            Log("\n[4/7] JENDELA 1: Buka VMware -> Folder '" + f1Label + "' (" + windowsVms[0].Count + " VM terbanyak) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
-            try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); }
-            catch (Exception exW1)
-            {
-                Log("  [ERROR] Gagal membuka vmware.exe (" + exW1.Message + "). Buka PowerShell 'Run as Administrator' lalu ulangi!", ConsoleColor.Red);
-                return;
-            }
+        // =========================================================================
+        // STEP 1-3: JENDELA 1 -> BUKA FOLDER TERBANYAK -> OPEN ALL TABS (MASIH OFF)
+        // =========================================================================
+        string f1Label = string.IsNullOrEmpty(windowFolderNames[0]) ? "My Computer" : windowFolderNames[0];
+        Log("\n[4/7] JENDELA 1: Buka VMware -> Folder '" + f1Label + "' (" + windowsVms[0].Count + " VM terbanyak) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
+        try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); }
+        catch (Exception exW1)
+        {
+            Log("  [ERROR] Gagal membuka vmware.exe (" + exW1.Message + "). Buka PowerShell 'Run as Administrator' lalu ulangi!", ConsoleColor.Red);
+            return;
+        }
+        for (int w = 0; w < 30; w++)
+        {
+            Thread.Sleep(500);
+            List<IntPtr> fw = FindVmwareWindows();
+            if (fw.Count > 0) { h1 = fw[0]; break; }
+        }
+        if (h1 == IntPtr.Zero)
+        {
+            Log("  [ERROR] Jendela 1 VMware tidak muncul dalam 15 detik!", ConsoleColor.Red);
+            return;
+        }
+        if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
+        int w1WorkW = Math.Min(wa.Width, Math.Max(w1Width, 840));
+        MoveWindow(h1, wa.Left, wa.Top, w1WorkW, wa.Height, true);
+        Thread.Sleep(2000);
+
+        if (SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false))
+        {
+            Thread.Sleep(tabDelayMs);
+            OpenAllTabsInActiveFolder(h1, windowFolderNames[0], windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+        }
+        else
+        {
+            Log("  [WARN] Gagal memilih Folder 1 '" + f1Label + "' -> lanjutkan tahap berikutnya...", ConsoleColor.Yellow);
+        }
+
+        // =========================================================================
+        // STEP 4-6: JENDELA 2 (-n) -> BUKA FOLDER SEDIKIT -> OPEN ALL TABS (OFF)
+        // =========================================================================
+        if (windowsVms.Count == 2)
+        {
+            string f2Label = string.IsNullOrEmpty(windowFolderNames[1]) ? "My Computer" : windowFolderNames[1];
+            Log("\n[5/7] JENDELA 2: Buka VMware baru (-n) -> Folder '" + f2Label + "' (" + windowsVms[1].Count + " VM sedikit) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
+            HashSet<IntPtr> known = new HashSet<IntPtr>(FindVmwareWindows());
+            try { Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = true }); }
+            catch (Exception exW2) { Log("  [WARN] Gagal membuka Jendela 2 (-n): " + exW2.Message, ConsoleColor.Yellow); }
+
             for (int w = 0; w < 30; w++)
             {
                 Thread.Sleep(500);
-                List<IntPtr> fw = FindVmwareWindows();
-                if (fw.Count > 0) { h1 = fw[0]; break; }
+                foreach (IntPtr f in FindVmwareWindows()) if (!known.Contains(f)) { h2 = f; break; }
+                if (h2 != IntPtr.Zero) break;
             }
-            if (h1 == IntPtr.Zero)
+            if (h2 != IntPtr.Zero)
             {
-                Log("  [ERROR] Jendela 1 VMware tidak muncul dalam 15 detik!", ConsoleColor.Red);
-                return;
-            }
-            if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
-            int w1WorkW = Math.Min(wa.Width, Math.Max(w1Width, 840));
-            MoveWindow(h1, wa.Left, wa.Top, w1WorkW, wa.Height, true);
-            Thread.Sleep(2000);
+                if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
+                int w2WorkW = Math.Min(wa.Width, Math.Max(w2Width, 800));
+                int w2WorkX = Math.Max(wa.Left, wa.Right - w2WorkW);
+                MoveWindow(h2, w2WorkX, wa.Top, w2WorkW, wa.Height, true);
+                Thread.Sleep(2200);
 
-            if (SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false))
-            {
-                Thread.Sleep(tabDelayMs);
-                OpenAllTabsInActiveFolder(h1, windowFolderNames[0], windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
-            }
-            else
-            {
-                Log("  [WARN] Gagal memilih Folder 1 '" + f1Label + "' -> lanjutkan tahap berikutnya...", ConsoleColor.Yellow);
-            }
-
-            // =========================================================================
-            // STEP 4-6: JENDELA 2 (-n) -> BUKA FOLDER SEDIKIT -> OPEN ALL TABS (OFF)
-            // =========================================================================
-            if (windowsVms.Count == 2)
-            {
-                string f2Label = string.IsNullOrEmpty(windowFolderNames[1]) ? "My Computer" : windowFolderNames[1];
-                Log("\n[5/7] JENDELA 2: Buka VMware baru (-n) -> Folder '" + f2Label + "' (" + windowsVms[1].Count + " VM sedikit) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
-                HashSet<IntPtr> known = new HashSet<IntPtr>(FindVmwareWindows());
-                try { Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = true }); }
-                catch (Exception exW2) { Log("  [WARN] Gagal membuka Jendela 2 (-n): " + exW2.Message, ConsoleColor.Yellow); }
-
-                for (int w = 0; w < 30; w++)
+                if (SelectFolderTabOnly(h2, windowFolderNames[1], tabDelayMs, false))
                 {
-                    Thread.Sleep(500);
-                    foreach (IntPtr f in FindVmwareWindows()) if (!known.Contains(f)) { h2 = f; break; }
-                    if (h2 != IntPtr.Zero) break;
-                }
-                if (h2 != IntPtr.Zero)
-                {
-                    if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
-                    int w2WorkW = Math.Min(wa.Width, Math.Max(w2Width, 800));
-                    int w2WorkX = Math.Max(wa.Left, wa.Right - w2WorkW);
-                    MoveWindow(h2, w2WorkX, wa.Top, w2WorkW, wa.Height, true);
-                    Thread.Sleep(2200);
-
-                    if (SelectFolderTabOnly(h2, windowFolderNames[1], tabDelayMs, false))
-                    {
-                        Thread.Sleep(tabDelayMs);
-                        OpenAllTabsInActiveFolder(h2, windowFolderNames[1], windowsVms[1].Count, tabDelayMs, openTabsSettleSec);
-                    }
-                    else
-                    {
-                        Log("  [WARN] Gagal memilih Folder 2 '" + f2Label + "'.", ConsoleColor.Yellow);
-                    }
+                    Thread.Sleep(tabDelayMs);
+                    OpenAllTabsInActiveFolder(h2, windowFolderNames[1], windowsVms[1].Count, tabDelayMs, openTabsSettleSec);
                 }
                 else
                 {
-                    Log("  [WARN] Jendela 2 VMware tidak muncul dalam 15 detik.", ConsoleColor.Yellow);
+                    Log("  [WARN] Gagal memilih Folder 2 '" + f2Label + "'.", ConsoleColor.Yellow);
                 }
             }
             else
             {
-                Log("\n[5/7] Mode 1 Jendela -> skip Jendela 2.", ConsoleColor.DarkGray);
-            }
-
-            // =========================================================================
-            // STEP 7: FINISHING GUI SEBELUM START (0 VM NYALA -> SUPER CEPAT & 0% BUG!)
-            // =========================================================================
-            Log("\n[6/7] FINISHING GUI (0 VM nyala!): Balik Tab Folder -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge...", ConsoleColor.Cyan);
-            DismissAnyVmwarePopupIfPresent();
-
-            if (h1 != IntPtr.Zero)
-                FinishWindowToSmallThumbnailsAndResize(h1, windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
-
-            if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
-                FinishWindowToSmallThumbnailsAndResize(h2, windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
-
-            // Re-snap final agar 0px celah wallpaper & posisi 100% terkunci sebelum VM mulai boot!
-            Thread.Sleep(1000);
-            if (h1 != IntPtr.Zero)
-            {
-                if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
-                MoveWindow(h1, wa.Left, wa.Top, w1Width, wa.Height, true);
-            }
-            if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
-            {
-                if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
-                MoveWindow(h2, wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
-            }
-            Thread.Sleep(1000);
-
-            // =========================================================================
-            // STEP 8-9: NYALAKAN SEMUA VM LEWAT BACKGROUND (TANPA SENTUH GUI LAGI!)
-            // =========================================================================
-            Log("\n[7/7] [GUI LOCKED!] Kedua jendela sudah rapi Small Thumbnails -> mulai menyalakan " + totalToStart + " VM di background (" + startMode + ", 0% sentuh GUI lagi)...", ConsoleColor.Green);
-            StartVmListStaggered(vmrunExe, w1ToStart, startMode, delaySec, roomDelaySec, 0, totalToStart, failedVms);
-            if (windowsVms.Count == 2 && w2ToStart.Count > 0)
-            {
-                Log("  --- Pindah menyalakan VM Jendela 2 (Folder '" + windowFolderNames[1] + "') lewat background (" + startMode + ") ---", ConsoleColor.Cyan);
-                StartVmListStaggered(vmrunExe, w2ToStart, startMode, delaySec, roomDelaySec, w1ToStart.Count, totalToStart, failedVms);
+                Log("  [WARN] Jendela 2 VMware tidak muncul dalam 15 detik.", ConsoleColor.Yellow);
             }
         }
         else
         {
-            Log("\n[4/7] Mode Recovery Parsial (" + runningNowSet.Count + " VM sudah menyala) -> menyalakan hanya " + totalToStart + " VM yang mati lewat background (" + startMode + ")...", ConsoleColor.Cyan);
-            StartVmListStaggered(vmrunExe, w1ToStart, startMode, delaySec, roomDelaySec, 0, totalToStart, failedVms);
-            if (w2ToStart.Count > 0)
-                StartVmListStaggered(vmrunExe, w2ToStart, startMode, delaySec, roomDelaySec, w1ToStart.Count, totalToStart, failedVms);
+            Log("\n[5/7] Mode 1 Jendela -> skip Jendela 2.", ConsoleColor.DarkGray);
+        }
+
+        // =========================================================================
+        // STEP 7: FINISHING GUI SEBELUM START (0 VM NYALA -> SUPER CEPAT & 0% BUG!)
+        // =========================================================================
+        Log("\n[6/7] FINISHING GUI (0 VM nyala!): Balik Tab Folder -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge...", ConsoleColor.Cyan);
+        DismissAnyVmwarePopupIfPresent();
+
+        if (h1 != IntPtr.Zero)
+            FinishWindowToSmallThumbnailsAndResize(h1, windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
+
+        if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
+            FinishWindowToSmallThumbnailsAndResize(h2, windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
+
+        // Re-snap final agar 0px celah wallpaper & posisi 100% terkunci sebelum VM mulai boot!
+        Thread.Sleep(1000);
+        if (h1 != IntPtr.Zero)
+        {
+            if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
+            MoveWindow(h1, wa.Left, wa.Top, w1Width, wa.Height, true);
+        }
+        if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
+        {
+            if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
+            MoveWindow(h2, wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
+        }
+        Thread.Sleep(1000);
+
+        // =========================================================================
+        // STEP 8-9: NYALAKAN SEMUA VM LEWAT BACKGROUND (TANPA SENTUH GUI LAGI!)
+        // =========================================================================
+        Log("\n[7/7] [GUI LOCKED!] Kedua jendela sudah rapi Small Thumbnails -> mulai menyalakan " + totalToStart + " VM di background (" + startMode + ", 0% sentuh GUI lagi)...", ConsoleColor.Green);
+        StartVmListStaggered(vmrunExe, w1ToStart, startMode, delaySec, roomDelaySec, 0, totalToStart, failedVms);
+        if (windowsVms.Count == 2 && w2ToStart.Count > 0)
+        {
+            Log("  --- Pindah menyalakan VM Jendela 2 (Folder '" + windowFolderNames[1] + "') lewat background (" + startMode + ") ---", ConsoleColor.Cyan);
+            StartVmListStaggered(vmrunExe, w2ToStart, startMode, delaySec, roomDelaySec, w1ToStart.Count, totalToStart, failedVms);
         }
 
         string popEnd = DismissAnyVmwarePopupIfPresent();
@@ -2029,7 +2120,7 @@ public static class VmHybridOpenerV8
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
         Log("\n============================================================================", ConsoleColor.Cyan);
-        Log(string.Format("[SELESAI v8.1] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+        Log(string.Format("[SELESAI v8.2] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
             finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (failedVms.Count > 0)
         {
