@@ -1,29 +1,19 @@
 $ErrorActionPreference = "Continue"
 $docs = [Environment]::GetFolderPath("MyDocuments")
-Write-Output "HOST=$env:COMPUTERNAME | ADMIN=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
-$t = Get-ScheduledTask -TaskName "VMwareWatchdog" -ErrorAction SilentlyContinue
-if ($t) {
-    Write-Output "TASK_VMwareWatchdog: State=$($t.State) RunLevel=$($t.Principal.RunLevel) Exec=$($t.Actions[0].Execute)"
-} else {
-    Write-Output "TASK_VMwareWatchdog: NONE"
+$wdLog = Join-Path $docs "VMwareBot\Watchdog\watchdog.log"
+Write-Output "ADMIN=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+if (Test-Path $wdLog) {
+    Write-Output "=== VMwareBot\Watchdog\watchdog.log (tail 15) ==="
+    Get-Content $wdLog -Tail 15 | ForEach-Object { Write-Output "  $_" }
 }
-$t2 = Get-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -ErrorAction SilentlyContinue
-if ($t2) {
-    Write-Output "TASK_HostGuard: State=$($t2.State) RunLevel=$($t2.Principal.RunLevel) Exec=$($t2.Actions[0].Execute) Args=$($t2.Actions[0].Arguments)"
-} else {
-    Write-Output "TASK_HostGuard: NONE"
+$wdExe = Join-Path $docs "VMwareBot\Watchdog\VMwareWatchdog.exe"
+Write-Output "=== LIVE RE-TEST --return-folder-now (Admin!) ==="
+$p = Start-Process -FilePath $wdExe -ArgumentList "--return-folder-now" -WorkingDirectory (Split-Path $wdExe -Parent) -PassThru -Wait
+Write-Output "ExitCode=$($p.ExitCode)"
+if (Test-Path $wdLog) {
+    Write-Output "=== watchdog.log AFTER RE-TEST (tail 6) ==="
+    Get-Content $wdLog -Tail 6 | ForEach-Object { Write-Output "  $_" }
 }
-$legDir = Join-Path $docs "VMwareWatchdog"
-if (Test-Path $legDir) {
-    Write-Output "=== LEGACY $legDir ==="
-    Get-ChildItem $legDir -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "  $($_.Name) | Size=$($_.Length) | LastWrite=$($_.LastWriteTime)" }
-    $legLog = Join-Path $legDir "watchdog.log"
-    if (Test-Path $legLog) {
-        Write-Output "--- LEGACY watchdog.log (tail 20) ---"
-        Get-Content $legLog -Tail 20 | ForEach-Object { Write-Output "  $_" }
-    }
-} else {
-    Write-Output "LEGACY $legDir : NOT FOUND"
-}
+
 
 
