@@ -1,16 +1,11 @@
 $ErrorActionPreference = "Continue"
-$docs = [Environment]::GetFolderPath("MyDocuments")
-Write-Output "HOST=$env:COMPUTERNAME | USER=$env:USERNAME | vmware=$(@(Get-Process vmware -EA SilentlyContinue).Count) | vmx=$(@(Get-Process vmware-vmx -EA SilentlyContinue).Count)"
-$inv = Join-Path $env:APPDATA "VMware\inventory.vmls"
-if (Test-Path $inv) {
-    Write-Output "=== inventory.vmls FOLDERS ==="
-    Get-Content $inv | Select-String -Pattern "Type|DisplayName|folder|Parent" | Select-Object -First 40 | ForEach-Object { Write-Output "  $($_.Line)" }
+$pref = Join-Path $env:APPDATA "VMware\preferences.ini"
+Write-Output "HOST=$env:COMPUTERNAME | vmware=$(@(Get-Process vmware -EA SilentlyContinue).Count) | vmx=$(@(Get-Process vmware-vmx -EA SilentlyContinue).Count)"
+if (Test-Path $pref) {
+    Write-Output "=== preferences.ini (library/sidebar/expand/tree/view/ws) ==="
+    Get-Content $pref | Select-String -Pattern "library|sidebar|expand|tree|view|folder|My Computer|collapse|inventory" | Select-Object -First 40 | ForEach-Object { Write-Output "  $($_.Line)" }
 }
-$log = Join-Path $docs "VMwareBot\Host\open_vm_v8_test.log"
-if (Test-Path $log) {
-    Write-Output "=== open_vm_v8_test.log (tail 25) ==="
-    Get-Content $log -Tail 25 | ForEach-Object { Write-Output "  $_" }
-}
+
 
 
 
