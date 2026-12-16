@@ -23,8 +23,8 @@ Write-Host "====================================================================
 if ([string]::IsNullOrWhiteSpace($HubWsUrl)) {
     $HubWsUrl = (Read-Host "Masukkan URL Hub (contoh: https://xxxx.trycloudflare.com atau wss://xxxx/ws/agent)").Trim()
 }
-if ([string]::IsNullOrWhiteSpace($HubWsUrl)) {
-    Write-Host "[ERROR] HubWsUrl wajib diisi!" -ForegroundColor Red
+if ([string]::IsNullOrWhiteSpace($HubWsUrl) -or $HubWsUrl -match 'GANTI-URL-TUNNEL|YOUR-HUB-DOMAIN') {
+    Write-Host "[ERROR] HubWsUrl belum diisi URL tunnel asli! Jalankan JALANKAN_HUB_TUNNEL.bat di PC Master dulu." -ForegroundColor Red
     exit 1
 }
 
@@ -82,8 +82,12 @@ if ($curSha -ne $HOST_SHA) {
         throw "SHA256 mismatch! Dapat=$dlSha Harap=$HOST_SHA"
     }
     Get-Process -Name "HostSheetBridge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-    Move-Item -Path $tmpExe -Destination $HOST_EXE -Force
+    for ($w = 0; $w -lt 12; $w++) {
+        Start-Sleep -Milliseconds 500
+        if (-not (Get-Process -Name "HostSheetBridge" -ErrorAction SilentlyContinue)) { break }
+    }
+    Copy-Item -Path $tmpExe -Destination $HOST_EXE -Force
+    Remove-Item -Path $tmpExe -Force -ErrorAction SilentlyContinue
     Write-Host "  [OK] HostSheetBridge v4.1.13 terpasang & SHA256 cocok!" -ForegroundColor Green
 } else {
     Write-Host "  [1/3] HostSheetBridge sudah v4.1.13 -> skip download!" -ForegroundColor Green
