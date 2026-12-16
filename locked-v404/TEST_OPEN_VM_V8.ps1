@@ -1,0 +1,1852 @@
+﻿param(
+    [switch]$DryRun,
+    [switch]$FixViewOnly,
+    [string]$Folders = "",
+    [int]$MaxFolders = 0,
+    [int]$TargetVm = 0,
+    [int]$DelaySec = 4,
+    [int]$RoomDelaySec = 18,
+    [int]$TabDelayMs = 900,
+    [int]$OpenTabsSettleSec = 3,
+    [ValidateSet("nogui", "gui")]
+    [string]$StartMode = "nogui",
+    [switch]$NoPrompt
+)
+
+$ErrorActionPreference = "Stop"
+Write-Host "============================================================================" -ForegroundColor Cyan
+Write-Host "  BOT TESTING OPEN VM v8.0 (PRE-OPEN ALL TABS -> SMALL THUMB -> BG START)" -ForegroundColor Cyan
+Write-Host "  1. Jendela 1 -> Folder terbanyak -> Open ALL Tabs (masih OFF, 0% error)" -ForegroundColor Green
+Write-Host "  2. Jendela 2 (-n) -> Folder sedikit -> Open ALL Tabs (masih OFF)" -ForegroundColor Green
+Write-Host "  3. Pindah Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
+Write-Host "  4. Nyalakan VM 1-per-1 lewat background (nogui) + delay -> 0% sentuh GUI" -ForegroundColor Green
+Write-Host "============================================================================" -ForegroundColor Cyan
+Write-Host ""
+
+$wpfDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
+if (-not (Test-Path "$wpfDir\UIAutomationClient.dll")) {
+    $wpfDir = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\WPF"
+}
+$uiaClient = Join-Path $wpfDir "UIAutomationClient.dll"
+$uiaTypes  = Join-Path $wpfDir "UIAutomationTypes.dll"
+
+$csCode = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+public static class VmHybridOpenerV8
+{
+    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwndCtl);
+
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    private static string _logPath = "";
+
+    public class VmItemInfo
+    {
+        public string VmxPath = "";
+        public string DisplayName = "";
+        public string FolderName = "";
+        public int RedoLogCount = 0;
+    }
+
+    public class FolderGroup
+    {
+        public string Name = "";
+        public List<VmItemInfo> Vms = new List<VmItemInfo>();
+    }
+
+    private static void Log(string msg, ConsoleColor color = ConsoleColor.Gray)
+    {
+        string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg;
+        try
+        {
+            ConsoleColor prev = Console.ForegroundColor;
+            Console.ForegroundColor = color;
+            Console.WriteLine(line);
+            Console.ForegroundColor = prev;
+        }
+        catch { Console.WriteLine(line); }
+        try
+        {
+            if (!string.IsNullOrEmpty(_logPath))
+                File.AppendAllText(_logPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg + Environment.NewLine, Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    private static bool IsIgnoredFolderName(string name)
+    {
+        string s = (name ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(s)) return true;
+        return s.Contains("cadangan") || s.Contains("backup") || s.Contains("bak") ||
+               s.Contains("off") || s.Contains("mati") || s.Contains("hapus") ||
+               s.Contains("unused") || s.Contains("arsip") || s.Contains("nonaktif") ||
+               s.Contains("old") || s.Contains("rusak") || s.Contains("master") ||
+               s.Contains("template") || s.Contains("sisa") || s.Contains("sampah");
+    }
+
+    private static bool IsSuspiciousRootVmName(string dispName, string vmxPath)
+    {
+        string s = ((dispName ?? "") + " " + Path.GetFileNameWithoutExtension(vmxPath ?? "")).Trim().ToLowerInvariant();
+        return Regex.IsMatch(s, @"(^|\b)(00|master|template|cadangan|backup|bak|rusak|mati|off|test|uji)(\b|$)");
+    }
+
+    private static int NaturalCompare(string a, string b)
+    {
+        string sa = a ?? "", sb = b ?? "";
+        int ia = 0, ib = 0;
+        while (ia < sa.Length && ib < sb.Length)
+        {
+            if (char.IsDigit(sa[ia]) && char.IsDigit(sb[ib]))
+            {
+                long na = 0, nb = 0;
+                while (ia < sa.Length && char.IsDigit(sa[ia])) { na = na * 10 + (sa[ia] - '0'); ia++; }
+                while (ib < sb.Length && char.IsDigit(sb[ib])) { nb = nb * 10 + (sb[ib] - '0'); ib++; }
+                if (na != nb) return na.CompareTo(nb);
+            }
+            else
+            {
+                char ca = char.ToUpperInvariant(sa[ia]), cb = char.ToUpperInvariant(sb[ib]);
+                if (ca != cb) return ca.CompareTo(cb);
+                ia++; ib++;
+            }
+        }
+        return sa.Length.CompareTo(sb.Length);
+    }
+
+    public static string FindVmwareExe()
+    {
+        string[] cands = new string[] {
+            @"C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe",
+            @"C:\Program Files\VMware\VMware Workstation\vmware.exe"
+        };
+        foreach (string c in cands) if (File.Exists(c)) return c;
+        return "";
+    }
+
+    public static void DetectVmwareVersion(out string label, out int major)
+    {
+        label = "Unknown"; major = 0;
+        string exe = FindVmwareExe();
+        if (!string.IsNullOrEmpty(exe))
+        {
+            try
+            {
+                FileVersionInfo fvi = FileVersionInfo.GetVersionInfo(exe);
+                string ver = !string.IsNullOrEmpty(fvi.ProductVersion) ? fvi.ProductVersion : fvi.FileVersion;
+                if (!string.IsNullOrEmpty(ver))
+                {
+                    Match m = Regex.Match(ver, @"(\d+)\.(\d+)(?:\.(\d+))?");
+                    if (m.Success)
+                    {
+                        int.TryParse(m.Groups[1].Value, out major);
+                        label = "VMware " + m.Value;
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static bool IsRunningAsAdmin()
+    {
+        try
+        {
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    private static string ReadNonInteractiveDesktopHeapInfo()
+    {
+        try
+        {
+            using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\SubSystems"))
+            {
+                if (rk == null) return "";
+                string w = Convert.ToString(rk.GetValue("Windows") ?? "");
+                Match m = Regex.Match(w, @"SharedSection=(\d+),(\d+),(\d+)", RegexOptions.IgnoreCase);
+                if (m.Success) return m.Groups[3].Value + " KB (" + m.Value + ")";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static void CheckAndEnsureVmwareServices()
+    {
+        foreach (string sName in new string[] { "VMAuthdService", "VMwareHostd" })
+        {
+            try
+            {
+                using (ServiceController sc = new ServiceController(sName))
+                {
+                    if (sc.Status == ServiceControllerStatus.Running)
+                        Log("  [SVC] " + sName + " : RUNNING (OK)", ConsoleColor.DarkGreen);
+                    else
+                    {
+                        Log("  [SVC] " + sName + " : " + sc.Status + " -> mencoba start...", ConsoleColor.Yellow);
+                        try { sc.Start(); sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(12)); }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static int CountRedoLogsInVmDir(string vmxPath)
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(vmxPath);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return 0;
+            int cnt = 0;
+            foreach (string f in Directory.GetFiles(dir, "*-000*.vmdk", SearchOption.TopDirectoryOnly))
+                if (Regex.IsMatch(Path.GetFileName(f), @"-\d{6}\.vmdk$", RegexOptions.IgnoreCase)) cnt++;
+            return cnt;
+        }
+        catch { return 0; }
+    }
+
+    private static HashSet<string> GetRunningVmxPaths()
+    {
+        HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE Name='vmware-vmx.exe'"))
+            {
+                foreach (ManagementObject obj in s.Get())
+                {
+                    string cmd = obj["CommandLine"] as string;
+                    if (string.IsNullOrEmpty(cmd)) continue;
+                    Match m = Regex.Match(cmd, @"""?([A-Za-z]:\\[^""\r\n]+?\.vmx)""?", RegexOptions.IgnoreCase);
+                    if (m.Success)
+                    {
+                        try { set.Add(Path.GetFullPath(m.Groups[1].Value)); }
+                        catch { set.Add(m.Groups[1].Value); }
+                    }
+                }
+            }
+        }
+        catch { }
+        return set;
+    }
+
+    private static int CleanupOrphanLocksStrict(List<VmItemInfo> vms, HashSet<string> runningSet)
+    {
+        HashSet<string> dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool anyRunning = (runningSet != null && runningSet.Count > 0);
+        foreach (VmItemInfo vm in vms)
+        {
+            if (runningSet != null && runningSet.Contains(vm.VmxPath)) continue;
+            try
+            {
+                string d = Path.GetDirectoryName(vm.VmxPath);
+                if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) continue;
+                dirs.Add(d);
+                if (!anyRunning)
+                {
+                    foreach (string vmdk in Directory.GetFiles(d, "*.vmdk", SearchOption.TopDirectoryOnly))
+                    {
+                        try
+                        {
+                            if (new FileInfo(vmdk).Length >= 65536) continue;
+                            string txt = File.ReadAllText(vmdk, Encoding.UTF8);
+                            Match pm = Regex.Match(txt, "parentFileNameHint\\s*=\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                            if (pm.Success)
+                            {
+                                string hint = pm.Groups[1].Value.Trim();
+                                string pFull = Path.IsPathRooted(hint) ? hint : Path.GetFullPath(Path.Combine(d, hint));
+                                string pDir = Path.GetDirectoryName(pFull);
+                                if (!string.IsNullOrEmpty(pDir) && Directory.Exists(pDir)) dirs.Add(pDir);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+        int removed = 0;
+        foreach (string d in dirs)
+        {
+            try
+            {
+                foreach (string ld in Directory.GetDirectories(d, "*.lck")) { try { Directory.Delete(ld, true); removed++; } catch { } }
+                foreach (string lf in Directory.GetFiles(d, "*.lck")) { try { File.Delete(lf); removed++; } catch { } }
+            }
+            catch { }
+        }
+        return removed;
+    }
+
+    private static string GetWindowTitle(IntPtr hWnd)
+    {
+        try
+        {
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowText(hWnd, sb, 512);
+            return sb.ToString().Trim();
+        }
+        catch { return ""; }
+    }
+
+    private static int CountOpenTabs(IntPtr frameHwnd)
+    {
+        try
+        {
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win == null) return -1;
+            AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+            return tabs != null ? tabs.Count : 0;
+        }
+        catch { return -1; }
+    }
+
+    private static HashSet<IntPtr> SnapshotVisibleWindows()
+    {
+        HashSet<IntPtr> set = new HashSet<IntPtr>();
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lp)
+        {
+            if (IsWindowVisible(hWnd)) set.Add(hWnd);
+            return true;
+        }, IntPtr.Zero);
+        return set;
+    }
+
+    private static bool FindNewlyAppearedPopupMenu(
+        HashSet<IntPtr> beforeWins, int refX, int refY,
+        out IntPtr popupHwnd, out RECT menuRect, out string clsName)
+    {
+        popupHwnd = IntPtr.Zero;
+        menuRect = new RECT();
+        clsName = "";
+        IntPtr bestHwnd = IntPtr.Zero;
+        RECT bestRect = new RECT();
+        string bestCls = "";
+        double bestDist = double.MaxValue;
+        bool found = false;
+
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lp)
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            StringBuilder cls = new StringBuilder(64); GetClassName(hWnd, cls, 64);
+            string cn = cls.ToString();
+            bool isNew = !beforeWins.Contains(hWnd);
+            bool isMenuCls = cn.Equals("#32768", StringComparison.Ordinal);
+            if (!isNew && !isMenuCls) return true;
+            RECT r;
+            if (GetWindowRect(hWnd, out r))
+            {
+                int w = r.Right - r.Left, h = r.Bottom - r.Top;
+                if (w >= 70 && w <= 420 && h >= 32 && h <= 480)
+                {
+                    double cx = (r.Left + r.Right) / 2.0;
+                    double cy = (r.Top + r.Bottom) / 2.0;
+                    double dx = Math.Abs(cx - refX);
+                    double dy = Math.Abs(cy - refY);
+                    if (dx <= 460 && dy <= 460)
+                    {
+                        double dist = dx + dy;
+                        if (isMenuCls) dist -= 50.0;
+                        if (!found || dist < bestDist)
+                        {
+                            bestDist = dist;
+                            bestHwnd = hWnd;
+                            bestRect = r;
+                            bestCls = cn;
+                            found = true;
+                        }
+                    }
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        popupHwnd = bestHwnd;
+        menuRect = bestRect;
+        clsName = bestCls;
+        return found;
+    }
+
+    private static bool TryClickUiaMenuItemByKeyword(IntPtr popupHwnd, string keyword, int refY, bool exactOnly)
+    {
+        try
+        {
+            AutomationElement scope = (popupHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popupHwnd) : AutomationElement.RootElement;
+            if (scope == null) return false;
+            AutomationElementCollection menuItems = scope.FindAll(
+                TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+            foreach (AutomationElement mi in menuItems)
+            {
+                string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
+                bool match = exactOnly
+                    ? nm.Equals(keyword, StringComparison.OrdinalIgnoreCase)
+                    : (nm.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!match) continue;
+                Rect mr = mi.Current.BoundingRectangle;
+                if (!mr.IsEmpty && mr.Width > 16 && mr.Height > 6 && Math.Abs(mr.Top - refY) < 360)
+                {
+                    int mx = (int)(mr.Left + mr.Width / 2);
+                    int my = (int)(mr.Top + mr.Height / 2);
+                    Log("  [VIEW] UIA MenuItem '" + nm + "' ketemu -> klik (" + mx + "," + my + ")!", ConsoleColor.Green);
+                    ClickPoint(mx, my);
+                    Thread.Sleep(650);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    // Universal View Switcher: bisa ke "Small" (0.70) atau "Detail" (0.90) dengan verifikasi SysHeader32!
+    private static bool SwitchFolderViewModeUniversal(IntPtr frameHwnd, string targetName, string modeKeyword, double heightRatio, bool expectDetailsHeader)
+    {
+        FocusWindow(frameHwnd);
+        Thread.Sleep(300);
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
+        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+
+        if (expectDetailsHeader && hasHdr)
+        {
+            Log("  [VIEW] '" + targetName + "' sudah dalam mode Details (siap Ctrl+A).", ConsoleColor.DarkGreen);
+            return true;
+        }
+
+        List<int[]> anchors = new List<int[]>();
+        if (hL != IntPtr.Zero && lr.Top > fr.Top + 80)
+            anchors.Add(new int[] { lr.Right - 22, lr.Top - 22 });
+        anchors.Add(new int[] { fr.Right - 30, fr.Top + 128 });
+        anchors.Add(new int[] { fr.Right - 36, fr.Top + 114 });
+        anchors.Add(new int[] { fr.Right - 32, fr.Top + 144 });
+
+        foreach (int[] pt in anchors)
+        {
+            int bx = pt[0], by = pt[1];
+            if (bx <= fr.Left + 100 || bx >= fr.Right - 4 || by <= fr.Top + 60 || by >= fr.Top + 215) continue;
+
+            HashSet<IntPtr> before = SnapshotVisibleWindows();
+            FocusWindow(frameHwnd);
+            ClickPoint(bx, by);
+            Thread.Sleep(650);
+
+            IntPtr popHwnd; RECT menuRect; string popCls;
+            bool gotPop = FindNewlyAppearedPopupMenu(before, bx, by, out popHwnd, out menuRect, out popCls);
+
+            // Prioritas 1: UIA exact MenuItem di dalam popup (super cepat) atau RootElement
+            if (TryClickUiaMenuItemByKeyword(popHwnd, modeKeyword, by, false) ||
+                (!gotPop && TryClickUiaMenuItemByKeyword(IntPtr.Zero, modeKeyword, by, false)))
+            {
+                Thread.Sleep(450);
+                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                if (hasHdr == expectDetailsHeader)
+                {
+                    Log("  [VIEW] OK! '" + targetName + "' diset ke mode '" + modeKeyword + "' via UIA.", ConsoleColor.Green);
+                    return true;
+                }
+            }
+
+            // Prioritas 2: Universal Popup Diff -> klik tepat rasio baris menu!
+            // 5 baris sama tinggi: [1] Extra Large (10%), [2] Large (30%), [3] Medium (50%), [4] Small Thumbnails (70%), [5] Details (90%)
+            if (gotPop)
+            {
+                int mw = menuRect.Right - menuRect.Left;
+                int mh = menuRect.Bottom - menuRect.Top;
+                int tx = menuRect.Left + (mw / 2);
+                int ty = menuRect.Top + (int)Math.Round(mh * heightRatio);
+                Log(string.Format("  [VIEW] Popup terdeteksi [class={0}, {1}x{2}] -> klik mode '{3}' ({4},{5})!",
+                    popCls, mw, mh, modeKeyword, tx, ty), ConsoleColor.Green);
+                ClickPoint(tx, ty);
+                Thread.Sleep(700);
+                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                if (hasHdr == expectDetailsHeader) return true;
+            }
+            else
+            {
+                Log(string.Format("  [VIEW] Anchor ({0},{1}) belum memunculkan popup -> coba anchor berikutnya...", bx, by), ConsoleColor.DarkYellow);
+            }
+        }
+
+        Log("  [VIEW] WARN: Gagal memastikan mode '" + modeKeyword + "' untuk '" + targetName + "'.", ConsoleColor.Yellow);
+        return false;
+    }
+
+    private static void LoadStrictInventory(
+        string explicitFoldersArg, int maxFoldersArg, int targetVmArg,
+        out List<FolderGroup> activeGroups,
+        out List<VmItemInfo> rootVms,
+        out List<string> skippedInfo,
+        out List<string> warnings)
+    {
+        activeGroups = new List<FolderGroup>();
+        rootVms = new List<VmItemInfo>();
+        skippedInfo = new List<string>();
+        warnings = new List<string>();
+
+        Dictionary<string, List<VmItemInfo>> byFolder = new Dictionary<string, List<VmItemInfo>>(StringComparer.OrdinalIgnoreCase);
+        string invPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"VMware\inventory.vmls");
+        if (!File.Exists(invPath)) { warnings.Add("inventory.vmls tidak ditemukan: " + invPath); return; }
+
+        Dictionary<string, Dictionary<string, string>> entries = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string rawLine in File.ReadAllLines(invPath, Encoding.Default))
+        {
+            Match m = Regex.Match(rawLine, @"^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*""(.*)""\s*$");
+            if (!m.Success) continue;
+            string id = m.Groups[1].Value, key = m.Groups[2].Value, val = m.Groups[3].Value;
+            Dictionary<string, string> props;
+            if (!entries.TryGetValue(id, out props)) { props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); entries[id] = props; }
+            props[key] = val;
+        }
+
+        Dictionary<string, string> folderIdToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Dictionary<string, string> props in entries.Values)
+        {
+            string cfgPath = props.ContainsKey("config") ? props["config"].Trim() : "";
+            string typeVal = props.ContainsKey("Type") ? props["Type"].Trim() : "";
+            string itemId = props.ContainsKey("ItemID") ? props["ItemID"].Trim() : "";
+            string disp = props.ContainsKey("DisplayName") ? props["DisplayName"].Trim() : "";
+            string uuid = props.ContainsKey("UUID") ? props["UUID"].Trim() : "";
+            bool isFolder = typeVal == "2" || cfgPath.StartsWith("folder", StringComparison.OrdinalIgnoreCase) || uuid.StartsWith("folder:", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(cfgPath);
+            if (isFolder && !string.IsNullOrEmpty(itemId) && !string.IsNullOrEmpty(disp))
+                folderIdToName[itemId] = disp;
+        }
+
+        HashSet<string> seenVmx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Dictionary<string, string> props in entries.Values)
+        {
+            string cfgPath = props.ContainsKey("config") ? props["config"].Trim() : "";
+            string parentId = props.ContainsKey("ParentID") ? props["ParentID"].Trim() : "";
+            string disp = props.ContainsKey("DisplayName") ? props["DisplayName"].Trim() : "";
+            if (string.IsNullOrEmpty(cfgPath) || !cfgPath.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!File.Exists(cfgPath))
+            {
+                skippedInfo.Add("[MISSING FILE] " + (string.IsNullOrEmpty(disp) ? Path.GetFileNameWithoutExtension(cfgPath) : disp));
+                continue;
+            }
+            string fullPath = cfgPath;
+            try { fullPath = Path.GetFullPath(cfgPath); } catch { }
+            if (!seenVmx.Add(fullPath)) continue;
+
+            if (string.IsNullOrEmpty(disp)) disp = Path.GetFileNameWithoutExtension(fullPath);
+            VmItemInfo item = new VmItemInfo
+            {
+                VmxPath = fullPath,
+                DisplayName = disp,
+                RedoLogCount = CountRedoLogsInVmDir(fullPath)
+            };
+            if (item.RedoLogCount >= 50)
+                warnings.Add(string.Format("VM '{0}' punya {1} redo logs (.vmdk snapshot chain) -> berisiko error >100 redo logs!", disp, item.RedoLogCount));
+
+            string folderName;
+            if (!string.IsNullOrEmpty(parentId) && folderIdToName.TryGetValue(parentId, out folderName))
+            {
+                item.FolderName = folderName;
+                List<VmItemInfo> lst;
+                if (!byFolder.TryGetValue(folderName, out lst)) { lst = new List<VmItemInfo>(); byFolder[folderName] = lst; }
+                lst.Add(item);
+            }
+            else
+            {
+                item.FolderName = "";
+                rootVms.Add(item);
+            }
+        }
+
+        HashSet<string> explicitSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(explicitFoldersArg))
+        {
+            foreach (string p in explicitFoldersArg.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string pt = p.Trim();
+                if (!string.IsNullOrEmpty(pt)) explicitSet.Add(pt);
+            }
+        }
+
+        List<FolderGroup> candidates = new List<FolderGroup>();
+        foreach (KeyValuePair<string, List<VmItemInfo>> kv in byFolder)
+        {
+            kv.Value.Sort(delegate(VmItemInfo a, VmItemInfo b) { return NaturalCompare(a.DisplayName, b.DisplayName); });
+            if (explicitSet.Count > 0)
+            {
+                if (explicitSet.Contains(kv.Key.Trim()))
+                    candidates.Add(new FolderGroup { Name = kv.Key, Vms = kv.Value });
+                else
+                    skippedInfo.Add(string.Format("Folder '{0}' ({1} VM) [tidak masuk filter -Folders]", kv.Key, kv.Value.Count));
+            }
+            else
+            {
+                if (IsIgnoredFolderName(kv.Key))
+                {
+                    skippedInfo.Add(string.Format("Folder '{0}' ({1} VM) [folder cadangan/nonaktif]", kv.Key, kv.Value.Count));
+                    continue;
+                }
+                candidates.Add(new FolderGroup { Name = kv.Key, Vms = kv.Value });
+            }
+        }
+
+        // Urutkan folder dari jumlah VM TERBANYAK -> TERSEDIKIT (Jendela 1 selalu tabs terbanyak!)
+        candidates.Sort(delegate(FolderGroup a, FolderGroup b)
+        {
+            int c = b.Vms.Count.CompareTo(a.Vms.Count);
+            return c != 0 ? c : NaturalCompare(a.Name, b.Name);
+        });
+
+        if (candidates.Count > 0 && rootVms.Count > 0)
+            skippedInfo.Add(string.Format("{0} VM tercecer di luar folder (root My Computer) -> 100% DIABAIKAN!", rootVms.Count));
+
+        int rawCandidateCount = candidates.Count;
+        List<string> allCandidateSummary = new List<string>();
+        foreach (FolderGroup cg in candidates) allCandidateSummary.Add("'" + cg.Name + "' (" + cg.Vms.Count + " VM)");
+
+        if (explicitSet.Count == 0 && maxFoldersArg == 0 && rawCandidateCount >= 3)
+        {
+            warnings.Add("MULTI-FOLDER GUARD: Terdeteksi " + rawCandidateCount + " folder non-cadangan sekaligus: " +
+                string.Join(", ", allCandidateSummary.ToArray()) +
+                "! Wajib pilih folder aktif dengan -Folders \"Nama1,Nama2\" agar tidak menyalakan folder yang salah!");
+        }
+
+        int capFolders = (maxFoldersArg > 0 && maxFoldersArg <= 2) ? maxFoldersArg : 2;
+        if (candidates.Count > capFolders)
+        {
+            for (int k = capFolders; k < candidates.Count; k++)
+                skippedInfo.Add(string.Format("Folder '{0}' ({1} VM) [melebihi batas {2} folder aktif]", candidates[k].Name, candidates[k].Vms.Count, capFolders));
+            candidates = candidates.GetRange(0, capFolders);
+        }
+
+        if (targetVmArg > 0 && candidates.Count >= 2 && candidates[0].Vms.Count >= targetVmArg)
+        {
+            skippedInfo.Add(string.Format("Folder '{0}' ({1} VM) [TargetVm={2} sudah tercukupi Folder '{3}']",
+                candidates[1].Name, candidates[1].Vms.Count, targetVmArg, candidates[0].Name));
+            candidates = candidates.GetRange(0, 1);
+        }
+
+        if (candidates.Count == 0 && rootVms.Count > 0)
+        {
+            rootVms.Sort(delegate(VmItemInfo a, VmItemInfo b) { return NaturalCompare(a.DisplayName, b.DisplayName); });
+            List<VmItemInfo> cleanRoots = new List<VmItemInfo>();
+            foreach (VmItemInfo r in rootVms)
+            {
+                if (IsSuspiciousRootVmName(r.DisplayName, r.VmxPath))
+                    skippedInfo.Add(string.Format("VM '{0}' di My Computer [nama cadangan/00/master -> DIABAIKAN!]", r.DisplayName));
+                else
+                    cleanRoots.Add(r);
+            }
+            rootVms = cleanRoots;
+        }
+
+        activeGroups = candidates;
+    }
+
+    private static List<IntPtr> FindVmwareWindows()
+    {
+        List<IntPtr> list = new List<IntPtr>();
+        HashSet<uint> pids = new HashSet<uint>();
+        foreach (Process p in Process.GetProcessesByName("vmware"))
+        {
+            try { pids.Add((uint)p.Id); } catch { } finally { try { p.Dispose(); } catch { } }
+        }
+        if (pids.Count == 0) return list;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lp)
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            uint pid; GetWindowThreadProcessId(hWnd, out pid);
+            if (!pids.Contains(pid)) return true;
+            StringBuilder sb = new StringBuilder(256); GetWindowText(hWnd, sb, 256);
+            if (sb.ToString().IndexOf("VMware Workstation", StringComparison.OrdinalIgnoreCase) < 0) return true;
+            RECT r; if (GetWindowRect(hWnd, out r) && (r.Right - r.Left) >= 300 && (r.Bottom - r.Top) >= 250) list.Add(hWnd);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    private static string DismissAnyVmwarePopupIfPresent()
+    {
+        string found = "";
+        HashSet<uint> vmwPids = new HashSet<uint>();
+        foreach (string pn in new string[] { "vmware", "vmware-vmx" })
+        {
+            foreach (Process p in Process.GetProcessesByName(pn))
+            {
+                try { vmwPids.Add((uint)p.Id); } catch { } finally { try { p.Dispose(); } catch { } }
+            }
+        }
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lp)
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            StringBuilder cls = new StringBuilder(64); GetClassName(hWnd, cls, 64);
+            if (!cls.ToString().Equals("#32770", StringComparison.Ordinal)) return true;
+            uint pid; GetWindowThreadProcessId(hWnd, out pid);
+            StringBuilder title = new StringBuilder(256); GetWindowText(hWnd, title, 256);
+            string t = title.ToString();
+            if (!vmwPids.Contains(pid) && t.IndexOf("VMware", StringComparison.OrdinalIgnoreCase) < 0) return true;
+
+            StringBuilder body = new StringBuilder();
+            IntPtr okBtn = IntPtr.Zero;
+            EnumChildWindows(hWnd, delegate(IntPtr ch, IntPtr lp2)
+            {
+                StringBuilder cCls = new StringBuilder(64); GetClassName(ch, cCls, 64);
+                StringBuilder cTxt = new StringBuilder(512); GetWindowText(ch, cTxt, 512);
+                string s = cTxt.ToString().Trim();
+                if (s.Length > 0) body.Append(s).Append(" ");
+                if (cCls.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase))
+                {
+                    int cid = GetDlgCtrlID(ch);
+                    string clean = s.Replace("&", "").Trim();
+                    if (cid == 1 || clean.Equals("OK", StringComparison.OrdinalIgnoreCase)) okBtn = ch;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            found = "[" + t + "] " + body.ToString().Trim();
+            if (okBtn != IntPtr.Zero) PostMessage(hWnd, 0x0111, (IntPtr)1, okBtn);
+            else PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static void CloseEmptyVmwareAndResetSession(Rectangle wa, bool twoWindows, int w1Width)
+    {
+        if (Process.GetProcessesByName("vmware-vmx").Length > 0) return;
+        foreach (IntPtr h in FindVmwareWindows())
+        {
+            try { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+        for (int w = 0; w < 12; w++)
+        {
+            if (Process.GetProcessesByName("vmware").Length == 0) break;
+            Thread.Sleep(400);
+        }
+        if (Process.GetProcessesByName("vmware-vmx").Length == 0)
+        {
+            foreach (Process p in Process.GetProcessesByName("vmware"))
+            {
+                try { p.Kill(); p.WaitForExit(2500); } catch { }
+                finally { try { p.Dispose(); } catch { } }
+            }
+            Thread.Sleep(600);
+        }
+
+        try
+        {
+            string prefPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"VMware\preferences.ini");
+            List<string> kept = new List<string>();
+            if (File.Exists(prefPath))
+            {
+                foreach (string raw in File.ReadAllLines(prefPath, Encoding.Default))
+                {
+                    string t = raw.Trim();
+                    if (t.StartsWith("pref.ws.session.", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("pref.ws.openedObj", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("pref.openedObj", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("pref.autoFit =", StringComparison.OrdinalIgnoreCase) ||
+                        t.StartsWith("pref.autoFit=", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    kept.Add(raw);
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(prefPath));
+                kept.Add(".encoding = \"windows-1252\"");
+            }
+
+            int w1 = twoWindows ? Math.Max(w1Width, 820) : wa.Width;
+            w1 = Math.Min(w1, wa.Width);
+            // Matikan Autofit Window agar layar VM tidak menciutkan ukuran jendela VMware!
+            kept.Add("pref.autoFit = \"FALSE\"");
+            kept.Add("pref.ws.session.window.count = \"1\"");
+            kept.Add("pref.ws.session.window0.tab.count = \"0\"");
+            kept.Add("pref.ws.session.window0.sidebar = \"TRUE\"");
+            kept.Add("pref.ws.session.window0.sidebar.width = \"220\"");
+            kept.Add("pref.ws.session.window0.statusBar = \"TRUE\"");
+            kept.Add("pref.ws.session.window0.tabs = \"TRUE\"");
+            kept.Add("pref.ws.session.window0.thumbnailBar = \"FALSE\"");
+            kept.Add("pref.ws.session.window0.maximized = \"FALSE\"");
+            kept.Add("pref.ws.session.window0.placement.left = \"" + wa.Left + "\"");
+            kept.Add("pref.ws.session.window0.placement.top = \"" + wa.Top + "\"");
+            kept.Add("pref.ws.session.window0.placement.right = \"" + (wa.Left + w1) + "\"");
+            kept.Add("pref.ws.session.window0.placement.bottom = \"" + (wa.Top + wa.Height) + "\"");
+
+            string tmp = prefPath + ".tmp";
+            File.WriteAllLines(tmp, kept.ToArray(), Encoding.Default);
+            File.Copy(tmp, prefPath, true);
+            File.Delete(tmp);
+            Log("  [OK] Session preferences.ini direset bersih (0 tab lama, Autofit=OFF, Sidebar=ON).", ConsoleColor.Green);
+        }
+        catch (Exception ex)
+        {
+            Log("  [WARN] Reset preferences.ini: " + ex.Message, ConsoleColor.Yellow);
+        }
+    }
+
+    private static void FocusWindow(IntPtr hWnd)
+    {
+        if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
+        BringWindowToTop(hWnd);
+        SetForegroundWindow(hWnd);
+        Thread.Sleep(250);
+    }
+
+    private static void ClickPoint(int x, int y)
+    {
+        SetCursorPos(x, y);
+        Thread.Sleep(90);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(70);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    private static void RightClickPoint(int x, int y)
+    {
+        SetCursorPos(x, y);
+        Thread.Sleep(110);
+        mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(80);
+        mouse_event(0x0010, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    private static void DoubleClickPoint(int x, int y)
+    {
+        ClickPoint(x, y);
+        Thread.Sleep(80);
+        ClickPoint(x, y);
+    }
+
+    private static void FindLibraryAndListControls(
+        IntPtr frameHwnd,
+        out IntPtr hEdit, out IntPtr hTree, out RECT treeRect,
+        out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader)
+    {
+        hEdit = IntPtr.Zero; hTree = IntPtr.Zero; treeRect = new RECT();
+        hList = IntPtr.Zero; listRect = new RECT(); hasVisibleListHeader = false;
+        IntPtr fE = IntPtr.Zero, fT = IntPtr.Zero, fL = IntPtr.Zero;
+        RECT fTr = new RECT(), fLr = new RECT();
+        bool fHdr = false;
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return;
+
+        EnumChildWindows(frameHwnd, delegate(IntPtr child, IntPtr lp)
+        {
+            if (!IsWindowVisible(child)) return true;
+            StringBuilder sc = new StringBuilder(64); GetClassName(child, sc, 64);
+            string cls = sc.ToString();
+            RECT cr; if (!GetWindowRect(child, out cr)) return true;
+            int w = cr.Right - cr.Left, h = cr.Bottom - cr.Top;
+            if (fE == IntPtr.Zero && cls.Equals("Edit", StringComparison.OrdinalIgnoreCase) && cr.Left < fr.Left + 260 && cr.Top < fr.Top + 220 && w >= 50)
+                fE = child;
+            else if (fT == IntPtr.Zero && cls.Equals("SysTreeView32", StringComparison.OrdinalIgnoreCase) && cr.Left < fr.Left + 260 && h >= 100)
+            { fT = child; fTr = cr; }
+            else if (cls.Equals("SysListView32", StringComparison.OrdinalIgnoreCase) && w >= 140 && h >= 100)
+            {
+                if (fL == IntPtr.Zero || (w * h) > ((fLr.Right - fLr.Left) * (fLr.Bottom - fLr.Top)))
+                { fL = child; fLr = cr; }
+            }
+            else if (cls.Equals("SysHeader32", StringComparison.OrdinalIgnoreCase) && w >= 100 && h >= 10)
+                fHdr = true;
+            return true;
+        }, IntPtr.Zero);
+
+        hEdit = fE; hTree = fT; treeRect = fTr;
+        hList = fL; listRect = fLr; hasVisibleListHeader = fHdr;
+    }
+
+    private static bool TryClickLibraryToolbarButton(IntPtr frameHwnd)
+    {
+        try
+        {
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win == null) return false;
+            RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+            AutomationElementCollection btns = win.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            foreach (AutomationElement b in btns)
+            {
+                string nm = (b.Current.Name ?? "").Trim();
+                if (nm.IndexOf("Library", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    nm.IndexOf("Close", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    Rect br = b.Current.BoundingRectangle;
+                    if (!br.IsEmpty && br.Width >= 12 && br.Height >= 12 && br.Top >= fr.Top && br.Top <= fr.Top + 120)
+                    {
+                        ClickPoint((int)(br.Left + br.Width / 2), (int)(br.Top + br.Height / 2));
+                        Thread.Sleep(650);
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryClickExistingFolderTab(IntPtr frameHwnd, string targetName, int tabDelayMs)
+    {
+        try
+        {
+            RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win == null) return false;
+            AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+            foreach (AutomationElement tab in tabs)
+            {
+                string nm = (tab.Current.Name ?? "").Trim();
+                if (nm.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    Rect tr = tab.Current.BoundingRectangle;
+                    // Hanya klik jika tab benar-benar terlihat di area tab bar (tidak ter-scroll keluar ke kiri/kanan!)
+                    if (!tr.IsEmpty && tr.Width > 12 && tr.Height > 8 &&
+                        tr.Left >= fr.Left + 6 && tr.Right <= fr.Right - 42 &&
+                        tr.Top >= fr.Top + 40 && tr.Top <= fr.Top + 145)
+                    {
+                        ClickPoint((int)(tr.Left + tr.Width / 2), (int)(tr.Top + tr.Height / 2));
+                        Thread.Sleep(tabDelayMs);
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool EnsureLibraryVisible(IntPtr frameHwnd, bool wantOpen)
+    {
+        IntPtr hE, hT, hL; RECT tr, lr; bool hdr;
+        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
+        if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+
+        for (int tries = 1; tries <= 3; tries++)
+        {
+            FocusWindow(frameHwnd);
+            RECT fr;
+            if (GetWindowRect(frameHwnd, out fr))
+            {
+                ClickPoint(fr.Left + Math.Min(180, (fr.Right - fr.Left) / 3), fr.Top + 14);
+                Thread.Sleep(200);
+            }
+
+            if (TryClickLibraryToolbarButton(frameHwnd))
+            {
+                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
+                if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+            }
+
+            FocusWindow(frameHwnd);
+            SendKeys.SendWait("{F9}");
+            Thread.Sleep(750);
+            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
+            if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+        }
+        return false;
+    }
+
+    // Membuka / berpindah ke Tab Folder target (tanpa menutup Library, siap untuk Open All Tabs atau Finishing!)
+    private static bool SelectFolderTabOnly(IntPtr frameHwnd, string folderName, int tabDelayMs, bool allowFastTabClick)
+    {
+        string targetName = string.IsNullOrEmpty(folderName) ? "My Computer" : folderName.Trim();
+        FocusWindow(frameHwnd);
+        if (IsIconic(frameHwnd) || IsZoomed(frameHwnd)) ShowWindow(frameHwnd, 9);
+
+        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
+        bool folderOpened = false;
+
+        if (allowFastTabClick && TryClickExistingFolderTab(frameHwnd, targetName, tabDelayMs))
+        {
+            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+            if (hL != IntPtr.Zero)
+            {
+                folderOpened = true;
+                Log("  [TAB] Pindah cepat ke tab folder '" + targetName + "' yang sudah terlihat di Tab Bar.", ConsoleColor.Green);
+            }
+        }
+
+        if (!folderOpened)
+        {
+            EnsureLibraryVisible(frameHwnd, true);
+            Thread.Sleep(550);
+            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+
+            if (hE != IntPtr.Zero)
+            {
+                RECT er;
+                if (GetWindowRect(hE, out er))
+                {
+                    ClickPoint(er.Left + 40, (er.Top + er.Bottom) / 2);
+                    Thread.Sleep(150);
+                    SendKeys.SendWait("^a{BACKSPACE}");
+                    Thread.Sleep(250);
+                }
+            }
+
+            for (int attempt = 1; attempt <= 3 && !folderOpened; attempt++)
+            {
+                try
+                {
+                    if (hT == IntPtr.Zero)
+                    {
+                        EnsureLibraryVisible(frameHwnd, true);
+                        Thread.Sleep(550);
+                        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                    }
+                    AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+                    AutomationElement tree = (hT != IntPtr.Zero)
+                        ? AutomationElement.FromHandle(hT)
+                        : win.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tree));
+                    if (tree == null)
+                    {
+                        Log("  [WARN] Library Tree belum ketemu untuk '" + targetName + "' (attempt " + attempt + "/3)...", ConsoleColor.Yellow);
+                        Thread.Sleep(700);
+                        continue;
+                    }
+
+                    // 1) Pastikan "My Computer" di-expand
+                    AutomationElementCollection items0 = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                    if (!targetName.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (AutomationElement it0 in items0)
+                        {
+                            if ((it0.Current.Name ?? "").Trim().Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+                            {
+                                object ecPat;
+                                if (it0.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
+                                {
+                                    try
+                                    {
+                                        ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecPat;
+                                        if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
+                                        {
+                                            ecp.Expand();
+                                            Thread.Sleep(550);
+                                            if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
+                                            {
+                                                Rect mcR = it0.Current.BoundingRectangle;
+                                                if (!mcR.IsEmpty && mcR.Width > 4)
+                                                {
+                                                    DoubleClickPoint((int)(mcR.Left + Math.Min(35, mcR.Width / 2)), (int)(mcR.Top + mcR.Height / 2));
+                                                    Thread.Sleep(600);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    // 2) Cari exact folder target di Library Tree
+                    AutomationElementCollection items = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                    AutomationElement matched = null;
+                    foreach (AutomationElement it in items)
+                    {
+                        if ((it.Current.Name ?? "").Trim().Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
+                    }
+
+                    if (matched != null)
+                    {
+                        object patObj;
+                        if (matched.TryGetCurrentPattern(ScrollItemPattern.Pattern, out patObj))
+                            try { ((ScrollItemPattern)patObj).ScrollIntoView(); Thread.Sleep(220); } catch { }
+                        if (matched.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
+                            try { ((SelectionItemPattern)patObj).Select(); Thread.Sleep(250); } catch { }
+
+                        Rect br = matched.Current.BoundingRectangle;
+                        if (!br.IsEmpty && br.Width > 4 && br.Height > 4)
+                        {
+                            int cx = (int)(br.Left + Math.Min(35, br.Width / 2));
+                            int cy = (int)(br.Top + br.Height / 2);
+                            ClickPoint(cx, cy);
+                            Thread.Sleep(tabDelayMs);
+                            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                            if (hL == IntPtr.Zero)
+                            {
+                                SendKeys.SendWait("{ENTER}");
+                                Thread.Sleep(500);
+                                DoubleClickPoint(cx, cy);
+                                Thread.Sleep(tabDelayMs);
+                                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+                            }
+                        }
+                        if (hL != IntPtr.Zero)
+                        {
+                            folderOpened = true;
+                            Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (attempt " + attempt + ").", ConsoleColor.Green);
+                        }
+                        else
+                        {
+                            Log("  [WARN] Klik folder '" + targetName + "' belum menampilkan isi folder (attempt " + attempt + "/3) -> retry...", ConsoleColor.Yellow);
+                            Thread.Sleep(600);
+                        }
+                    }
+                    else
+                    {
+                        Log("  [WARN] Folder '" + targetName + "' belum muncul di Tree (attempt " + attempt + "/3)...", ConsoleColor.Yellow);
+                        Thread.Sleep(800);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("  [WARN] SelectFolderTabOnly '" + targetName + "': " + ex.Message, ConsoleColor.Yellow);
+                }
+            }
+        }
+
+        return folderOpened;
+    }
+
+    // V8 INTI: Buka SEMUA tabs isi folder aktif (Details View -> Ctrl+A -> Right-Click -> Open -> tunggu selesai + delay aman!)
+    private static bool OpenAllTabsInActiveFolder(IntPtr frameHwnd, string folderName, int expectedVmCount, int tabDelayMs, int settleSec)
+    {
+        string targetName = string.IsNullOrEmpty(folderName) ? "My Computer" : folderName.Trim();
+        FocusWindow(frameHwnd);
+        Thread.Sleep(350);
+
+        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr;
+        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+        if (hL == IntPtr.Zero)
+        {
+            Log("  [OPEN-TABS] ERROR: Daftar VM (SysListView32) tidak terlihat untuk folder '" + targetName + "'!", ConsoleColor.Red);
+            return false;
+        }
+
+        // 1) WAJIB Details View SEBELUM Ctrl+A -> Klik Kanan!
+        //    Di mode Thumbnail, klik kanan membatalkan blok Ctrl+A sehingga cuma 1 VM yang terbuka!
+        if (!hasHdr)
+        {
+            Log("  [OPEN-TABS] Folder '" + targetName + "' bukan Details View -> paksa ke Details View dulu...", ConsoleColor.Cyan);
+            SwitchFolderViewModeUniversal(frameHwnd, targetName, "Detail", 0.90, true);
+            Thread.Sleep(550);
+            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+        }
+
+        for (int openTry = 1; openTry <= 2; openTry++)
+        {
+            FocusWindow(frameHwnd);
+            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
+            if (hL == IntPtr.Zero) return false;
+
+            // Cari posisi baris pertama VM yang valid di dalam SysListView32
+            int clickX = lr.Left + Math.Min(75, Math.Max(30, (lr.Right - lr.Left) / 4));
+            int clickY = lr.Top + (hasHdr ? 40 : 48);
+            try
+            {
+                AutomationElement listEl = AutomationElement.FromHandle(hL);
+                if (listEl != null)
+                {
+                    AutomationElementCollection listItems = listEl.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+                    foreach (AutomationElement li in listItems)
+                    {
+                        Rect ir = li.Current.BoundingRectangle;
+                        if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
+                            ir.Left >= lr.Left && ir.Top >= lr.Top + (hasHdr ? 18 : 4) && ir.Bottom <= lr.Bottom)
+                        {
+                            clickX = (int)(ir.Left + Math.Min(65, ir.Width / 3));
+                            clickY = (int)(ir.Top + ir.Height / 2);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            int tabsBefore = CountOpenTabs(frameHwnd);
+            string titleBefore = GetWindowTitle(frameHwnd);
+
+            Log(string.Format("  [OPEN-TABS] Klik item #1 ({0},{1}) -> Ctrl+A (jeda {2}ms) -> Klik Kanan -> Open ({3} VM, tab awal={4})...",
+                clickX, clickY, tabDelayMs, expectedVmCount, tabsBefore), ConsoleColor.Cyan);
+
+            // Klik baris pertama -> Ctrl+A -> tunggu aman agar SEMUA VM terblok biru 100%
+            ClickPoint(clickX, clickY);
+            Thread.Sleep(500);
+            SendKeys.SendWait("^a");
+            Thread.Sleep(Math.Max(900, tabDelayMs));
+
+            // Snapshot jendela sebelum Klik Kanan untuk deteksi Universal Popup Menu!
+            HashSet<IntPtr> beforePopup = SnapshotVisibleWindows();
+            RightClickPoint(clickX, clickY);
+            Thread.Sleep(800);
+
+            IntPtr popHwnd; RECT popRect; string popCls;
+            bool gotPop = FindNewlyAppearedPopupMenu(beforePopup, clickX, clickY, out popHwnd, out popRect, out popCls);
+
+            bool clickedOpen = false;
+            // Prioritas 1: UIA MenuItem persis "Open" / "Open Tab" / "Open Tabs" di dalam popup (tolak "Open..." milik menu File!)
+            try
+            {
+                AutomationElement scope = (popHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popHwnd) : AutomationElement.RootElement;
+                if (scope != null)
+                {
+                    AutomationElementCollection mis = scope.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                    foreach (AutomationElement mi in mis)
+                    {
+                        string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
+                        bool isOpenExact = nm.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
+                                           nm.Equals("Open Tab", StringComparison.OrdinalIgnoreCase) ||
+                                           nm.Equals("Open Tabs", StringComparison.OrdinalIgnoreCase);
+                        if (!isOpenExact) continue;
+                        Rect mr = mi.Current.BoundingRectangle;
+                        if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
+                        if (popHwnd != IntPtr.Zero || (mr.Left >= lr.Left - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
+                        {
+                            int mx = (int)(mr.Left + mr.Width / 2);
+                            int my = (int)(mr.Top + mr.Height / 2);
+                            Log("  [OPEN-TABS] Klik menu UIA '" + nm + "' (" + mx + "," + my + ")!", ConsoleColor.Green);
+                            ClickPoint(mx, my);
+                            clickedOpen = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // Prioritas 2: Universal Popup Diff -> baris paling atas context menu folder VMware selalu "Open"!
+            if (!clickedOpen && gotPop)
+            {
+                int mw = popRect.Right - popRect.Left;
+                int mx = popRect.Left + (mw / 2);
+                int my = popRect.Top + 14;
+                Log(string.Format("  [OPEN-TABS] Popup context menu terdeteksi [class={0}, {1}x{2}] -> klik baris teratas 'Open' ({3},{4})!",
+                    popCls, mw, popRect.Bottom - popRect.Top, mx, my), ConsoleColor.Green);
+                ClickPoint(mx, my);
+                clickedOpen = true;
+            }
+
+            // Fallback terakhir jika popup tidak terdeteksi OS
+            if (!clickedOpen)
+            {
+                Log("  [OPEN-TABS] Fallback klik koordinat 'Open' (" + (clickX + 35) + "," + (clickY + 14) + ").", ConsoleColor.Yellow);
+                ClickPoint(clickX + 35, clickY + 14);
+            }
+
+            // Tunggu semua tab selesai dibuka dengan jeda napas aman (JANGAN klik Open 2x jika tab sudah mulai bertambah!)
+            Thread.Sleep(2500);
+            int minWaitMs = Math.Max(4500, Math.Min(12000, expectedVmCount * 350));
+            int maxWaitMs = Math.Max(22000, Math.Min(50000, expectedVmCount * 1400 + 8000));
+            int elapsedMs = 2500;
+            int stableMs = 0;
+            int lastTabs = tabsBefore;
+            string lastTitle = titleBefore;
+            int bestTabs = tabsBefore;
+
+            while (elapsedMs < maxWaitMs)
+            {
+                string pop = DismissAnyVmwarePopupIfPresent();
+                if (!string.IsNullOrEmpty(pop)) Log("  [OPEN-TABS POPUP]: " + pop, ConsoleColor.Yellow);
+
+                int curTabs = CountOpenTabs(frameHwnd);
+                string curTitle = GetWindowTitle(frameHwnd);
+                if (curTabs > bestTabs) bestTabs = curTabs;
+
+                if (curTabs != lastTabs || !curTitle.Equals(lastTitle, StringComparison.Ordinal))
+                {
+                    stableMs = 0;
+                    if (curTabs > lastTabs && curTabs > 0)
+                    {
+                        int openedDelta = Math.Max(0, curTabs - Math.Max(0, tabsBefore));
+                        Log(string.Format("  [OPEN-TABS] Progress '{0}': +{1}/{2} tab terbuka ({3}s)...",
+                            targetName, openedDelta, expectedVmCount, elapsedMs / 1000), ConsoleColor.DarkCyan);
+                    }
+                    lastTabs = curTabs;
+                    lastTitle = curTitle;
+                }
+                else
+                {
+                    stableMs += 1200;
+                }
+
+                bool reachedExpected = (tabsBefore >= 0 && curTabs >= tabsBefore + expectedVmCount);
+                if (elapsedMs >= minWaitMs && stableMs >= 3600 && (reachedExpected || elapsedMs >= Math.Max(9000, expectedVmCount * 500)))
+                    break;
+
+                Thread.Sleep(1200);
+                elapsedMs += 1200;
+            }
+
+            int finalOpened = (tabsBefore >= 0 && bestTabs >= tabsBefore) ? (bestTabs - tabsBefore) : -1;
+            if (finalOpened > 0 || !lastTitle.Equals(titleBefore, StringComparison.Ordinal))
+            {
+                Log(string.Format("  [OPEN-TABS] OK! Folder '{0}' selesai membuka tab (+{1} tab dari target {2} VM). Jeda stabilisasi {3}s...",
+                    targetName, finalOpened >= 0 ? finalOpened.ToString() : "?", expectedVmCount, settleSec), ConsoleColor.Green);
+                Thread.Sleep(settleSec * 1000);
+                return true;
+            }
+
+            if (openTry == 1)
+            {
+                Log("  [OPEN-TABS] WARN: Belum ada tab baru terbuka di percobaan 1 -> retry 1x...", ConsoleColor.Yellow);
+                SendKeys.SendWait("{ESC}");
+                Thread.Sleep(600);
+            }
+        }
+
+        Log("  [OPEN-TABS] WARN: Tab folder '" + targetName + "' tidak terkonfirmasi bertambah setelah 2 percobaan.", ConsoleColor.Yellow);
+        return false;
+    }
+
+    // Finishing 1 jendela: balik ke Tab Folder -> Tutup Library -> Small Thumbnails -> Resize Final Edge-to-Edge!
+    private static bool FinishWindowToSmallThumbnailsAndResize(
+        IntPtr frameHwnd, string folderName,
+        int finalX, int finalY, int finalW, int finalH, Rectangle wa, int tabDelayMs)
+    {
+        string targetName = string.IsNullOrEmpty(folderName) ? "My Computer" : folderName.Trim();
+        FocusWindow(frameHwnd);
+        if (IsIconic(frameHwnd) || IsZoomed(frameHwnd)) ShowWindow(frameHwnd, 9);
+
+        // Pastikan lebar kerja cukup (>=780px) saat pindah tab & klik tombol Small Thumbnails agar UI tidak tergencet!
+        int workW = Math.Min(wa.Width, Math.Max(finalW, 780));
+        int workX = Math.Max(wa.Left, Math.Min(finalX, wa.Right - workW));
+        MoveWindow(frameHwnd, workX, finalY, workW, finalH, true);
+        Thread.Sleep(450);
+
+        // 1) Pindah balik ke Tab Folder (dengan jeda aman perpindahan tab)
+        bool folderActive = SelectFolderTabOnly(frameHwnd, targetName, tabDelayMs, true);
+        Thread.Sleep(Math.Max(500, tabDelayMs / 2));
+
+        // 2) Tutup Library sidebar agar ruang thumbnail 100% lega
+        EnsureLibraryVisible(frameHwnd, false);
+        Thread.Sleep(550);
+
+        // 3) Ubah ke Small Thumbnails
+        if (folderActive)
+        {
+            SwitchFolderViewModeUniversal(frameHwnd, targetName, "Small", 0.70, false);
+            Thread.Sleep(550);
+        }
+        else
+        {
+            Log("  [WARN] Folder '" + targetName + "' belum aktif -> skip Small Thumbnails agar tidak salah klik.", ConsoleColor.Yellow);
+        }
+
+        // 4) Snap ke ukuran final proporsional
+        MoveWindow(frameHwnd, finalX, finalY, finalW, finalH, true);
+        Thread.Sleep(400);
+        return folderActive;
+    }
+
+    private static int RunVmrunCommand(string vmrunExe, string args, int timeoutMs, out string combinedOut)
+    {
+        combinedOut = "";
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo
+            {
+                FileName = vmrunExe,
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using (Process p = Process.Start(psi))
+            {
+                string so = p.StandardOutput.ReadToEnd();
+                string se = p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); } catch { }
+                    combinedOut = "TIMEOUT " + (timeoutMs / 1000) + "s";
+                    return -99;
+                }
+                combinedOut = (so + " " + se).Trim();
+                return p.ExitCode;
+            }
+        }
+        catch (Exception ex)
+        {
+            combinedOut = "EX: " + ex.Message;
+            return -1;
+        }
+    }
+
+    private static int StartVmListStaggered(
+        string vmrunExe, List<VmItemInfo> list, string startMode,
+        int delaySec, int roomDelaySec, int globalStartIdx, int globalTotal,
+        List<VmItemInfo> failedOut)
+    {
+        int ok = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            VmItemInfo vm = list[i];
+            int num = globalStartIdx + i + 1;
+
+            string popB = DismissAnyVmwarePopupIfPresent();
+            if (!string.IsNullOrEmpty(popB)) Log("  [POPUP AUTO-DISMISSED]: " + popB, ConsoleColor.Yellow);
+
+            HashSet<string> liveNow = GetRunningVmxPaths();
+            if (liveNow.Contains(vm.VmxPath))
+            {
+                Log(string.Format("  [{0}/{1}] {2} -> SUDAH NYALA (skip)", num, globalTotal, vm.DisplayName), ConsoleColor.DarkGreen);
+                ok++;
+                continue;
+            }
+
+            bool startedThis = false;
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                string outTxt;
+                int ec = RunVmrunCommand(vmrunExe, string.Format("-T ws start \"{0}\" {1}", vm.VmxPath, startMode), 45000, out outTxt);
+                if (ec == 0 && outTxt.IndexOf("Error:", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    startedThis = true;
+                    ok++;
+                    Log(string.Format("  [{0}/{1}] OK! {2} menyala ({3}){4}",
+                        num, globalTotal, vm.DisplayName, startMode, attempt > 1 ? " [retry #2]" : ""), ConsoleColor.Green);
+                    break;
+                }
+                else
+                {
+                    string popE = DismissAnyVmwarePopupIfPresent();
+                    if (!string.IsNullOrEmpty(popE)) Log("    [POPUP]: " + popE, ConsoleColor.Yellow);
+                    Log(string.Format("  [{0}/{1}] WARN {2} ({3}, attempt {4}/2, exit={5}): {6}",
+                        num, globalTotal, vm.DisplayName, startMode, attempt, ec, outTxt), ConsoleColor.Yellow);
+                    if (attempt < 2)
+                    {
+                        Log("    -> istirahat 10 detik lalu retry 1x khusus VM ini...", ConsoleColor.DarkYellow);
+                        Thread.Sleep(10000);
+                    }
+                }
+            }
+            if (!startedThis) failedOut.Add(vm);
+
+            if (num < globalTotal)
+            {
+                if (num % 9 == 0)
+                {
+                    Log(string.Format("  --- Selesai {0} VM (Room #{1}) -> jeda napas {2} detik agar VMAuthdService & CPU adem ---",
+                        num, num / 9, roomDelaySec), ConsoleColor.Cyan);
+                    Thread.Sleep(roomDelaySec * 1000);
+                }
+                else
+                {
+                    Thread.Sleep(delaySec * 1000);
+                }
+            }
+        }
+        return ok;
+    }
+
+    public static void RunTest(
+        bool dryRun, bool fixViewOnly, string foldersArg, int maxFoldersArg, int targetVmArg,
+        int delaySec, int roomDelaySec, int tabDelayMs, int openTabsSettleSec, string startMode, bool noPrompt)
+    {
+        try { SetProcessDPIAware(); } catch { }
+        if (delaySec < 2) delaySec = 2;
+        if (roomDelaySec < 5) roomDelaySec = 5;
+        if (tabDelayMs < 400) tabDelayMs = 400;
+        if (openTabsSettleSec < 1) openTabsSettleSec = 1;
+        if (string.IsNullOrEmpty(startMode)) startMode = "nogui";
+
+        string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
+        Directory.CreateDirectory(hostDir);
+        _logPath = Path.Combine(hostDir, "open_vm_v8_test.log");
+        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.0 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+
+        string vmwExe = FindVmwareExe();
+        string vmrunExe = !string.IsNullOrEmpty(vmwExe) ? Path.Combine(Path.GetDirectoryName(vmwExe), "vmrun.exe") : "";
+        string vmwVer; int vmwMaj;
+        DetectVmwareVersion(out vmwVer, out vmwMaj);
+        bool isAdmin = IsRunningAsAdmin();
+        string heapInfo = ReadNonInteractiveDesktopHeapInfo();
+
+        List<FolderGroup> folders;
+        List<VmItemInfo> rootVms;
+        List<string> skipped;
+        List<string> warnings;
+        LoadStrictInventory(foldersArg, maxFoldersArg, targetVmArg, out folders, out rootVms, out skipped, out warnings);
+
+        bool isVmw10 = (vmwMaj > 0 && vmwMaj <= 10);
+        // Fleksibel: 2 folder -> otomatis 2 jendela (Jendela 1 terbanyak, Jendela 2 sedikit); 1 folder / root -> 1 jendela penuh!
+        bool need2Win = (folders.Count >= 2);
+
+        List<List<VmItemInfo>> windowsVms = new List<List<VmItemInfo>>();
+        List<string> windowFolderNames = new List<string>();
+        List<VmItemInfo> allTargetVms = new List<VmItemInfo>();
+
+        if (folders.Count > 0)
+        {
+            if (need2Win)
+            {
+                windowsVms.Add(folders[0].Vms);
+                windowFolderNames.Add(folders[0].Name);
+                windowsVms.Add(folders[1].Vms);
+                windowFolderNames.Add(folders[1].Name);
+                allTargetVms.AddRange(folders[0].Vms);
+                allTargetVms.AddRange(folders[1].Vms);
+            }
+            else
+            {
+                List<VmItemInfo> combined = new List<VmItemInfo>();
+                foreach (FolderGroup fg in folders) combined.AddRange(fg.Vms);
+                windowsVms.Add(combined);
+                windowFolderNames.Add(folders[0].Name);
+                allTargetVms.AddRange(combined);
+            }
+        }
+        else if (rootVms.Count > 0)
+        {
+            windowsVms.Add(rootVms);
+            windowFolderNames.Add("");
+            allTargetVms.AddRange(rootVms);
+        }
+
+        if (!isVmw10 && windowsVms.Count == 1 && windowsVms[0].Count > 28)
+            warnings.Add("BATAS VMWARE 12: Jendela 1 berisi " + windowsVms[0].Count + " VM (>28 batas max 1 jendela VMware 12)! Wajib bagi ke 2 folder!");
+
+        HashSet<string> runningNowSet = GetRunningVmxPaths();
+        List<VmItemInfo> w1ToStart = new List<VmItemInfo>();
+        List<VmItemInfo> w2ToStart = new List<VmItemInfo>();
+        int alreadyOnTargetCount = 0;
+        if (windowsVms.Count >= 1)
+        {
+            foreach (VmItemInfo v in windowsVms[0])
+            {
+                if (runningNowSet.Contains(v.VmxPath)) alreadyOnTargetCount++;
+                else w1ToStart.Add(v);
+            }
+        }
+        if (windowsVms.Count >= 2)
+        {
+            foreach (VmItemInfo v in windowsVms[1])
+            {
+                if (runningNowSet.Contains(v.VmxPath)) alreadyOnTargetCount++;
+                else w2ToStart.Add(v);
+            }
+        }
+        int totalToStart = w1ToStart.Count + w2ToStart.Count;
+
+        Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+        if (wa.Width < 800 || wa.Height < 500) wa = new Rectangle(0, 0, 1920, 1040);
+
+        double leftRatio = 1.0;
+        if (windowsVms.Count == 2)
+        {
+            double tot2 = Math.Max(1.0, windowsVms[0].Count + windowsVms[1].Count);
+            leftRatio = Math.Max(0.50, Math.Min(0.70, windowsVms[0].Count / tot2));
+        }
+        int w1Width = (windowsVms.Count == 2) ? (int)Math.Round(wa.Width * leftRatio) : wa.Width;
+        int w2Width = wa.Width - w1Width;
+        if (windowsVms.Count == 2 && w2Width < 420 && wa.Width >= 900)
+        {
+            w2Width = 420;
+            w1Width = wa.Width - w2Width;
+            leftRatio = (double)w1Width / wa.Width;
+        }
+
+        Log("[1/7] Versi VMware   : " + vmwVer + " | Admin=" + (isAdmin ? "YA" : "TIDAK") + (string.IsNullOrEmpty(heapInfo) ? "" : (" | Heap=" + heapInfo)), isAdmin ? ConsoleColor.Cyan : ConsoleColor.Yellow);
+        if (!isAdmin)
+            Log("      [TIP ADMIN]    : PowerShell non-Admin -> disarankan Run as Administrator agar klik UIA & Resize 100% tembus!", ConsoleColor.Yellow);
+        Log("      Strategi v8.0  : " + (windowsVms.Count == 2
+                ? ("Pre-Open Tabs 2 Jendela (" + (int)Math.Round(leftRatio * 100) + "%|" + (100 - (int)Math.Round(leftRatio * 100)) + "%) -> Small Thumb+Resize -> Start BG (" + startMode + ")")
+                : ("Pre-Open Tabs 1 Jendela Full -> Small Thumb+Resize -> Start BG (" + startMode + ")")) +
+            " | jeda tab=" + tabDelayMs + "ms, start=" + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
+        Log(string.Format("      Status Saat Ini: {0} VM menyala | {1}/{2} target ON | {3} target akan dinyalakan",
+            runningNowSet.Count, alreadyOnTargetCount, allTargetVms.Count, totalToStart), ConsoleColor.Cyan);
+
+        Log("[2/7] Daftar VM TARGET (STRICT LIBRARY-ONLY):", ConsoleColor.Green);
+        for (int wi = 0; wi < windowsVms.Count; wi++)
+        {
+            string fLbl = string.IsNullOrEmpty(windowFolderNames[wi]) ? "My Computer" : ("Folder '" + windowFolderNames[wi] + "'");
+            Log(string.Format("      + Jendela {0} [{1}] : {2} VM", wi + 1, fLbl, windowsVms[wi].Count), ConsoleColor.Green);
+            List<string> nms = new List<string>();
+            foreach (VmItemInfo v in windowsVms[wi])
+                nms.Add(v.DisplayName + (runningNowSet.Contains(v.VmxPath) ? "(ON)" : ""));
+            Log("        " + string.Join(", ", nms.ToArray()), ConsoleColor.DarkGray);
+        }
+        if (skipped.Count > 0)
+        {
+            Log("      [DIABAIKAN / 100% TIDAK DISENTUH]:", ConsoleColor.Yellow);
+            foreach (string s in skipped) Log("        - " + s, ConsoleColor.Yellow);
+        }
+        if (warnings.Count > 0)
+        {
+            Log("      [PERINGATAN]:", ConsoleColor.Red);
+            foreach (string w in warnings) Log("        ! " + w, ConsoleColor.Red);
+        }
+        Log("      Log Detail     : " + _logPath, ConsoleColor.DarkGray);
+
+        // MODE CEPAT -FixViewOnly: rapikan Tab Folder + Small Thumbnails + Resize rapat (0 restart VM!)
+        if (fixViewOnly)
+        {
+            Log(string.Format("\n[FIX-VIEW-ONLY v8.0] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
+                (int)Math.Round(leftRatio * 100), 100 - (int)Math.Round(leftRatio * 100)), ConsoleColor.Cyan);
+            List<IntPtr> openWins = FindVmwareWindows();
+            openWins.Sort(delegate(IntPtr a, IntPtr b) { RECT ra, rb; GetWindowRect(a, out ra); GetWindowRect(b, out rb); return ra.Left.CompareTo(rb.Left); });
+            if (openWins.Count >= 2 && windowsVms.Count >= 2)
+            {
+                FinishWindowToSmallThumbnailsAndResize(openWins[0], windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
+                FinishWindowToSmallThumbnailsAndResize(openWins[1], windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
+                Thread.Sleep(1000);
+                MoveWindow(openWins[0], wa.Left, wa.Top, w1Width, wa.Height, true);
+                MoveWindow(openWins[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
+            }
+            else if (openWins.Count >= 1)
+            {
+                FinishWindowToSmallThumbnailsAndResize(openWins[0], windowFolderNames.Count > 0 ? windowFolderNames[0] : "My Computer", wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
+                Thread.Sleep(800);
+                MoveWindow(openWins[0], wa.Left, wa.Top, wa.Width, wa.Height, true);
+            }
+            else
+            {
+                Log("  [WARN] Tidak ada jendela VMware yang terbuka.", ConsoleColor.Yellow);
+            }
+            Log("[SELESAI FIX-VIEW-ONLY]", ConsoleColor.Green);
+            return;
+        }
+
+        if (dryRun)
+        {
+            Log("\n[DRY-RUN SELESAI] 0 VM dinyalakan.", ConsoleColor.Cyan);
+            return;
+        }
+        if (allTargetVms.Count == 0) { Log("[ERROR] Tidak ada VM target di inventory.vmls!", ConsoleColor.Red); return; }
+        if (string.IsNullOrEmpty(vmwExe) || !File.Exists(vmrunExe)) { Log("[ERROR] vmware.exe / vmrun.exe tidak ditemukan!", ConsoleColor.Red); return; }
+        if (allTargetVms.Count > 36 && string.IsNullOrEmpty(foldersArg))
+        {
+            Log("[STOP AMAN - HARD CAP 36 VM] Total VM terdeteksi " + allTargetVms.Count + " (>36)! Gunakan parameter -Folders \"NamaFolder\" agar tidak salah menyalakan folder!", ConsoleColor.Red);
+            return;
+        }
+        bool hasMultiFolderWarn = warnings.Exists(delegate(string s) { return s.StartsWith("MULTI-FOLDER GUARD"); });
+        if (hasMultiFolderWarn && string.IsNullOrEmpty(foldersArg))
+        {
+            Log("[STOP AMAN - MULTI FOLDER] PC ini punya >=3 folder aktif. Jalankan ulang dengan -Folders \"NamaFolder1,NamaFolder2\" agar 100% sesuai!", ConsoleColor.Red);
+            return;
+        }
+        if (!isVmw10 && windowsVms.Count == 1 && windowsVms[0].Count > 28)
+        {
+            Log("[STOP AMAN] Jumlah VM 1 jendela > 28 batas keras VMware 12. Bagi ke 2 folder dulu!", ConsoleColor.Red);
+            return;
+        }
+        if (totalToStart == 0)
+        {
+            Log("\n[SELESAI] Semua " + allTargetVms.Count + " VM target SUDAH menyala (0% spam)!", ConsoleColor.Green);
+            return;
+        }
+
+        if (!noPrompt)
+        {
+            Console.WriteLine("");
+            Console.ForegroundColor = ConsoleColor.White;
+            Console.Write("Siap menjalankan OPEN VM v8.0 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
+            Console.ResetColor();
+            string ans = (Console.ReadLine() ?? "").Trim();
+            if (!ans.Equals("Y", StringComparison.OrdinalIgnoreCase))
+            {
+                Log("[DIBATALKAN USER] 0 VM dinyalakan.", ConsoleColor.Yellow);
+                return;
+            }
+        }
+
+        Log("\n[3/7] Pra-Start: cek VMAuthdService + bersihkan .lck yatim...", ConsoleColor.Cyan);
+        CheckAndEnsureVmwareServices();
+        List<VmItemInfo> allToStart = new List<VmItemInfo>();
+        allToStart.AddRange(w1ToStart);
+        allToStart.AddRange(w2ToStart);
+        int cleanedLck = CleanupOrphanLocksStrict(allToStart, runningNowSet);
+        if (cleanedLck > 0) Log("  [OK] Membersihkan " + cleanedLck + " file/folder .lck yatim.", ConsoleColor.Green);
+
+        IntPtr h1 = IntPtr.Zero;
+        IntPtr h2 = IntPtr.Zero;
+        bool freshStart = (runningNowSet.Count == 0);
+        List<VmItemInfo> failedVms = new List<VmItemInfo>();
+
+        if (freshStart)
+        {
+            CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
+
+            // =========================================================================
+            // STEP 1-3: JENDELA 1 -> BUKA FOLDER TERBANYAK -> OPEN ALL TABS (MASIH OFF)
+            // =========================================================================
+            string f1Label = string.IsNullOrEmpty(windowFolderNames[0]) ? "My Computer" : windowFolderNames[0];
+            Log("\n[4/7] JENDELA 1: Buka VMware -> Folder '" + f1Label + "' (" + windowsVms[0].Count + " VM terbanyak) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
+            try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); }
+            catch (Exception exW1)
+            {
+                Log("  [ERROR] Gagal membuka vmware.exe (" + exW1.Message + "). Buka PowerShell 'Run as Administrator' lalu ulangi!", ConsoleColor.Red);
+                return;
+            }
+            for (int w = 0; w < 30; w++)
+            {
+                Thread.Sleep(500);
+                List<IntPtr> fw = FindVmwareWindows();
+                if (fw.Count > 0) { h1 = fw[0]; break; }
+            }
+            if (h1 == IntPtr.Zero)
+            {
+                Log("  [ERROR] Jendela 1 VMware tidak muncul dalam 15 detik!", ConsoleColor.Red);
+                return;
+            }
+            if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
+            int w1WorkW = Math.Min(wa.Width, Math.Max(w1Width, 840));
+            MoveWindow(h1, wa.Left, wa.Top, w1WorkW, wa.Height, true);
+            Thread.Sleep(2000);
+
+            if (SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false))
+            {
+                Thread.Sleep(tabDelayMs);
+                OpenAllTabsInActiveFolder(h1, windowFolderNames[0], windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+            }
+            else
+            {
+                Log("  [WARN] Gagal memilih Folder 1 '" + f1Label + "' -> lanjutkan tahap berikutnya...", ConsoleColor.Yellow);
+            }
+
+            // =========================================================================
+            // STEP 4-6: JENDELA 2 (-n) -> BUKA FOLDER SEDIKIT -> OPEN ALL TABS (OFF)
+            // =========================================================================
+            if (windowsVms.Count == 2)
+            {
+                string f2Label = string.IsNullOrEmpty(windowFolderNames[1]) ? "My Computer" : windowFolderNames[1];
+                Log("\n[5/7] JENDELA 2: Buka VMware baru (-n) -> Folder '" + f2Label + "' (" + windowsVms[1].Count + " VM sedikit) -> Open ALL Tabs (masih OFF)...", ConsoleColor.Cyan);
+                HashSet<IntPtr> known = new HashSet<IntPtr>(FindVmwareWindows());
+                try { Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = true }); }
+                catch (Exception exW2) { Log("  [WARN] Gagal membuka Jendela 2 (-n): " + exW2.Message, ConsoleColor.Yellow); }
+
+                for (int w = 0; w < 30; w++)
+                {
+                    Thread.Sleep(500);
+                    foreach (IntPtr f in FindVmwareWindows()) if (!known.Contains(f)) { h2 = f; break; }
+                    if (h2 != IntPtr.Zero) break;
+                }
+                if (h2 != IntPtr.Zero)
+                {
+                    if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
+                    int w2WorkW = Math.Min(wa.Width, Math.Max(w2Width, 800));
+                    int w2WorkX = Math.Max(wa.Left, wa.Right - w2WorkW);
+                    MoveWindow(h2, w2WorkX, wa.Top, w2WorkW, wa.Height, true);
+                    Thread.Sleep(2200);
+
+                    if (SelectFolderTabOnly(h2, windowFolderNames[1], tabDelayMs, false))
+                    {
+                        Thread.Sleep(tabDelayMs);
+                        OpenAllTabsInActiveFolder(h2, windowFolderNames[1], windowsVms[1].Count, tabDelayMs, openTabsSettleSec);
+                    }
+                    else
+                    {
+                        Log("  [WARN] Gagal memilih Folder 2 '" + f2Label + "'.", ConsoleColor.Yellow);
+                    }
+                }
+                else
+                {
+                    Log("  [WARN] Jendela 2 VMware tidak muncul dalam 15 detik.", ConsoleColor.Yellow);
+                }
+            }
+            else
+            {
+                Log("\n[5/7] Mode 1 Jendela -> skip Jendela 2.", ConsoleColor.DarkGray);
+            }
+
+            // =========================================================================
+            // STEP 7: FINISHING GUI SEBELUM START (0 VM NYALA -> SUPER CEPAT & 0% BUG!)
+            // =========================================================================
+            Log("\n[6/7] FINISHING GUI (0 VM nyala!): Balik Tab Folder -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge...", ConsoleColor.Cyan);
+            DismissAnyVmwarePopupIfPresent();
+
+            if (h1 != IntPtr.Zero)
+                FinishWindowToSmallThumbnailsAndResize(h1, windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
+
+            if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
+                FinishWindowToSmallThumbnailsAndResize(h2, windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
+
+            // Re-snap final agar 0px celah wallpaper & posisi 100% terkunci sebelum VM mulai boot!
+            Thread.Sleep(1000);
+            if (h1 != IntPtr.Zero)
+            {
+                if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
+                MoveWindow(h1, wa.Left, wa.Top, w1Width, wa.Height, true);
+            }
+            if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
+            {
+                if (IsIconic(h2) || IsZoomed(h2)) ShowWindow(h2, 9);
+                MoveWindow(h2, wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
+            }
+            Thread.Sleep(1000);
+
+            // =========================================================================
+            // STEP 8-9: NYALAKAN SEMUA VM LEWAT BACKGROUND (TANPA SENTUH GUI LAGI!)
+            // =========================================================================
+            Log("\n[7/7] [GUI LOCKED!] Kedua jendela sudah rapi Small Thumbnails -> mulai menyalakan " + totalToStart + " VM di background (" + startMode + ", 0% sentuh GUI lagi)...", ConsoleColor.Green);
+            StartVmListStaggered(vmrunExe, w1ToStart, startMode, delaySec, roomDelaySec, 0, totalToStart, failedVms);
+            if (windowsVms.Count == 2 && w2ToStart.Count > 0)
+            {
+                Log("  --- Pindah menyalakan VM Jendela 2 (Folder '" + windowFolderNames[1] + "') lewat background (" + startMode + ") ---", ConsoleColor.Cyan);
+                StartVmListStaggered(vmrunExe, w2ToStart, startMode, delaySec, roomDelaySec, w1ToStart.Count, totalToStart, failedVms);
+            }
+        }
+        else
+        {
+            Log("\n[4/7] Mode Recovery Parsial (" + runningNowSet.Count + " VM sudah menyala) -> menyalakan hanya " + totalToStart + " VM yang mati lewat background (" + startMode + ")...", ConsoleColor.Cyan);
+            StartVmListStaggered(vmrunExe, w1ToStart, startMode, delaySec, roomDelaySec, 0, totalToStart, failedVms);
+            if (w2ToStart.Count > 0)
+                StartVmListStaggered(vmrunExe, w2ToStart, startMode, delaySec, roomDelaySec, w1ToStart.Count, totalToStart, failedVms);
+        }
+
+        string popEnd = DismissAnyVmwarePopupIfPresent();
+        if (!string.IsNullOrEmpty(popEnd)) Log("  [POPUP AKHIR AUTO-DISMISSED]: " + popEnd, ConsoleColor.Yellow);
+
+        HashSet<string> finalSet = GetRunningVmxPaths();
+        int finalTargetOn = 0;
+        foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
+
+        Log("\n============================================================================", ConsoleColor.Cyan);
+        Log(string.Format("[SELESAI v8.0] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+            finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
+        if (failedVms.Count > 0)
+        {
+            List<string> fNames = new List<string>();
+            foreach (VmItemInfo fv in failedVms) fNames.Add(fv.DisplayName);
+            Log("  VM gagal start: " + string.Join(", ", fNames.ToArray()), ConsoleColor.Red);
+        }
+        Log("  Log lengkap: " + _logPath, ConsoleColor.DarkGray);
+        Log("============================================================================", ConsoleColor.Cyan);
+    }
+}
+'@
+
+Add-Type -TypeDefinition $csCode -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms", "System.Web.Extensions", "System.ServiceProcess", "System.Management", "WindowsBase", $uiaClient, $uiaTypes)
+[VmHybridOpenerV8]::RunTest([bool]$DryRun, [bool]$FixViewOnly, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)
