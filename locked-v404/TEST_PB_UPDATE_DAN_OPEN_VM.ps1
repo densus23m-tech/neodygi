@@ -9,6 +9,9 @@
     [int]$RetryWaitSec = 15,
     [int]$StuckTimeoutSec = 120,
     [int]$MaxPatchMinutes = 35,
+    [int]$MtRetryIntervalMin = 10,
+    [int]$MaxMtWaitHours = 6,
+    [switch]$NoMtWaitLoop,
     [switch]$DryRun,
     [switch]$UpdatePbOnly,
     [switch]$SkipPbUpdate,
@@ -20,38 +23,63 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V75_COMMIT = "13c65a0"
-$V75_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V75_COMMIT/locked-v404/TEST_OPEN_VM_V75.ps1"
+$V83_COMMIT = "d09199ccca3b6e81c785bd7d6aedb577dd83f6e4"
+$V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING PASCA-MT v2.2: UPDATE PB LAUNCHER (ANTI-STUCK 2m) -> OPEN VM v7.5" -ForegroundColor Cyan
-Write-Host "  - Tahap 1 : ZLauncher.log (Node_ReadyToPlay) + WPF UIA + Disk/Net I/O" -ForegroundColor Green
-Write-Host "              + Auto-Kill & Buka Ulang jika stuck > ${StuckTimeoutSec}s tanpa pergerakan!" -ForegroundColor Green
-Write-Host "  - Tahap 2 : Open VM v7.5 (Autofit=OFF, Library UIA, Anti-Home/VM Stuck)" -ForegroundColor Green
+Write-Host "  BOT PASCA-RESTART / PASCA-MT v3.0: Z-LAUNCHER v2.2 -> OPEN VM v8.3" -ForegroundColor Cyan
+Write-Host "  - Tahap 1 : Wajib cek Z-Launcher PB 1x (Anti-Stuck ${StuckTimeoutSec}s kill & ulang)" -ForegroundColor Green
+Write-Host "              Jika server masih MT -> tahan buka VM + cek ulang tiap ${MtRetryIntervalMin} mnt!" -ForegroundColor Green
+Write-Host "  - Tahap 2 : Open VM v8.3 (Pre-Open All Tabs -> Small Thumb -> BG nogui)" -ForegroundColor Green
 Write-Host "  - Admin   : $(if ($isAdmin) { 'YA' } else { 'TIDAK (disarankan Run as Administrator!)' })" -ForegroundColor $(if ($isAdmin) { "Cyan" } else { "Yellow" })
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# Unduh Open VM v7.5 (commit pinned) dulu agar bisa dipakai untuk Preview & Tahap 2
-$v75Local = Join-Path $env:TEMP "TEST_OPEN_VM_V75_$V75_COMMIT.ps1"
-if (-not $UpdatePbOnly) {
-    try {
-        Invoke-WebRequest -Uri $V75_URL -OutFile $v75Local -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
-    } catch {
-        Write-Host "[ERROR] Gagal mengunduh TEST_OPEN_VM_V75.ps1: $($_.Exception.Message)" -ForegroundColor Red
-        exit 1
+# Guard config.ini: jika PC ini diset MANUAL (AutoBootManual=true atau FolderAktif=MANUAL), langsung STOP AMAN!
+$cfgFile = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host\config.ini"
+if (Test-Path $cfgFile) {
+    $cfgLines = Get-Content $cfgFile -ErrorAction SilentlyContinue
+    foreach ($cl in $cfgLines) {
+        $ct = $cl.Trim()
+        if ($ct -match '^(?i)(AutoBootManual\s*=\s*true|FolderAktif\s*=\s*MANUAL|AutoBootTargetVm\s*=\s*0)\s*$') {
+            Write-Host "[STOP AMAN - MODE MANUAL] Terdeteksi '$ct' di config.ini -> 0 Z-Launcher dibuka, 0 VM dinyalakan!" -ForegroundColor Yellow
+            exit 0
+        }
+        if ([string]::IsNullOrWhiteSpace($Folders) -and $ct -match '^(?i)AutoBootFolders\s*=\s*(.+)$') {
+            $Folders = $Matches[1].Trim()
+        }
     }
 }
 
-# Jika -FixViewOnly -> langsung rapikan tampilan + pindah tab folder tanpa sentuh PB Launcher
+# Unduh Open VM v8.3 (commit pinned) atau pakai cache lokal jika offline sesaat
+$v83Local = Join-Path $env:TEMP "TEST_OPEN_VM_V8_$($V83_COMMIT.Substring(0,7)).ps1"
+$v83HostCache = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host\stage2_open_vm_v83_$($V83_COMMIT.Substring(0,7)).ps1"
+if (-not $UpdatePbOnly) {
+    $gotV83 = $false
+    try {
+        Invoke-WebRequest -Uri $V83_URL -OutFile $v83Local -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        $gotV83 = $true
+    } catch {
+        if (Test-Path $v83HostCache) {
+            Copy-Item $v83HostCache $v83Local -Force
+            $gotV83 = $true
+            Write-Host "[INFO] Memakai cache lokal Open VM v8.3: $v83HostCache" -ForegroundColor Yellow
+        } else {
+            Write-Host "[ERROR] Gagal mengunduh TEST_OPEN_VM_V8.ps1: $($_.Exception.Message)" -ForegroundColor Red
+            exit 1
+        }
+    }
+}
+
+# Jika -FixViewOnly -> langsung rapikan tampilan + pindah tab folder v8.3 tanpa sentuh PB Launcher
 if ($FixViewOnly) {
-    Write-Host "[MODE -FixViewOnly] Skip PB Launcher, langsung rapikan Tab Folder + Small Thumbnails + Resize v7.5..." -ForegroundColor Cyan
+    Write-Host "[MODE -FixViewOnly] Skip PB Launcher, langsung rapikan Tab Folder + Small Thumbnails + Resize v8.3..." -ForegroundColor Cyan
     $fvArgs = @{ FixViewOnly = $true }
     if (-not [string]::IsNullOrWhiteSpace($Folders)) { $fvArgs["Folders"] = $Folders }
     if ($MaxFolders -gt 0) { $fvArgs["MaxFolders"] = $MaxFolders }
-    & $v75Local @fvArgs
+    & $v83Local @fvArgs
     exit $LASTEXITCODE
 }
 
@@ -1111,9 +1139,9 @@ if ($runningVmCount -gt 0 -and -not $SkipPbUpdate -and $resolvedLauncher) {
 }
 Write-Host ""
 
-# 2. Preview Tahap 2 (Open VM v7.5 -DryRun)
+# 2. Preview Tahap 2 (Open VM v8.3 -DryRun)
 if (-not $UpdatePbOnly) {
-    Write-Host "[PREVIEW TAHAP 2 - OPEN VM v7.5]" -ForegroundColor Cyan
+    Write-Host "[PREVIEW TAHAP 2 - OPEN VM v8.3]" -ForegroundColor Cyan
     $previewArgs = @{
         DryRun       = $true
         DelaySec     = $DelaySec
@@ -1122,7 +1150,7 @@ if (-not $UpdatePbOnly) {
     if (-not [string]::IsNullOrWhiteSpace($Folders)) { $previewArgs["Folders"] = $Folders }
     if ($MaxFolders -gt 0) { $previewArgs["MaxFolders"] = $MaxFolders }
     if ($TargetVm -gt 0)   { $previewArgs["TargetVm"]   = $TargetVm }
-    & $v75Local @previewArgs
+    & $v83Local @previewArgs
     Write-Host ""
 }
 
@@ -1131,11 +1159,11 @@ if ($DryRun) {
     exit 0
 }
 
-# Konfirmasi 1x di awal -> setelah Y, Tahap 1 (Update PB 100%) + Tahap 2 (Open VM v7.5) jalan otomatis!
+# Konfirmasi 1x di awal -> setelah Y, Tahap 1 (Update PB 100%, auto-tunggu MT tiap 10 mnt) + Tahap 2 (Open VM v8.3) jalan otomatis!
 if (-not $NoPrompt) {
     $summaryTxt = if ($UpdatePbOnly) { "Update PB Launcher saja" }
-                  elseif ($SkipPbUpdate -or -not $resolvedLauncher) { "Open VM v7.5" }
-                  else { "Update PB Launcher (tunggu 100% selesai) -> otomatis Open VM v7.5" }
+                  elseif ($SkipPbUpdate -or -not $resolvedLauncher) { "Open VM v8.3" }
+                  else { "Cek/Update Z-Launcher PB (tunggu MT tiap ${MtRetryIntervalMin}m jika masih MT) -> otomatis Open VM v8.3" }
     Write-Host "----------------------------------------------------------------------------" -ForegroundColor Yellow
     Write-Host "(Info: blok di atas hanya preview daftar VM. Ketik Y di bawah untuk MULAI!)" -ForegroundColor Yellow
     $ans = Read-Host "Siap jalankan [$summaryTxt]? Ketik Y lalu Enter (selain Y = batal)"
@@ -1146,16 +1174,28 @@ if (-not $NoPrompt) {
 }
 
 # ============================================================================
-# EKSEKUSI TAHAP 1: UPDATE PB LAUNCHER (100% ANTI-PREMATUR)
+# EKSEKUSI TAHAP 1: UPDATE PB LAUNCHER (ANTI-PREMATUR + AUTO-RETRY MT TIAP 10 MNT!)
 # ============================================================================
 $pbOk = $true
 if (-not $SkipPbUpdate) {
     if ($resolvedLauncher) {
-        Write-Host ""
-        Write-Host "================ [TAHAP 1/2: UPDATE PB LAUNCHER v2.2] ================" -ForegroundColor Cyan
-        $pbOk = [PbLauncherAutoUpdaterV2]::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $StuckTimeoutSec, $MaxPatchMinutes)
+        $mtDeadline = (Get-Date).AddHours([Math]::Max(1, $MaxMtWaitHours))
+        $mtRound = 1
+        while ($true) {
+            Write-Host ""
+            Write-Host "================ [TAHAP 1/2: CEK / UPDATE PB LAUNCHER v2.2 (Sesi #$mtRound)] ================" -ForegroundColor Cyan
+            $pbOk = [PbLauncherAutoUpdaterV2]::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $StuckTimeoutSec, $MaxPatchMinutes)
+            if ($pbOk) { break }
+            if ($NoMtWaitLoop -or $UpdatePbOnly -or $ForceOpenVm -or (Get-Date) -ge $mtDeadline) { break }
+
+            Write-Host ""
+            Write-Host "[MT HOLD - TAHAN BUKA VM] Server PB masih Maintenance / gagal update (Sesi #$mtRound) -> 0 VM dinyalakan!" -ForegroundColor Yellow
+            Write-Host "                          Akan otomatis cek ulang Z-Launcher dalam $MtRetryIntervalMin menit (sampai $($mtDeadline.ToString('HH:mm')))..." -ForegroundColor Yellow
+            Start-Sleep -Seconds ([Math]::Max(60, $MtRetryIntervalMin * 60))
+            $mtRound++
+        }
     } else {
-        Write-Host "[TAHAP 1/2] Z-Launcher tidak ditemukan di Host -> skip update Host, lanjut Open VM v7.5..." -ForegroundColor Yellow
+        Write-Host "[TAHAP 1/2] Z-Launcher tidak ditemukan di Host -> skip update Host, lanjut Open VM v8.3..." -ForegroundColor Yellow
         $pbOk = $true
     }
 }
@@ -1174,10 +1214,10 @@ if (-not $pbOk -and -not $ForceOpenVm) {
 }
 
 # ============================================================================
-# EKSEKUSI TAHAP 2: LANGSUNG OPEN VM v7.5 (OTOMATIS, -NoPrompt)
+# EKSEKUSI TAHAP 2: LANGSUNG OPEN VM v8.3 (OTOMATIS, -NoPrompt)
 # ============================================================================
 Write-Host ""
-Write-Host "================ [TAHAP 2/2: OPEN VM v7.5] ================" -ForegroundColor Cyan
+Write-Host "================ [TAHAP 2/2: OPEN VM v8.3] ================" -ForegroundColor Cyan
 Start-Sleep -Seconds 2
 
 $openArgs = @{
@@ -1189,4 +1229,4 @@ if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folde
 if ($MaxFolders -gt 0) { $openArgs["MaxFolders"] = $MaxFolders }
 if ($TargetVm -gt 0)   { $openArgs["TargetVm"]   = $TargetVm }
 
-& $v75Local @openArgs
+& $v83Local @openArgs
