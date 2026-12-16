@@ -7,15 +7,15 @@ param(
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$HOST_SHA   = "c6b925d36a4c31767dfb49cf571ff8ea358d9a96d340ed28507675ebf27ec842"
-$HOST_URL   = "https://raw.githubusercontent.com/densus23m-tech/neodygi/da3b5c22d800e454875687682d9cbf93d6684ee6/locked-v404/HostSheetBridge_v4114.exe"
+$HOST_SHA   = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
+$HOST_URL   = "https://raw.githubusercontent.com/densus23m-tech/neodygi/0c631195f97fb204ea996d533d44ff7b9fb7e07b/locked-v404/HostSheetBridge_v4115.exe"
 $DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
 $HOST_DIR   = Join-Path $DOCS_DIR "VMwareBot\Host"
 $HOST_EXE   = Join-Path $HOST_DIR "HostSheetBridge.exe"
 $CFG_PATH   = Join-Path $HOST_DIR "config.ini"
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  CONNECT PC TESTING -> PB COMMAND CENTER LIVE HUB (v4.1.14, 0 RESTART VM!)" -ForegroundColor Cyan
+Write-Host "  CONNECT PC TESTING -> PB COMMAND CENTER LIVE HUB (v4.1.15, 0 RESTART VM!)" -ForegroundColor Cyan
 Write-Host "  - Khusus PC Testing (AutoUpdateLocked=true agar tidak downgrade otomatis)" -ForegroundColor Green
 Write-Host "  - Mendukung Remote UI X-Ray, Live Log Streaming & Screenshot instan" -ForegroundColor Green
 Write-Host "  - 0% mengubah PC armada lain!" -ForegroundColor Green
@@ -74,7 +74,7 @@ function Ensure-IniKey([System.Collections.Generic.List[string]]$lines, [string]
 $curSha = Get-LocalSha $HOST_EXE
 if ($curSha -ne $HOST_SHA) {
     $tmpExe = "$HOST_EXE.dl_tmp"
-    Write-Host "  [1/3] Mengunduh HostSheetBridge v4.1.14..." -ForegroundColor Yellow
+    Write-Host "  [1/3] Mengunduh HostSheetBridge v4.1.15..." -ForegroundColor Yellow
     Invoke-WebRequest -Uri $HOST_URL -OutFile $tmpExe -UseBasicParsing -TimeoutSec 60
     $dlSha = Get-LocalSha $tmpExe
     if ($dlSha -ne $HOST_SHA) {
@@ -88,9 +88,9 @@ if ($curSha -ne $HOST_SHA) {
     }
     Copy-Item -Path $tmpExe -Destination $HOST_EXE -Force
     Remove-Item -Path $tmpExe -Force -ErrorAction SilentlyContinue
-    Write-Host "  [OK] HostSheetBridge v4.1.14 terpasang & SHA256 cocok!" -ForegroundColor Green
+    Write-Host "  [OK] HostSheetBridge v4.1.15 terpasang & SHA256 cocok!" -ForegroundColor Green
 } else {
-    Write-Host "  [1/3] HostSheetBridge sudah v4.1.14 -> restart singkat..." -ForegroundColor Green
+    Write-Host "  [1/3] HostSheetBridge sudah v4.1.15 -> restart singkat..." -ForegroundColor Green
     Get-Process -Name "HostSheetBridge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
 }
@@ -107,12 +107,12 @@ Set-Content -Path $CFG_PATH -Value $list -Encoding UTF8
 Write-Host "  [OK] config.ini tersimpan!" -ForegroundColor Green
 
 # 3. Jalankan HostSheetBridge v4.1.14 dengan hak akses saat ini (Admin jika dari PS Admin!)
-Write-Host "  [3/3] Menyalakan HostSheetBridge v4.1.14..." -ForegroundColor Yellow
+Write-Host "  [3/3] Menyalakan HostSheetBridge v4.1.15..." -ForegroundColor Yellow
 Start-Process -FilePath $HOST_EXE -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
 Start-Sleep -Seconds 3
 $p = Get-Process -Name "HostSheetBridge" -ErrorAction SilentlyContinue
 if ($p) {
-    Write-Host "[SELESAI!] PC Testing ini sudah TERHUBUNG LIVE ke PB Command Center (v4.1.14, PID=$($p[0].Id))!" -ForegroundColor Green
+    Write-Host "[SELESAI!] PC Testing ini sudah TERHUBUNG LIVE ke PB Command Center (v4.1.15, PID=$($p[0].Id))!" -ForegroundColor Green
     Write-Host "           Kabari di chat -> aku langsung jalankan UI X-Ray & bereskan Open VM v8 dari sini!" -ForegroundColor Cyan
 } else {
     Write-Host "[WARN] HostSheetBridge belum terdeteksi berjalan. Cek Host\bridge.log." -ForegroundColor Yellow
