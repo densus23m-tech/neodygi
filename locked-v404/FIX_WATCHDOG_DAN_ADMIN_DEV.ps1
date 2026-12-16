@@ -70,24 +70,17 @@ $principal = New-ScheduledTaskPrincipal -UserId $curUser -LogonType Interactive 
 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
 
 $wdAction  = New-ScheduledTaskAction -Execute $wdExe -WorkingDirectory $wdDir
-$wdTrigger = New-ScheduledTaskTrigger -AtLogOn -User $curUser
-Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger $wdTrigger -Principal $principal -Settings $settings -Force | Out-Null
-Write-Host "  [OK] Task 'VMwareWatchdog' -> $wdExe (RunLevel=Highest)" -ForegroundColor Green
+$tLogon    = New-ScheduledTaskTrigger -AtLogOn -User $curUser
+$tRepeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
+Write-Host "  [OK] Task 'VMwareWatchdog' -> $wdExe (RunLevel=Highest, 0% kedip)" -ForegroundColor Green
 
 if (Test-Path $hostExe) {
-    $guardScript = Join-Path $hostDir "host_guard.ps1"
-    $guardCode = @"
-`$exe = '$hostExe'
-if (-not (Get-Process -Name HostSheetBridge -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath `$exe -ArgumentList '--noupdate' -WorkingDirectory '$hostDir'
-}
-"@
-    Set-Content -Path $guardScript -Value $guardCode -Encoding ASCII
-    $hAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$guardScript`"" -WorkingDirectory $hostDir
-    $tLogon  = New-ScheduledTaskTrigger -AtLogOn -User $curUser
-    $tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+    $oldGuardPs1 = Join-Path $hostDir "host_guard.ps1"
+    if (Test-Path $oldGuardPs1) { Remove-Item $oldGuardPs1 -Force -ErrorAction SilentlyContinue }
+    $hAction = New-ScheduledTaskAction -Execute $hostExe -Argument "--noupdate" -WorkingDirectory $hostDir
     Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Host "  [OK] Task 'PB_HostSheetBridge_Guard' terdaftar (AtLogOn + tiap 5 menit, RunLevel=Highest)" -ForegroundColor Green
+    Write-Host "  [OK] Task 'PB_HostSheetBridge_Guard' -> $hostExe langsung (0% kedip PowerShell!)" -ForegroundColor Green
 
     # Hapus shortcut Startup non-Admin agar pasca-reboot tidak balapan dengan Task Admin (anti UIPI!)
     $startupDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"

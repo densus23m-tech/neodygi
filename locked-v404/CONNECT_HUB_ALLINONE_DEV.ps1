@@ -170,20 +170,14 @@ $principal = New-ScheduledTaskPrincipal -UserId $curUser -LogonType Interactive 
 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
 
 $wdAction  = New-ScheduledTaskAction -Execute $WD_EXE -WorkingDirectory $WD_DIR
-$wdTrigger = New-ScheduledTaskTrigger -AtLogOn -User $curUser
-Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger $wdTrigger -Principal $principal -Settings $settings -Force | Out-Null
+$tLogon    = New-ScheduledTaskTrigger -AtLogOn -User $curUser
+$tRepeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
 
-$guardScript = Join-Path $HOST_DIR "host_guard.ps1"
-$guardCode = @"
-`$exe = '$HOST_EXE'
-if (-not (Get-Process -Name HostSheetBridge -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath `$exe -ArgumentList '--noupdate' -WorkingDirectory '$HOST_DIR'
-}
-"@
-Set-Content -Path $guardScript -Value $guardCode -Encoding ASCII
-$hAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$guardScript`"" -WorkingDirectory $HOST_DIR
-$tLogon  = New-ScheduledTaskTrigger -AtLogOn -User $curUser
-$tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+# Jalankan HostSheetBridge.exe (/target:winexe + SingleInstance Mutex) LANGSUNG tanpa powershell.exe -> 0% jendela biru kedip!
+$oldGuardPs1 = Join-Path $HOST_DIR "host_guard.ps1"
+if (Test-Path $oldGuardPs1) { Remove-Item $oldGuardPs1 -Force -ErrorAction SilentlyContinue }
+$hAction = New-ScheduledTaskAction -Execute $HOST_EXE -Argument "--noupdate" -WorkingDirectory $HOST_DIR
 Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
 
 # Hapus shortcut Startup non-Admin agar pasca-reboot tidak turun ke Non-Admin
