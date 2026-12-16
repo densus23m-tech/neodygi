@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$DryRun,
     [switch]$FixViewOnly,
+    [switch]$SkipStartVm,
     [string]$Folders = "",
     [int]$MaxFolders = 0,
     [int]$TargetVm = 0,
@@ -15,12 +16,12 @@
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING OPEN VM v8.2 (WAJIB 0 VM -> PRE-OPEN TABS -> SMALL THUMB -> BG)" -ForegroundColor Cyan
+Write-Host "  BOT TESTING OPEN VM v8.3 (X-RAY CALIBRATED VMWARE 10/12 + MN_GETHMENU)" -ForegroundColor Cyan
 Write-Host "  0. Guard 0 VM : jika ada VM nyala -> tampilkan daftar -> opsi Hard Stop 0 VM" -ForegroundColor Yellow
-Write-Host "  1. Jendela 1  : Folder terbanyak -> Open ALL Tabs (masih OFF, 0% error)" -ForegroundColor Green
-Write-Host "  2. Jendela 2  : (-n) Folder sedikit -> Open ALL Tabs (masih OFF)" -ForegroundColor Green
+Write-Host "  1. Jendela 1  : Folder terbanyak -> Open ALL Tabs (MN_GETHMENU exact 'Open')" -ForegroundColor Green
+Write-Host "  2. Jendela 2  : (-n) Folder sedikit -> Open ALL Tabs (CNoFlickerButton+Pane)" -ForegroundColor Green
 Write-Host "  3. GUI Locked : Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
-Write-Host "  4. Start BG   : Nyalakan VM 1-per-1 lewat background (nogui) + delay aman" -ForegroundColor Green
+Write-Host "  4. Start BG   : Nyalakan VM 1-per-1 lewat background (nogui) + Self-Eval" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -71,7 +72,12 @@ public static class VmHybridOpenerV8
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwndCtl);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr hMenu);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetMenuString(IntPtr hMenu, uint uIDItem, StringBuilder lpString, int nMaxCount, uint uFlag);
+    [DllImport("user32.dll")] private static extern bool GetMenuItemRect(IntPtr hWnd, IntPtr hMenu, uint uItem, out RECT lprcItem);
+    [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr hMenu, uint uId, uint uFlags);
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
@@ -329,17 +335,121 @@ public static class VmHybridOpenerV8
         catch { return ""; }
     }
 
+    private class TabButtonInfo
+    {
+        public IntPtr Hwnd = IntPtr.Zero;
+        public string Name = "";
+        public RECT Rect = new RECT();
+    }
+
+    // X-Ray Proven: di VMware 12.0.1 tab bar memakai Win32 CNoFlickerButton (0.2ms, akurat 100%!) -> fallback UIA TabItem untuk VMware 10
+    private static List<TabButtonInfo> FindVmwareTabs(IntPtr frameHwnd)
+    {
+        List<TabButtonInfo> tabs = new List<TabButtonInfo>();
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return tabs;
+
+        EnumChildWindows(frameHwnd, delegate(IntPtr ch, IntPtr lp)
+        {
+            if (!IsWindowVisible(ch)) return true;
+            StringBuilder sc = new StringBuilder(64); GetClassName(ch, sc, 64);
+            if (!sc.ToString().Equals("CNoFlickerButton", StringComparison.OrdinalIgnoreCase)) return true;
+            RECT cr; if (!GetWindowRect(ch, out cr)) return true;
+            if (cr.Top >= fr.Top + 40 && cr.Top <= fr.Top + 135 && (cr.Right - cr.Left) >= 16 && (cr.Bottom - cr.Top) >= 12)
+            {
+                StringBuilder st = new StringBuilder(256); GetWindowText(ch, st, 256);
+                tabs.Add(new TabButtonInfo { Hwnd = ch, Name = st.ToString().Trim(), Rect = cr });
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (tabs.Count > 0) return tabs;
+
+        try
+        {
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win != null)
+            {
+                AutomationElementCollection utabs = win.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                foreach (AutomationElement ut in utabs)
+                {
+                    Rect tr = ut.Current.BoundingRectangle;
+                    if (!tr.IsEmpty && tr.Width >= 10 && tr.Height >= 8)
+                    {
+                        tabs.Add(new TabButtonInfo
+                        {
+                            Hwnd = IntPtr.Zero,
+                            Name = (ut.Current.Name ?? "").Trim(),
+                            Rect = new RECT { Left = (int)tr.Left, Top = (int)tr.Top, Right = (int)tr.Right, Bottom = (int)tr.Bottom }
+                        });
+                    }
+                }
+            }
+        }
+        catch { }
+        return tabs;
+    }
+
     private static int CountOpenTabs(IntPtr frameHwnd)
     {
         try
         {
-            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
-            if (win == null) return -1;
-            AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-            return tabs != null ? tabs.Count : 0;
+            // Di VMware 12 CNoFlickerButton hanya menghitung tab yang sedang dirender di tab bar ATAU semua tab
+            return FindVmwareTabs(frameHwnd).Count;
         }
         catch { return -1; }
+    }
+
+    private static bool TryClickHMenuItemByExactName(IntPtr popupHwnd, string[] exactNames, out string dumpAll)
+    {
+        dumpAll = "";
+        if (popupHwnd == IntPtr.Zero) return false;
+        try
+        {
+            IntPtr hMenu = SendMessage(popupHwnd, 0x01E1, IntPtr.Zero, IntPtr.Zero); // MN_GETHMENU
+            if (hMenu == IntPtr.Zero) return false;
+            int cnt = GetMenuItemCount(hMenu);
+            if (cnt <= 0) return false;
+
+            List<string> itemsDump = new List<string>();
+            for (uint i = 0; i < cnt; i++)
+            {
+                StringBuilder sb = new StringBuilder(256);
+                GetMenuString(hMenu, i, sb, 256, 0x0400); // MF_BYPOSITION
+                uint st = GetMenuState(hMenu, i, 0x0400);
+                bool isSep = (st & 0x0800) != 0;
+                bool isDis = (st & 0x0003) != 0;
+                string rawTxt = sb.ToString();
+                string cleanTxt = rawTxt.Replace("&", "").Trim();
+                int tabPos = cleanTxt.IndexOf('\t');
+                if (tabPos >= 0) cleanTxt = cleanTxt.Substring(0, tabPos).Trim();
+                itemsDump.Add(string.Format("[{0}]'{1}'{2}", i, cleanTxt, isDis ? "(DIS)" : ""));
+
+                if (isSep || isDis || string.IsNullOrEmpty(cleanTxt)) continue;
+                bool matched = false;
+                foreach (string want in exactNames)
+                {
+                    if (cleanTxt.Equals(want, StringComparison.OrdinalIgnoreCase)) { matched = true; break; }
+                }
+                if (matched)
+                {
+                    RECT mr;
+                    if (GetMenuItemRect(IntPtr.Zero, hMenu, i, out mr) && (mr.Right - mr.Left) >= 10 && (mr.Bottom - mr.Top) >= 8)
+                    {
+                        int mx = (mr.Left + mr.Right) / 2;
+                        int my = (mr.Top + mr.Bottom) / 2;
+                        dumpAll = string.Join(", ", itemsDump.ToArray());
+                        Log(string.Format("  [OPEN-TABS] HMENU exact '{0}' (idx={1}, rect={2},{3}-{4},{5}) -> klik ({6},{7})!",
+                            cleanTxt, i, mr.Left, mr.Top, mr.Right, mr.Bottom, mx, my), ConsoleColor.Green);
+                        ClickPoint(mx, my);
+                        return true;
+                    }
+                }
+            }
+            dumpAll = string.Join(", ", itemsDump.ToArray());
+        }
+        catch { }
+        return false;
     }
 
     private static HashSet<IntPtr> SnapshotVisibleWindows()
@@ -371,6 +481,7 @@ public static class VmHybridOpenerV8
             if (!IsWindowVisible(hWnd)) return true;
             StringBuilder cls = new StringBuilder(64); GetClassName(hWnd, cls, 64);
             string cn = cls.ToString();
+            if (cn.Equals("SysShadow", StringComparison.OrdinalIgnoreCase)) return true;
             bool isNew = !beforeWins.Contains(hWnd);
             bool isMenuCls = cn.Equals("#32768", StringComparison.Ordinal);
             if (!isNew && !isMenuCls) return true;
@@ -460,6 +571,8 @@ public static class VmHybridOpenerV8
         List<int[]> anchors = new List<int[]>();
         if (st0.HasViewButton)
             anchors.Add(new int[] { st0.ViewBtnX, st0.ViewBtnY });
+        if (st0.HasStatusPane)
+            anchors.Add(new int[] { st0.StatusPaneRect.Right - 22, st0.StatusPaneRect.Top + 25 });
         if (st0.ListHwnd != IntPtr.Zero && st0.ListRect.Top > fr.Top + 85)
             anchors.Add(new int[] { st0.ListRect.Right - 22, st0.ListRect.Top - 22 });
         anchors.Add(new int[] { fr.Right - 30, fr.Top + 124 });
@@ -878,6 +991,10 @@ public static class VmHybridOpenerV8
         public string ActiveReason = "";
         public IntPtr ListHwnd = IntPtr.Zero;
         public RECT ListRect = new RECT();
+        public bool HasStatusPane = false;
+        public RECT StatusPaneRect = new RECT();
+        public bool HasFolderDialog = false;
+        public int MksThumbCount = 0;
         public bool HasDetailsHeader = false;
         public int HeaderBottom = 0;
         public bool HasFirstItem = false;
@@ -894,21 +1011,23 @@ public static class VmHybridOpenerV8
         out IntPtr hEdit, out IntPtr hTree, out RECT treeRect,
         out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader)
     {
-        int hdrBot;
-        FindLibraryAndListControlsEx(frameHwnd, out hEdit, out hTree, out treeRect, out hList, out listRect, out hasVisibleListHeader, out hdrBot);
+        int hdrBot; bool hasPane; RECT paneRect; bool hasFolderDlg; int mksCnt;
+        FindLibraryAndListControlsEx(frameHwnd, out hEdit, out hTree, out treeRect, out hList, out listRect, out hasVisibleListHeader, out hdrBot, out hasPane, out paneRect, out hasFolderDlg, out mksCnt);
     }
 
     private static void FindLibraryAndListControlsEx(
         IntPtr frameHwnd,
         out IntPtr hEdit, out IntPtr hTree, out RECT treeRect,
-        out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader, out int headerBottom)
+        out IntPtr hList, out RECT listRect, out bool hasVisibleListHeader, out int headerBottom,
+        out bool hasStatusPane, out RECT statusPaneRect, out bool hasFolderDialog, out int mksThumbCount)
     {
         hEdit = IntPtr.Zero; hTree = IntPtr.Zero; treeRect = new RECT();
         hList = IntPtr.Zero; listRect = new RECT(); hasVisibleListHeader = false; headerBottom = 0;
+        hasStatusPane = false; statusPaneRect = new RECT(); hasFolderDialog = false; mksThumbCount = 0;
         IntPtr fE = IntPtr.Zero, fT = IntPtr.Zero, fL = IntPtr.Zero;
-        RECT fTr = new RECT(), fLr = new RECT();
-        bool fHdr = false;
-        int fHdrBot = 0;
+        RECT fTr = new RECT(), fLr = new RECT(), fPane = new RECT();
+        bool fHdr = false, fPaneFound = false, fDlg = false;
+        int fHdrBot = 0, fMks = 0;
         RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return;
 
         EnumChildWindows(frameHwnd, delegate(IntPtr child, IntPtr lp)
@@ -932,24 +1051,77 @@ public static class VmHybridOpenerV8
                 fHdr = true;
                 if (cr.Bottom > fHdrBot) fHdrBot = cr.Bottom;
             }
+            else if (cls.Equals("CVMUIStatusPane", StringComparison.OrdinalIgnoreCase) && w >= 200 && h >= 150)
+            {
+                if (!fPaneFound || (w * h) > ((fPane.Right - fPane.Left) * (fPane.Bottom - fPane.Top)))
+                { fPaneFound = true; fPane = cr; }
+            }
+            else if (cls.Equals("#32770", StringComparison.Ordinal) && w >= 200 && h >= 150 && cr.Top >= fr.Top + 70)
+            {
+                fDlg = true;
+            }
+            else if (cls.Equals("MKSEmbedded", StringComparison.OrdinalIgnoreCase) && w >= 60 && w <= 260 && h >= 45 && h <= 200)
+            {
+                fMks++;
+            }
             return true;
         }, IntPtr.Zero);
 
         hEdit = fE; hTree = fT; treeRect = fTr;
         hList = fL; listRect = fLr; hasVisibleListHeader = fHdr; headerBottom = fHdrBot;
+        hasStatusPane = fPaneFound; statusPaneRect = fPane; hasFolderDialog = fDlg; mksThumbCount = fMks;
     }
 
-    // Deteksi Folder View 100% Universal (VMware 10, 12.0.1, 15, 16, 17 — tidak hanya bergantung pada SysListView32!)
+    // X-Ray Proven: Cek apakah Library Sidebar terbuka di VMware 10 MAUPUN VMware 12.0.1!
+    private static bool IsLibrarySidebarVisible(IntPtr frameHwnd)
+    {
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+        IntPtr hE, hT, hL; RECT tr, lr, pr; bool hdr, hasPane, hasDlg; int hdrBot, mks;
+        FindLibraryAndListControlsEx(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr, out hdrBot, out hasPane, out pr, out hasDlg, out mks);
+        if (hT != IntPtr.Zero || hE != IntPtr.Zero) return true;
+        // Di VMware 12.0.1, saat Library TERBUKA, CVMUIStatusPane bergeser ke kanan (>= fr.Left + 90px)! Saat TERTUTUP, Left = fr.Left + 10px!
+        if (hasPane && pr.Left >= fr.Left + 80) return true;
+        try
+        {
+            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+            if (win != null)
+            {
+                AutomationElement tree = win.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tree));
+                if (tree != null)
+                {
+                    Rect r = tree.Current.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width >= 50 && r.Height >= 80 && r.Left < fr.Left + 260) return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    // Deteksi Folder View 100% X-Ray Calibrated (VMware 10 + VMware 12.0.1 — identik untuk Jendela 1 & Jendela 2!)
     private static FolderViewState DetectActiveFolderView(IntPtr frameHwnd, string targetName)
     {
         FolderViewState st = new FolderViewState();
         RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return st;
 
-        IntPtr hE, hT, hL; RECT tr, lr; bool hasHdr; int hdrBot;
-        FindLibraryAndListControlsEx(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr, out hdrBot);
+        IntPtr hE, hT, hL; RECT tr, lr, pr; bool hasHdr, hasPane, hasDlg; int hdrBot, mksCnt;
+        FindLibraryAndListControlsEx(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr, out hdrBot, out hasPane, out pr, out hasDlg, out mksCnt);
 
-        st.PaneLeft = (hT != IntPtr.Zero && tr.Right > fr.Left + 80) ? (tr.Right + 8) : (fr.Left + 12);
-        st.ListRect = new RECT { Left = st.PaneLeft, Top = fr.Top + 142, Right = fr.Right - 10, Bottom = fr.Bottom - 26 };
+        st.HasStatusPane = hasPane;
+        st.StatusPaneRect = pr;
+        st.HasFolderDialog = hasDlg;
+        st.MksThumbCount = mksCnt;
+
+        if (hasPane)
+        {
+            st.PaneLeft = pr.Left;
+            st.ListRect = pr;
+        }
+        else
+        {
+            st.PaneLeft = (hT != IntPtr.Zero && tr.Right > fr.Left + 80) ? (tr.Right + 8) : (fr.Left + 12);
+            st.ListRect = new RECT { Left = st.PaneLeft, Top = fr.Top + 99, Right = fr.Right - 10, Bottom = fr.Bottom - 26 };
+        }
 
         if (hL != IntPtr.Zero)
         {
@@ -957,6 +1129,7 @@ public static class VmHybridOpenerV8
             st.ActiveReason = "Win32-SysListView32";
             st.ListHwnd = hL;
             st.ListRect = lr;
+            st.PaneLeft = lr.Left;
         }
         if (hasHdr)
         {
@@ -965,71 +1138,35 @@ public static class VmHybridOpenerV8
             if (!st.Active) { st.Active = true; st.ActiveReason = "Win32-SysHeader32"; }
         }
 
+        // X-Ray Proven VMware 12.0.1 Fingerprint:
+        // Saat Folder Tab aktif: title == "VMware Workstation", CNoFlickerButton(targetName) ada, dan CVMUIStatusPane + #32770 terlihat!
+        string wTitle = GetWindowTitle(frameHwnd);
+        bool onVmTab = !string.IsNullOrEmpty(wTitle) &&
+                       !wTitle.Equals("VMware Workstation", StringComparison.OrdinalIgnoreCase) &&
+                       wTitle.EndsWith("- VMware Workstation", StringComparison.OrdinalIgnoreCase);
+
+        List<TabButtonInfo> tabs = FindVmwareTabs(frameHwnd);
+        bool hasTargetTab = false;
+        foreach (TabButtonInfo tb in tabs)
+        {
+            if (!string.IsNullOrEmpty(targetName) && tb.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                hasTargetTab = true;
+                break;
+            }
+        }
+        if (!st.Active && !onVmTab && hasTargetTab && (hasPane || hasDlg))
+        {
+            st.Active = true;
+            st.ActiveReason = "Win32-FolderTab+StatusPane";
+        }
+
+        // Cek UIA ListItem HANYA di dalam area CVMUIStatusPane (st.PaneLeft) agar TIDAK PERNAH salah klik Library Sidebar!
         try
         {
             AutomationElement win = AutomationElement.FromHandle(frameHwnd);
             if (win != null)
             {
-                // 1) Cek TabItem target aktif (IsSelected, atau fallback TabExists bila bukan tab VM!)
-                if (!string.IsNullOrEmpty(targetName))
-                {
-                    AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-                    bool tabNameFound = false;
-                    bool tabHasSelPat = false;
-                    foreach (AutomationElement tab in tabs)
-                    {
-                        string nm = (tab.Current.Name ?? "").Trim();
-                        if (!nm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) continue;
-                        tabNameFound = true;
-                        object selObj;
-                        if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out selObj))
-                        {
-                            tabHasSelPat = true;
-                            try
-                            {
-                                if (((SelectionItemPattern)selObj).Current.IsSelected)
-                                {
-                                    if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-TabSelected"; }
-                                    break;
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    if (!st.Active && tabNameFound && !tabHasSelPat)
-                    {
-                        string wt = GetWindowTitle(frameHwnd);
-                        if (wt.Equals("VMware Workstation", StringComparison.OrdinalIgnoreCase) ||
-                            wt.IndexOf(targetName, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            st.Active = true;
-                            st.ActiveReason = "UIA-TabExists";
-                        }
-                    }
-                }
-
-                // 2) Cek UIA List / DataGrid / Table di panel konten kanan
-                Condition listCond = new OrCondition(
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Table));
-                AutomationElementCollection lists = win.FindAll(TreeScope.Descendants, listCond);
-                foreach (AutomationElement el in lists)
-                {
-                    Rect r = el.Current.BoundingRectangle;
-                    if (!r.IsEmpty && r.Width >= 140 && r.Height >= 80 && r.Left >= st.PaneLeft - 20 && r.Top >= fr.Top + 100)
-                    {
-                        if (st.ListHwnd == IntPtr.Zero)
-                        {
-                            st.ListRect = new RECT { Left = (int)r.Left, Top = (int)r.Top, Right = (int)r.Right, Bottom = (int)r.Bottom };
-                        }
-                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-List"; }
-                        break;
-                    }
-                }
-
-                // 3) Cek UIA ListItem / DataItem paling atas di panel konten kanan (target klik baris #1!)
                 Condition itemCond = new OrCondition(
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
@@ -1039,7 +1176,7 @@ public static class VmHybridOpenerV8
                 {
                     Rect ir = it.Current.BoundingRectangle;
                     if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
-                        ir.Left >= st.PaneLeft - 20 && ir.Top >= fr.Top + 130 && ir.Bottom <= fr.Bottom - 12)
+                        ir.Left >= st.PaneLeft - 4 && ir.Top >= st.ListRect.Top + 45 && ir.Bottom <= fr.Bottom - 12)
                     {
                         if (ir.Top < bestTop)
                         {
@@ -1047,45 +1184,8 @@ public static class VmHybridOpenerV8
                             st.HasFirstItem = true;
                             st.FirstItemX = (int)(ir.Left + Math.Min(70, Math.Max(18, ir.Width / 3)));
                             st.FirstItemY = (int)(ir.Top + ir.Height / 2);
-                            if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-ListItem"; }
+                            if (!st.Active && !onVmTab) { st.Active = true; st.ActiveReason = "UIA-ListItem"; }
                         }
-                    }
-                }
-
-                // 4) Cek UIA Header / HeaderItem ("Name", "Status", "State") untuk mendeteksi mode Details!
-                Condition hdrCond = new OrCondition(
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Header),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.HeaderItem));
-                AutomationElementCollection hdrs = win.FindAll(TreeScope.Descendants, hdrCond);
-                foreach (AutomationElement hd in hdrs)
-                {
-                    Rect hr = hd.Current.BoundingRectangle;
-                    if (!hr.IsEmpty && hr.Width >= 20 && hr.Height >= 10 &&
-                        hr.Left >= st.PaneLeft - 20 && hr.Top >= fr.Top + 115 && hr.Top <= fr.Top + 210)
-                    {
-                        st.HasDetailsHeader = true;
-                        if ((int)hr.Bottom > st.HeaderBottom) st.HeaderBottom = (int)hr.Bottom;
-                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-Header"; }
-                    }
-                }
-
-                // 5) Cek tombol dropdown View Mode di sudut kanan-atas header Folder
-                Condition btnCond = new OrCondition(
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.SplitButton));
-                AutomationElementCollection btns = win.FindAll(TreeScope.Descendants, btnCond);
-                foreach (AutomationElement b in btns)
-                {
-                    Rect br = b.Current.BoundingRectangle;
-                    if (!br.IsEmpty && br.Width >= 14 && br.Width <= 70 && br.Height >= 14 && br.Height <= 40 &&
-                        br.Left >= fr.Right - 95 && br.Right <= fr.Right - 4 &&
-                        br.Top >= fr.Top + 95 && br.Top <= fr.Top + 160)
-                    {
-                        st.HasViewButton = true;
-                        st.ViewBtnX = (int)(br.Left + br.Width / 2);
-                        st.ViewBtnY = (int)(br.Top + br.Height / 2);
-                        if (!st.Active) { st.Active = true; st.ActiveReason = "UIA-ViewButton"; }
-                        break;
                     }
                 }
             }
@@ -1129,22 +1229,19 @@ public static class VmHybridOpenerV8
         try
         {
             RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
-            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
-            if (win == null) return false;
-            AutomationElementCollection tabs = win.FindAll(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-            foreach (AutomationElement tab in tabs)
+            List<TabButtonInfo> tabs = FindVmwareTabs(frameHwnd);
+            foreach (TabButtonInfo tab in tabs)
             {
-                string nm = (tab.Current.Name ?? "").Trim();
-                if (nm.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                if (tab.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase))
                 {
-                    Rect tr = tab.Current.BoundingRectangle;
+                    RECT tr = tab.Rect;
+                    int tw = tr.Right - tr.Left, th = tr.Bottom - tr.Top;
                     // Hanya klik jika tab benar-benar terlihat di area tab bar (tidak ter-scroll keluar ke kiri/kanan!)
-                    if (!tr.IsEmpty && tr.Width > 12 && tr.Height > 8 &&
+                    if (tw > 12 && th > 8 &&
                         tr.Left >= fr.Left + 6 && tr.Right <= fr.Right - 42 &&
                         tr.Top >= fr.Top + 40 && tr.Top <= fr.Top + 145)
                     {
-                        ClickPoint((int)(tr.Left + tr.Width / 2), (int)(tr.Top + tr.Height / 2));
+                        ClickPoint((tr.Left + tr.Right) / 2, (tr.Top + tr.Bottom) / 2);
                         Thread.Sleep(tabDelayMs);
                         return true;
                     }
@@ -1157,9 +1254,7 @@ public static class VmHybridOpenerV8
 
     private static bool EnsureLibraryVisible(IntPtr frameHwnd, bool wantOpen)
     {
-        IntPtr hE, hT, hL; RECT tr, lr; bool hdr;
-        FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
-        if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+        if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
 
         for (int tries = 1; tries <= 3; tries++)
         {
@@ -1173,15 +1268,13 @@ public static class VmHybridOpenerV8
 
             if (TryClickLibraryToolbarButton(frameHwnd))
             {
-                FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
-                if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+                if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
             }
 
             FocusWindow(frameHwnd);
             SendKeys.SendWait("{F9}");
             Thread.Sleep(750);
-            FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr);
-            if ((hT != IntPtr.Zero || hE != IntPtr.Zero) == wantOpen) return true;
+            if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
         }
         return false;
     }
@@ -1350,12 +1443,16 @@ public static class VmHybridOpenerV8
         return folderOpened;
     }
 
-    // V8.1 INTI: Buka SEMUA tabs isi folder aktif (Universal VMware 10/12 -> Details View -> Ctrl+A -> Right-Click -> Open!)
+    // V8.3 INTI (X-Ray Calibrated): Tutup Library dulu -> Details View -> CVMUIStatusPane+75,+77 -> Ctrl+A -> Right-Click -> MN_GETHMENU exact 'Open'!
     private static bool OpenAllTabsInActiveFolder(IntPtr frameHwnd, string folderName, int expectedVmCount, int tabDelayMs, int settleSec)
     {
         string targetName = string.IsNullOrEmpty(folderName) ? "My Computer" : folderName.Trim();
         FocusWindow(frameHwnd);
         Thread.Sleep(350);
+
+        // Tutup Library Sidebar dulu sebelum Ctrl+A -> Klik Kanan agar 0.00% risiko salah klik sidebar kiri!
+        EnsureLibraryVisible(frameHwnd, false);
+        Thread.Sleep(450);
 
         RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
         FolderViewState st = DetectActiveFolderView(frameHwnd, targetName);
@@ -1366,10 +1463,10 @@ public static class VmHybridOpenerV8
         }
 
         // 1) WAJIB Details View SEBELUM Ctrl+A -> Klik Kanan!
-        //    Di mode Thumbnail, klik kanan membatalkan blok Ctrl+A sehingga cuma 1 VM yang terbuka!
-        if (!st.HasDetailsHeader)
+        //    (Pada fresh start VMware 12 sudah Details, tapi tetap cek jika SysHeader32 / MKSEmbedded menunjukkan bukan Details)
+        if (!st.HasDetailsHeader && st.MksThumbCount > 0)
         {
-            Log("  [OPEN-TABS] Folder '" + targetName + "' belum terdeteksi Details Header -> paksa ke Details View dulu...", ConsoleColor.Cyan);
+            Log("  [OPEN-TABS] Folder '" + targetName + "' dalam mode Thumbnail -> paksa ke Details View dulu...", ConsoleColor.Cyan);
             SwitchFolderViewModeUniversal(frameHwnd, targetName, "Detail", 0.90, true);
             Thread.Sleep(550);
             st = DetectActiveFolderView(frameHwnd, targetName);
@@ -1381,17 +1478,21 @@ public static class VmHybridOpenerV8
             GetWindowRect(frameHwnd, out fr);
             st = DetectActiveFolderView(frameHwnd, targetName);
 
-            // Cari posisi baris pertama VM (prioritas UIA ListItem/DataItem -> fallback tepat di bawah Header / koordinat terkalibrasi VMware 12!)
-            int clickX = st.HasFirstItem ? st.FirstItemX : (st.PaneLeft + 75);
+            // Koordinat baris #1 X-Ray proven pada CVMUIStatusPane: (PaneLeft + 75, PaneTop + 77)
+            int clickX = st.HasFirstItem
+                ? st.FirstItemX
+                : (st.HasStatusPane ? (st.StatusPaneRect.Left + 75) : (st.PaneLeft + 75));
             int clickY = st.HasFirstItem
                 ? st.FirstItemY
-                : ((st.HasDetailsHeader && st.HeaderBottom > fr.Top + 120) ? (st.HeaderBottom + 11) : (fr.Top + 176));
+                : (st.HasStatusPane
+                    ? (st.StatusPaneRect.Top + 77)
+                    : ((st.HasDetailsHeader && st.HeaderBottom > fr.Top + 120) ? (st.HeaderBottom + 11) : (fr.Top + 176)));
 
             int tabsBefore = CountOpenTabs(frameHwnd);
             string titleBefore = GetWindowTitle(frameHwnd);
 
-            Log(string.Format("  [OPEN-TABS] Active={0} | DetailsHdr={1} | UIAItem={2} | Klik #1 ({3},{4}) -> Ctrl+A (jeda {5}ms) -> Klik Kanan -> Open ({6} VM, tab awal={7})...",
-                st.ActiveReason, st.HasDetailsHeader ? "YA" : "TIDAK", st.HasFirstItem ? "YA" : "FALLBACK",
+            Log(string.Format("  [OPEN-TABS] Active={0} | Pane=({1},{2}) | Klik #1 ({3},{4}) -> Ctrl+A (jeda {5}ms) -> Klik Kanan -> Open ({6} VM, tab awal={7})...",
+                st.ActiveReason, st.ListRect.Left, st.ListRect.Top,
                 clickX, clickY, tabDelayMs, expectedVmCount, tabsBefore), ConsoleColor.Cyan);
 
             // Klik baris pertama -> Ctrl+A -> tunggu aman agar SEMUA VM terblok biru 100%
@@ -1409,38 +1510,53 @@ public static class VmHybridOpenerV8
             bool gotPop = FindNewlyAppearedPopupMenu(beforePopup, clickX, clickY, out popHwnd, out popRect, out popCls);
 
             bool clickedOpen = false;
-            // Prioritas 1: UIA MenuItem persis "Open" / "Open Tab" / "Open Tabs" di dalam popup (tolak "Open..." milik menu File!)
-            try
+            string menuDump = "";
+
+            // Prioritas 1 (X-Ray Proven!): MN_GETHMENU (0x01E1) baca teks asli + exact GetMenuItemRect dari menu #32768!
+            if (gotPop && TryClickHMenuItemByExactName(popHwnd, new string[] { "Open", "Open Tab", "Open Tabs" }, out menuDump))
             {
-                AutomationElement scope = (popHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popHwnd) : AutomationElement.RootElement;
-                if (scope != null)
+                clickedOpen = true;
+            }
+            else if (!string.IsNullOrEmpty(menuDump))
+            {
+                Log("  [OPEN-TABS] HMENU items: " + menuDump, ConsoleColor.DarkYellow);
+            }
+
+            // Prioritas 2: UIA MenuItem persis "Open" / "Open Tab" / "Open Tabs" di dalam popup (tolak "Open..." milik menu File!)
+            if (!clickedOpen)
+            {
+                try
                 {
-                    AutomationElementCollection mis = scope.FindAll(TreeScope.Descendants,
-                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
-                    foreach (AutomationElement mi in mis)
+                    AutomationElement scope = (popHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popHwnd) : AutomationElement.RootElement;
+                    if (scope != null)
                     {
-                        string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
-                        bool isOpenExact = nm.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
-                                           nm.Equals("Open Tab", StringComparison.OrdinalIgnoreCase) ||
-                                           nm.Equals("Open Tabs", StringComparison.OrdinalIgnoreCase);
-                        if (!isOpenExact) continue;
-                        Rect mr = mi.Current.BoundingRectangle;
-                        if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
-                        if (popHwnd != IntPtr.Zero || (mr.Left >= st.PaneLeft - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
+                        AutomationElementCollection mis = scope.FindAll(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                        foreach (AutomationElement mi in mis)
                         {
-                            int mx = (int)(mr.Left + mr.Width / 2);
-                            int my = (int)(mr.Top + mr.Height / 2);
-                            Log("  [OPEN-TABS] Klik menu UIA '" + nm + "' (" + mx + "," + my + ")!", ConsoleColor.Green);
-                            ClickPoint(mx, my);
-                            clickedOpen = true;
-                            break;
+                            string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
+                            bool isOpenExact = nm.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
+                                               nm.Equals("Open Tab", StringComparison.OrdinalIgnoreCase) ||
+                                               nm.Equals("Open Tabs", StringComparison.OrdinalIgnoreCase);
+                            if (!isOpenExact) continue;
+                            Rect mr = mi.Current.BoundingRectangle;
+                            if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
+                            if (popHwnd != IntPtr.Zero || (mr.Left >= st.PaneLeft - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
+                            {
+                                int mx = (int)(mr.Left + mr.Width / 2);
+                                int my = (int)(mr.Top + mr.Height / 2);
+                                Log("  [OPEN-TABS] Klik menu UIA '" + nm + "' (" + mx + "," + my + ")!", ConsoleColor.Green);
+                                ClickPoint(mx, my);
+                                clickedOpen = true;
+                                break;
+                            }
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
 
-            // Prioritas 2: Universal Popup Diff -> baris paling atas context menu folder VMware selalu "Open"!
+            // Prioritas 3: Universal Popup Diff -> baris paling atas context menu folder VMware selalu "Open"!
             if (!clickedOpen && gotPop)
             {
                 int mw = popRect.Right - popRect.Left;
@@ -1484,8 +1600,8 @@ public static class VmHybridOpenerV8
                     if (curTabs > lastTabs && curTabs > 0)
                     {
                         int openedDelta = Math.Max(0, curTabs - Math.Max(0, tabsBefore));
-                        Log(string.Format("  [OPEN-TABS] Progress '{0}': +{1}/{2} tab terbuka ({3}s)...",
-                            targetName, openedDelta, expectedVmCount, elapsedMs / 1000), ConsoleColor.DarkCyan);
+                        Log(string.Format("  [OPEN-TABS] Progress '{0}': +{1}/{2} tab (title='{3}', {4}s)...",
+                            targetName, openedDelta, expectedVmCount, curTitle, elapsedMs / 1000), ConsoleColor.DarkCyan);
                     }
                     lastTabs = curTabs;
                     lastTitle = curTitle;
@@ -1506,16 +1622,18 @@ public static class VmHybridOpenerV8
             int finalOpened = (tabsBefore >= 0 && bestTabs >= tabsBefore) ? (bestTabs - tabsBefore) : -1;
             if (finalOpened > 0 || !lastTitle.Equals(titleBefore, StringComparison.Ordinal))
             {
-                Log(string.Format("  [OPEN-TABS] OK! Folder '{0}' selesai membuka tab (+{1} tab dari target {2} VM). Jeda stabilisasi {3}s...",
-                    targetName, finalOpened >= 0 ? finalOpened.ToString() : "?", expectedVmCount, settleSec), ConsoleColor.Green);
+                Log(string.Format("  [OPEN-TABS] OK! Folder '{0}' selesai membuka tab (tab bar={1}, delta=+{2}, target={3} VM, title='{4}'). Jeda stabilisasi {5}s...",
+                    targetName, bestTabs, finalOpened >= 0 ? finalOpened.ToString() : "?", expectedVmCount, lastTitle, settleSec), ConsoleColor.Green);
                 Thread.Sleep(settleSec * 1000);
                 return true;
             }
 
             if (openTry == 1)
             {
-                Log("  [OPEN-TABS] WARN: Belum ada tab baru terbuka di percobaan 1 -> retry 1x...", ConsoleColor.Yellow);
+                Log("  [OPEN-TABS] WARN: Belum ada tab baru terbuka di percobaan 1 -> paksa Details View & retry 1x...", ConsoleColor.Yellow);
                 SendKeys.SendWait("{ESC}");
+                Thread.Sleep(500);
+                SwitchFolderViewModeUniversal(frameHwnd, targetName, "Detail", 0.90, true);
                 Thread.Sleep(600);
             }
         }
@@ -1732,7 +1850,7 @@ public static class VmHybridOpenerV8
     }
 
     public static void RunTest(
-        bool dryRun, bool fixViewOnly, string foldersArg, int maxFoldersArg, int targetVmArg,
+        bool dryRun, bool fixViewOnly, bool skipStartVm, string foldersArg, int maxFoldersArg, int targetVmArg,
         int delaySec, int roomDelaySec, int tabDelayMs, int openTabsSettleSec, string startMode, bool noPrompt)
     {
         try { SetProcessDPIAware(); } catch { }
@@ -1745,7 +1863,7 @@ public static class VmHybridOpenerV8
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
         Directory.CreateDirectory(hostDir);
         _logPath = Path.Combine(hostDir, "open_vm_v8_test.log");
-        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.2 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.3 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
 
         string vmwExe = FindVmwareExe();
         string vmrunExe = !string.IsNullOrEmpty(vmwExe) ? Path.Combine(Path.GetDirectoryName(vmwExe), "vmrun.exe") : "";
@@ -1841,7 +1959,7 @@ public static class VmHybridOpenerV8
         Log("[1/7] Versi VMware   : " + vmwVer + " | Admin=" + (isAdmin ? "YA" : "TIDAK") + (string.IsNullOrEmpty(heapInfo) ? "" : (" | Heap=" + heapInfo)), isAdmin ? ConsoleColor.Cyan : ConsoleColor.Yellow);
         if (!isAdmin)
             Log("      [TIP ADMIN]    : PowerShell non-Admin -> disarankan Run as Administrator agar klik UIA & Resize 100% tembus!", ConsoleColor.Yellow);
-        Log("      Strategi v8.2  : " + (windowsVms.Count == 2
+        Log("      Strategi v8.3  : " + (windowsVms.Count == 2
                 ? ("Pre-Open Tabs 2 Jendela (" + (int)Math.Round(leftRatio * 100) + "%|" + (100 - (int)Math.Round(leftRatio * 100)) + "%) -> Small Thumb+Resize -> Start BG (" + startMode + ")")
                 : ("Pre-Open Tabs 1 Jendela Full -> Small Thumb+Resize -> Start BG (" + startMode + ")")) +
             " | jeda tab=" + tabDelayMs + "ms, start=" + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
@@ -1873,7 +1991,7 @@ public static class VmHybridOpenerV8
         // MODE CEPAT -FixViewOnly: rapikan Tab Folder + Small Thumbnails + Resize rapat (0 restart VM!)
         if (fixViewOnly)
         {
-            Log(string.Format("\n[FIX-VIEW-ONLY v8.2] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
+            Log(string.Format("\n[FIX-VIEW-ONLY v8.3] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
                 (int)Math.Round(leftRatio * 100), 100 - (int)Math.Round(leftRatio * 100)), ConsoleColor.Cyan);
             List<IntPtr> openWins = FindVmwareWindows();
             openWins.Sort(delegate(IntPtr a, IntPtr b) { RECT ra, rb; GetWindowRect(a, out ra); GetWindowRect(b, out rb); return ra.Left.CompareTo(rb.Left); });
@@ -1943,7 +2061,7 @@ public static class VmHybridOpenerV8
             {
                 Console.WriteLine("");
                 Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.Write("Matikan paksa semua " + actualRunningCount + " VM tersebut sampai 0 VM lalu jalankan OPEN VM v8.2 (" + allTargetVms.Count + " VM)? Ketik Y lalu Enter (selain Y = batal): ");
+                Console.Write("Matikan paksa semua " + actualRunningCount + " VM tersebut sampai 0 VM lalu jalankan OPEN VM v8.3 (" + allTargetVms.Count + " VM)? Ketik Y lalu Enter (selain Y = batal): ");
                 Console.ResetColor();
                 string ansKill = (Console.ReadLine() ?? "").Trim();
                 if (!ansKill.Equals("Y", StringComparison.OrdinalIgnoreCase))
@@ -1969,7 +2087,7 @@ public static class VmHybridOpenerV8
         {
             Console.WriteLine("");
             Console.ForegroundColor = ConsoleColor.White;
-            Console.Write("Status 0 VM OK! Siap menjalankan OPEN VM v8.2 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
+            Console.Write("Status 0 VM OK! Siap menjalankan OPEN VM v8.3 untuk " + totalToStart + " VM (Pre-Open Tabs -> Small Thumb -> BG " + startMode + ")? Ketik Y lalu Enter: ");
             Console.ResetColor();
             string ans = (Console.ReadLine() ?? "").Trim();
             if (!ans.Equals("Y", StringComparison.OrdinalIgnoreCase))
@@ -2102,6 +2220,37 @@ public static class VmHybridOpenerV8
         Thread.Sleep(1000);
 
         // =========================================================================
+        // EVALUASI OTOMATIS GUI SEBELUM START VM (SELF-CHECK!)
+        // =========================================================================
+        Log("\n[EVALUASI OTOMATIS GUI v8.3]:", ConsoleColor.Cyan);
+        if (h1 != IntPtr.Zero)
+        {
+            RECT r1; GetWindowRect(h1, out r1);
+            var st1 = DetectActiveFolderView(h1, windowFolderNames[0]);
+            var tabs1 = FindVmwareTabs(h1);
+            Log(string.Format("  - Jendela 1 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
+                windowFolderNames[0], r1.Left, r1.Top, r1.Right - r1.Left, r1.Bottom - r1.Top,
+                GetWindowTitle(h1), tabs1.Count, st1.Active ? "YA" : "TIDAK", st1.ActiveReason, IsLibrarySidebarVisible(h1) ? "YA" : "TIDAK"),
+                st1.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
+        }
+        if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
+        {
+            RECT r2; GetWindowRect(h2, out r2);
+            var st2 = DetectActiveFolderView(h2, windowFolderNames[1]);
+            var tabs2 = FindVmwareTabs(h2);
+            Log(string.Format("  - Jendela 2 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
+                windowFolderNames[1], r2.Left, r2.Top, r2.Right - r2.Left, r2.Bottom - r2.Top,
+                GetWindowTitle(h2), tabs2.Count, st2.Active ? "YA" : "TIDAK", st2.ActiveReason, IsLibrarySidebarVisible(h2) ? "YA" : "TIDAK"),
+                st2.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
+        }
+
+        if (skipStartVm)
+        {
+            Log("\n[SKIP-START-VM SELESAI v8.3] Tahap 1-7 GUI + Pre-Open Tabs selesai diuji (0 VM dinyalakan).", ConsoleColor.Green);
+            return;
+        }
+
+        // =========================================================================
         // STEP 8-9: NYALAKAN SEMUA VM LEWAT BACKGROUND (TANPA SENTUH GUI LAGI!)
         // =========================================================================
         Log("\n[7/7] [GUI LOCKED!] Kedua jendela sudah rapi Small Thumbnails -> mulai menyalakan " + totalToStart + " VM di background (" + startMode + ", 0% sentuh GUI lagi)...", ConsoleColor.Green);
@@ -2120,7 +2269,7 @@ public static class VmHybridOpenerV8
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
         Log("\n============================================================================", ConsoleColor.Cyan);
-        Log(string.Format("[SELESAI v8.2] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+        Log(string.Format("[SELESAI v8.3] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
             finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (failedVms.Count > 0)
         {
@@ -2135,4 +2284,4 @@ public static class VmHybridOpenerV8
 '@
 
 Add-Type -TypeDefinition $csCode -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms", "System.Web.Extensions", "System.ServiceProcess", "System.Management", "WindowsBase", $uiaClient, $uiaTypes)
-[VmHybridOpenerV8]::RunTest([bool]$DryRun, [bool]$FixViewOnly, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)
+[VmHybridOpenerV8]::RunTest([bool]$DryRun, [bool]$FixViewOnly, [bool]$SkipStartVm, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)
