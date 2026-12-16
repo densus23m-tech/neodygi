@@ -27,7 +27,7 @@ $HOST_SHA = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
 $HOST_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/0c631195f97fb204ea996d533d44ff7b9fb7e07b/locked-v404/HostSheetBridge_v4115.exe"
 $WD_SHA   = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
 $WD_URL   = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa49694b4ce8ad751099423556093787c/locked-v404/VMwareWatchdog_v4110.exe"
-$OPEN_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d09199ccca3b6e81c785bd7d6aedb577dd83f6e4/locked-v404/TEST_OPEN_VM_V8.ps1"
+$OPEN_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/adc01089f72acc217baec39c9d8facd9c24f6147/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $HubWsUrl = $HubWsUrl.Trim().TrimEnd('/')
 if ($HubWsUrl -match '^https://') { $HubWsUrl = $HubWsUrl -replace '^https://', 'wss://' }
@@ -213,11 +213,11 @@ if (-not $OpenVm) {
     Write-Host "  Kabari di chat -> aku langsung X-Ray & jalankan Open VM v8.3 dari sini!" -ForegroundColor Cyan
     Write-Host "============================================================================" -ForegroundColor Green
 } else {
-    Write-Host "  - Mode -OpenVm AKTIF      : langsung lanjut Open Workstation + Open VM v8.3!" -ForegroundColor Yellow
+    Write-Host "  - Mode -OpenVm AKTIF      : langsung lanjut Open Workstation + Open VM v8.4!" -ForegroundColor Yellow
     Write-Host "============================================================================" -ForegroundColor Green
     Write-Host ""
-    Write-Host "[6/6] Mengunduh & menjalankan OPEN VM v8.3 (Pre-Open Tabs -> Small Thumb -> BG nogui)..." -ForegroundColor Cyan
-    $tmpOpen = Join-Path $env:TEMP "TEST_OPEN_VM_V83.ps1"
+    Write-Host "[6/6] Mengunduh & menjalankan OPEN VM v8.4 (Pre-Open Tabs -> Small Thumb -> BG nogui)..." -ForegroundColor Cyan
+    $tmpOpen = Join-Path $env:TEMP "TEST_OPEN_VM_V84.ps1"
     Invoke-WebRequest -Uri $OPEN_URL -OutFile $tmpOpen -UseBasicParsing -TimeoutSec 60
 
     $openArgs = @{}
