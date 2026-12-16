@@ -1,32 +1,33 @@
 $ErrorActionPreference = "Continue"
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$uac = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA
-Write-Output "SCRIPT_ADMIN=$isAdmin | UAC_EnableLUA=$uac | USER=$env:USERNAME"
-
-Write-Output "=== PROCESSES (vmware / HostSheetBridge / VMwareWatchdog) ==="
-foreach ($pn in @("vmware", "HostSheetBridge", "VMwareWatchdog")) {
-    $procs = Get-Process -Name $pn -ErrorAction SilentlyContinue
-    if (-not $procs) { Write-Output "  $pn : NOT RUNNING"; continue }
-    foreach ($p in $procs) {
-        $path = ""
-        $canOpen = "YES"
-        try { $path = $p.MainModule.FileName } catch { $canOpen = "ACCESS_DENIED(ELEVATED!)" }
-        Write-Output "  $pn PID=$($p.Id) CanOpenFromMe=$canOpen Path=$path"
+$t = Get-ScheduledTask -TaskName "VMwareWatchdog" -ErrorAction SilentlyContinue
+if ($t) {
+    Write-Output "TASK_VMwareWatchdog_State=$($t.State) RunLevel=$($t.Principal.RunLevel)"
+    foreach ($a in $t.Actions) { Write-Output "  ACTION: Execute=$($a.Execute) Args=$($a.Arguments) WorkDir=$($a.WorkingDirectory)" }
+}
+$docs = [Environment]::GetFolderPath("MyDocuments")
+Write-Output "=== ALL VMwareWatchdog.exe ON C: ==="
+foreach ($root in @("C:\VMwareBot", "C:\VMwareWatchdog", (Join-Path $docs "VMwareBot"), "C:\ProgramData")) {
+    if (Test-Path $root) {
+        Get-ChildItem -Path $root -Filter "*Watchdog*" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Output "  FILE: $($_.FullName) | Size=$($_.Length) | LastWrite=$($_.LastWriteTime)"
+        }
+    }
+}
+Write-Output "=== RECENT watchdog.log (tail 15) ==="
+foreach ($root in @("C:\VMwareBot", "C:\VMwareWatchdog", (Join-Path $docs "VMwareBot"))) {
+    if (Test-Path $root) {
+        Get-ChildItem -Path $root -Filter "watchdog.log" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Output "--- $($_.FullName) ($($_.LastWriteTime)) ---"
+            Get-Content $_.FullName -Tail 15 | ForEach-Object { Write-Output "  $_" }
+        }
+    }
+}
+$sh = New-Object -ComObject WScript.Shell
+foreach ($lnk in @("PB_HostSheetBridge.lnk", "PB_VMwareWatchdog.lnk")) {
+    $p = Join-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup" $lnk
+    if (Test-Path $p) {
+        $sc = $sh.CreateShortcut($p)
+        Write-Output "LNK $lnk -> Target=$($sc.TargetPath) Args=$($sc.Arguments)"
     }
 }
 
-Write-Output "=== SCHEDULED TASKS (VMware / Host / Bot) ==="
-Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match "VMware|Host|Bot|PB|Watchdog" } | ForEach-Object {
-    Write-Output "  TASK: $($_.TaskName) | State=$($_.State) | RunLevel=$($_.Principal.RunLevel)"
-}
-
-Write-Output "=== STARTUP / RUN KEYS ==="
-Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue | Format-List | Out-String | Write-Output
-Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup" -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "  STARTUP: $($_.Name)" }
-
-Write-Output "=== ALL watchdog.log FILES ==="
-$docs = [Environment]::GetFolderPath("MyDocuments")
-Get-ChildItem -Path (Join-Path $docs "VMwareBot") -Filter "watchdog.log" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Output "  LOG: $($_.FullName) | LastWrite=$($_.LastWriteTime) | Size=$($_.Length)"
-    Get-Content $_.FullName -Tail 8 | ForEach-Object { Write-Output "    $_" }
-}
