@@ -8,7 +8,10 @@
 #>
 param(
     [string]$HubWsUrl = "https://montreal-hearings-gmc-springer.trycloudflare.com",
-    [int]$HubTelemetrySec = 10
+    [int]$HubTelemetrySec = 10,
+    [switch]$OpenVm,
+    [string]$Folders = "",
+    [int]$TargetVm = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +27,7 @@ $HOST_SHA = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
 $HOST_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/0c631195f97fb204ea996d533d44ff7b9fb7e07b/locked-v404/HostSheetBridge_v4115.exe"
 $WD_SHA   = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
 $WD_URL   = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa49694b4ce8ad751099423556093787c/locked-v404/VMwareWatchdog_v4110.exe"
+$OPEN_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d09199ccca3b6e81c785bd7d6aedb577dd83f6e4/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $HubWsUrl = $HubWsUrl.Trim().TrimEnd('/')
 if ($HubWsUrl -match '^https://') { $HubWsUrl = $HubWsUrl -replace '^https://', 'wss://' }
@@ -205,5 +209,24 @@ Write-Host "  [SELESAI!] PC '$pcName' TERHUBUNG LIVE KE HUB (ADMIN PERMANEN!)" -
 Write-Host "  - HostSheetBridge v4.1.15 : PID=$(if($hp){$hp.Id}else{'NONE'})" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : PID=$(if($wp){$wp.Id}else{'NONE'})" -ForegroundColor Green
 Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
-Write-Host "  Kabari di chat -> aku langsung X-Ray & jalankan Open VM v8.3 dari sini!" -ForegroundColor Cyan
-Write-Host "============================================================================" -ForegroundColor Green
+if (-not $OpenVm) {
+    Write-Host "  Kabari di chat -> aku langsung X-Ray & jalankan Open VM v8.3 dari sini!" -ForegroundColor Cyan
+    Write-Host "============================================================================" -ForegroundColor Green
+} else {
+    Write-Host "  - Mode -OpenVm AKTIF      : langsung lanjut Open Workstation + Open VM v8.3!" -ForegroundColor Yellow
+    Write-Host "============================================================================" -ForegroundColor Green
+    Write-Host ""
+    Write-Host "[6/6] Mengunduh & menjalankan OPEN VM v8.3 (Pre-Open Tabs -> Small Thumb -> BG nogui)..." -ForegroundColor Cyan
+    $tmpOpen = Join-Path $env:TEMP "TEST_OPEN_VM_V83.ps1"
+    Invoke-WebRequest -Uri $OPEN_URL -OutFile $tmpOpen -UseBasicParsing -TimeoutSec 60
+
+    $openArgs = @{}
+    if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
+    if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
+    # Jika 0 VM menyala -> langsung gas tanpa tanya Y (tetap patuh Multi-Folder Guard >=3 folder!).
+    # Jika masih ada VM nyala -> tetap tampilkan Pilihan A konfirmasi Y agar 0% matikan VM tak sengaja!
+    if ($vmCnt -eq 0) {
+        $openArgs["NoPrompt"] = $true
+    }
+    & $tmpOpen @openArgs
+}
