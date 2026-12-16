@@ -16,7 +16,7 @@
 
 $ErrorActionPreference = "Stop"
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING OPEN VM v8.3 (X-RAY CALIBRATED VMWARE 10/12 + MN_GETHMENU)" -ForegroundColor Cyan
+Write-Host "  BOT TESTING OPEN VM v8.4 (X-RAY CALIBRATED VMWARE 10/12 + AUTO-EXPAND + GUI GUARD)" -ForegroundColor Cyan
 Write-Host "  0. Guard 0 VM : jika ada VM nyala -> tampilkan daftar -> opsi Hard Stop 0 VM" -ForegroundColor Yellow
 Write-Host "  1. Jendela 1  : Folder terbanyak -> Open ALL Tabs (MN_GETHMENU exact 'Open')" -ForegroundColor Green
 Write-Host "  2. Jendela 2  : (-n) Folder sedikit -> Open ALL Tabs (CNoFlickerButton+Pane)" -ForegroundColor Green
@@ -53,7 +53,10 @@ using Microsoft.Win32;
 
 public static class VmHybridOpenerV8
 {
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -955,8 +958,20 @@ public static class VmHybridOpenerV8
     private static void FocusWindow(IntPtr hWnd)
     {
         if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
-        BringWindowToTop(hWnd);
-        SetForegroundWindow(hWnd);
+        IntPtr fg = GetForegroundWindow();
+        uint dummyPid;
+        uint fgTid = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out dummyPid) : 0;
+        uint curTid = GetCurrentThreadId();
+        bool attached = (fgTid != 0 && fgTid != curTid) ? AttachThreadInput(curTid, fgTid, true) : false;
+        try
+        {
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(curTid, fgTid, false);
+        }
         Thread.Sleep(250);
     }
 
@@ -1347,38 +1362,70 @@ public static class VmHybridOpenerV8
                         continue;
                     }
 
-                    // 1) Pastikan "My Computer" di-expand
-                    AutomationElementCollection items0 = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                    // 1) Paksa expand "My Computer" lewat Win32 TVM_EXPAND + UIA + Click+RIGHT/DoubleClick (kebal collapsed tree seperti PC TERNAK 2!)
                     if (!targetName.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (hT != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                IntPtr hRoot = SendMessage(hT, 0x110A, IntPtr.Zero, IntPtr.Zero); // TVM_GETNEXTITEM / TVGN_ROOT
+                                if (hRoot != IntPtr.Zero)
+                                {
+                                    SendMessage(hT, 0x1102, (IntPtr)2, hRoot); // TVM_EXPAND / TVE_EXPAND
+                                    Thread.Sleep(350);
+                                }
+                            }
+                            catch { }
+                        }
+
+                        AutomationElementCollection items0 = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                        bool hasTargetYet = false;
+                        AutomationElement mcElem = null;
                         foreach (AutomationElement it0 in items0)
                         {
-                            if ((it0.Current.Name ?? "").Trim().Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+                            string n0 = (it0.Current.Name ?? "").Trim();
+                            if (n0.Equals(targetName, StringComparison.OrdinalIgnoreCase)) hasTargetYet = true;
+                            if (n0.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) mcElem = it0;
+                        }
+                        if (!hasTargetYet && mcElem != null)
+                        {
+                            object ecPat;
+                            bool expandedViaUia = false;
+                            if (mcElem.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
                             {
-                                object ecPat;
-                                if (it0.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
+                                try
                                 {
-                                    try
+                                    ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecPat;
+                                    if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
                                     {
-                                        ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecPat;
-                                        if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
-                                        {
-                                            ecp.Expand();
-                                            Thread.Sleep(550);
-                                            if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
-                                            {
-                                                Rect mcR = it0.Current.BoundingRectangle;
-                                                if (!mcR.IsEmpty && mcR.Width > 4)
-                                                {
-                                                    DoubleClickPoint((int)(mcR.Left + Math.Min(35, mcR.Width / 2)), (int)(mcR.Top + mcR.Height / 2));
-                                                    Thread.Sleep(600);
-                                                }
-                                            }
-                                        }
+                                        ecp.Expand();
+                                        Thread.Sleep(550);
+                                        expandedViaUia = (ecp.Current.ExpandCollapseState != ExpandCollapseState.Collapsed);
                                     }
-                                    catch { }
                                 }
-                                break;
+                                catch { }
+                            }
+                            if (!expandedViaUia)
+                            {
+                                Rect mcR = mcElem.Current.BoundingRectangle;
+                                if (!mcR.IsEmpty && mcR.Width > 4)
+                                {
+                                    FocusWindow(frameHwnd);
+                                    int mcx = (int)(mcR.Left + Math.Min(35, mcR.Width / 2));
+                                    int mcy = (int)(mcR.Top + mcR.Height / 2);
+                                    ClickPoint(mcx, mcy);
+                                    Thread.Sleep(150);
+                                    SendKeys.SendWait("{RIGHT}");
+                                    Thread.Sleep(450);
+                                    // Cek apakah sudah terbuka; jika belum, DoubleClick My Computer
+                                    AutomationElementCollection chk = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                                    if (chk.Count <= items0.Count)
+                                    {
+                                        DoubleClickPoint(mcx, mcy);
+                                        Thread.Sleep(600);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1386,9 +1433,12 @@ public static class VmHybridOpenerV8
                     // 2) Cari exact folder target di Library Tree
                     AutomationElementCollection items = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
                     AutomationElement matched = null;
+                    List<string> seenTreeNames = new List<string>();
                     foreach (AutomationElement it in items)
                     {
-                        if ((it.Current.Name ?? "").Trim().Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
+                        string tnm = (it.Current.Name ?? "").Trim();
+                        if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + tnm + "'");
+                        if (tnm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
                     }
 
                     if (matched != null)
@@ -1429,7 +1479,7 @@ public static class VmHybridOpenerV8
                     }
                     else
                     {
-                        Log("  [WARN] Folder '" + targetName + "' belum muncul di Tree (attempt " + attempt + "/3)...", ConsoleColor.Yellow);
+                        Log("  [WARN] Folder '" + targetName + "' belum muncul di Tree (attempt " + attempt + "/3) | visibleTree=[" + string.Join(", ", seenTreeNames.ToArray()) + "]...", ConsoleColor.Yellow);
                         Thread.Sleep(800);
                     }
                 }
@@ -2220,14 +2270,17 @@ public static class VmHybridOpenerV8
         Thread.Sleep(1000);
 
         // =========================================================================
-        // EVALUASI OTOMATIS GUI SEBELUM START VM (SELF-CHECK!)
+        // EVALUASI OTOMATIS GUI SEBELUM START VM (SELF-CHECK + HARD GUARD v8.4!)
         // =========================================================================
-        Log("\n[EVALUASI OTOMATIS GUI v8.3]:", ConsoleColor.Cyan);
+        Log("\n[EVALUASI OTOMATIS GUI v8.4]:", ConsoleColor.Cyan);
+        bool win1GuiOk = false;
+        bool win2GuiOk = (windowsVms.Count < 2);
         if (h1 != IntPtr.Zero)
         {
             RECT r1; GetWindowRect(h1, out r1);
             var st1 = DetectActiveFolderView(h1, windowFolderNames[0]);
             var tabs1 = FindVmwareTabs(h1);
+            win1GuiOk = st1.Active;
             Log(string.Format("  - Jendela 1 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
                 windowFolderNames[0], r1.Left, r1.Top, r1.Right - r1.Left, r1.Bottom - r1.Top,
                 GetWindowTitle(h1), tabs1.Count, st1.Active ? "YA" : "TIDAK", st1.ActiveReason, IsLibrarySidebarVisible(h1) ? "YA" : "TIDAK"),
@@ -2238,6 +2291,7 @@ public static class VmHybridOpenerV8
             RECT r2; GetWindowRect(h2, out r2);
             var st2 = DetectActiveFolderView(h2, windowFolderNames[1]);
             var tabs2 = FindVmwareTabs(h2);
+            win2GuiOk = st2.Active;
             Log(string.Format("  - Jendela 2 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
                 windowFolderNames[1], r2.Left, r2.Top, r2.Right - r2.Left, r2.Bottom - r2.Top,
                 GetWindowTitle(h2), tabs2.Count, st2.Active ? "YA" : "TIDAK", st2.ActiveReason, IsLibrarySidebarVisible(h2) ? "YA" : "TIDAK"),
@@ -2246,7 +2300,16 @@ public static class VmHybridOpenerV8
 
         if (skipStartVm)
         {
-            Log("\n[SKIP-START-VM SELESAI v8.3] Tahap 1-7 GUI + Pre-Open Tabs selesai diuji (0 VM dinyalakan).", ConsoleColor.Green);
+            Log("\n[SKIP-START-VM SELESAI v8.4] Tahap 1-7 GUI + Pre-Open Tabs selesai diuji (0 VM dinyalakan).", ConsoleColor.Green);
+            return;
+        }
+
+        // HARD GUARD v8.4: Jangan pernah menyalakan 36 VM headless jika tab folder gagal terbuka!
+        if (!win1GuiOk || !win2GuiOk)
+        {
+            Log("\n[STOP AMAN - GUI BELUM TERKUNCI v8.4] Tab folder belum aktif pada Jendela " +
+                (!win1GuiOk ? "1" : "") + (!win1GuiOk && !win2GuiOk ? " & " : "") + (!win2GuiOk ? "2" : "") +
+                " -> 0 VM dinyalakan agar tidak jalan headless tanpa Small Thumbnails! Cek log di atas.", ConsoleColor.Red);
             return;
         }
 
@@ -2269,7 +2332,7 @@ public static class VmHybridOpenerV8
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
         Log("\n============================================================================", ConsoleColor.Cyan);
-        Log(string.Format("[SELESAI v8.3] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+        Log(string.Format("[SELESAI v8.4] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
             finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (failedVms.Count > 0)
         {
