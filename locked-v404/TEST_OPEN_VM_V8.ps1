@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v8.5 (ATURAN 3 KONDISI + X-RAY VMWARE 10/12 + GUI HARD GUARD)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v8.6 (ATURAN 3 KONDISI + FIX MY COMPUTER TANPA FOLDER + GUI HARD GUARD)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -1187,8 +1187,10 @@ public static class VmHybridOpenerV8
             if (!st.Active) { st.Active = true; st.ActiveReason = "Win32-SysHeader32"; }
         }
 
-        // X-Ray Proven VMware 12.0.1 Fingerprint:
-        // Saat Folder Tab aktif: title == "VMware Workstation", CNoFlickerButton(targetName) ada, dan CVMUIStatusPane + #32770 terlihat!
+        // X-Ray Proven VMware 10 & 12.0.1 Fingerprint:
+        // Saat Folder Tab aktif: title == "VMware Workstation", CNoFlickerButton(effTarget) ada, dan CVMUIStatusPane + #32770 terlihat!
+        // PENTING (v8.6): untuk PC tanpa folder (3 Room 27 VM), targetName bisa kosong "" -> WAJIB dinormalisasi ke "My Computer"!
+        string effTarget = string.IsNullOrEmpty(targetName) ? "My Computer" : targetName.Trim();
         string wTitle = GetWindowTitle(frameHwnd);
         bool onVmTab = !string.IsNullOrEmpty(wTitle) &&
                        !wTitle.Equals("VMware Workstation", StringComparison.OrdinalIgnoreCase) &&
@@ -1198,7 +1200,7 @@ public static class VmHybridOpenerV8
         bool hasTargetTab = false;
         foreach (TabButtonInfo tb in tabs)
         {
-            if (!string.IsNullOrEmpty(targetName) && tb.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+            if (tb.Name.Equals(effTarget, StringComparison.OrdinalIgnoreCase))
             {
                 hasTargetTab = true;
                 break;
@@ -1208,6 +1210,11 @@ public static class VmHybridOpenerV8
         {
             st.Active = true;
             st.ActiveReason = "Win32-FolderTab+StatusPane";
+        }
+        if (!st.Active && !onVmTab && mksCnt >= 2)
+        {
+            st.Active = true;
+            st.ActiveReason = "Win32-MksThumbGrid(" + mksCnt + ")";
         }
 
         // Cek UIA ListItem HANYA di dalam area CVMUIStatusPane (st.PaneLeft) agar TIDAK PERNAH salah klik Library Sidebar!
@@ -2089,9 +2096,14 @@ public static class VmHybridOpenerV8
             }
             else if (openWins.Count >= 1)
             {
-                FinishWindowToSmallThumbnailsAndResize(openWins[0], windowFolderNames.Count > 0 ? windowFolderNames[0] : "My Computer", wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
+                string fvLbl1 = (windowFolderNames.Count > 0 && !string.IsNullOrEmpty(windowFolderNames[0])) ? windowFolderNames[0] : "My Computer";
+                FinishWindowToSmallThumbnailsAndResize(openWins[0], fvLbl1, wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
                 Thread.Sleep(800);
                 MoveWindow(openWins[0], wa.Left, wa.Top, wa.Width, wa.Height, true);
+                var fvSt = DetectActiveFolderView(openWins[0], fvLbl1);
+                Log(string.Format("  [EVAL FIX-VIEW v8.6] Jendela 1 ['{0}'] : title='{1}' | folderActive={2} ({3}) | libOpen={4}",
+                    fvLbl1, GetWindowTitle(openWins[0]), fvSt.Active ? "YA" : "TIDAK", fvSt.ActiveReason, IsLibrarySidebarVisible(openWins[0]) ? "YA" : "TIDAK"),
+                    fvSt.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
             }
             else
             {
@@ -2304,44 +2316,46 @@ public static class VmHybridOpenerV8
         Thread.Sleep(1000);
 
         // =========================================================================
-        // EVALUASI OTOMATIS GUI SEBELUM START VM (SELF-CHECK + HARD GUARD v8.4!)
+        // EVALUASI OTOMATIS GUI SEBELUM START VM (SELF-CHECK + HARD GUARD v8.6!)
         // =========================================================================
-        Log("\n[EVALUASI OTOMATIS GUI v8.4]:", ConsoleColor.Cyan);
+        Log("\n[EVALUASI OTOMATIS GUI v8.6]:", ConsoleColor.Cyan);
         bool win1GuiOk = false;
         bool win2GuiOk = (windowsVms.Count < 2);
         if (h1 != IntPtr.Zero)
         {
+            string evalLabel1 = string.IsNullOrEmpty(windowFolderNames[0]) ? "My Computer" : windowFolderNames[0];
             RECT r1; GetWindowRect(h1, out r1);
-            var st1 = DetectActiveFolderView(h1, windowFolderNames[0]);
+            var st1 = DetectActiveFolderView(h1, evalLabel1);
             var tabs1 = FindVmwareTabs(h1);
             win1GuiOk = st1.Active;
             Log(string.Format("  - Jendela 1 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
-                windowFolderNames[0], r1.Left, r1.Top, r1.Right - r1.Left, r1.Bottom - r1.Top,
+                evalLabel1, r1.Left, r1.Top, r1.Right - r1.Left, r1.Bottom - r1.Top,
                 GetWindowTitle(h1), tabs1.Count, st1.Active ? "YA" : "TIDAK", st1.ActiveReason, IsLibrarySidebarVisible(h1) ? "YA" : "TIDAK"),
                 st1.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
         }
         if (h2 != IntPtr.Zero && windowsVms.Count >= 2)
         {
+            string evalLabel2 = string.IsNullOrEmpty(windowFolderNames[1]) ? "My Computer" : windowFolderNames[1];
             RECT r2; GetWindowRect(h2, out r2);
-            var st2 = DetectActiveFolderView(h2, windowFolderNames[1]);
+            var st2 = DetectActiveFolderView(h2, evalLabel2);
             var tabs2 = FindVmwareTabs(h2);
             win2GuiOk = st2.Active;
             Log(string.Format("  - Jendela 2 ['{0}'] : rect=({1},{2},{3}x{4}) | title='{5}' | tabBarVisible={6} | folderActive={7} ({8}) | libOpen={9}",
-                windowFolderNames[1], r2.Left, r2.Top, r2.Right - r2.Left, r2.Bottom - r2.Top,
+                evalLabel2, r2.Left, r2.Top, r2.Right - r2.Left, r2.Bottom - r2.Top,
                 GetWindowTitle(h2), tabs2.Count, st2.Active ? "YA" : "TIDAK", st2.ActiveReason, IsLibrarySidebarVisible(h2) ? "YA" : "TIDAK"),
                 st2.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
         }
 
         if (skipStartVm)
         {
-            Log("\n[SKIP-START-VM SELESAI v8.4] Tahap 1-7 GUI + Pre-Open Tabs selesai diuji (0 VM dinyalakan).", ConsoleColor.Green);
+            Log("\n[SKIP-START-VM SELESAI v8.6] Tahap 1-7 GUI + Pre-Open Tabs selesai diuji (0 VM dinyalakan).", ConsoleColor.Green);
             return;
         }
 
-        // HARD GUARD v8.4: Jangan pernah menyalakan 36 VM headless jika tab folder gagal terbuka!
+        // HARD GUARD v8.6: Jangan pernah menyalakan 36 VM headless jika tab folder gagal terbuka!
         if (!win1GuiOk || !win2GuiOk)
         {
-            Log("\n[STOP AMAN - GUI BELUM TERKUNCI v8.4] Tab folder belum aktif pada Jendela " +
+            Log("\n[STOP AMAN - GUI BELUM TERKUNCI v8.6] Tab folder belum aktif pada Jendela " +
                 (!win1GuiOk ? "1" : "") + (!win1GuiOk && !win2GuiOk ? " & " : "") + (!win2GuiOk ? "2" : "") +
                 " -> 0 VM dinyalakan agar tidak jalan headless tanpa Small Thumbnails! Cek log di atas.", ConsoleColor.Red);
             return;
