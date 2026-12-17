@@ -27,7 +27,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "fcb4d650bc3fef52781d77a226b17833c5546e93"
+$V83_COMMIT = "731b80e38f0f0929f499b5c1f52576b1a25e7122"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 if (-not ("PbUptimeNative" -as [type])) {
@@ -1260,3 +1260,4 @@ if ($MaxFolders -gt 0) { $openArgs["MaxFolders"] = $MaxFolders }
 if ($TargetVm -gt 0)   { $openArgs["TargetVm"]   = $TargetVm }
 
 & $v83Local @openArgs
+
