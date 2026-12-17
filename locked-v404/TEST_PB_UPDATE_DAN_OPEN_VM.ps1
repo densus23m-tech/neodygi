@@ -27,7 +27,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "67c7f2dc22327450a8f51a4cab31f0273b64ea89"
+$V83_COMMIT = "fcb4d650bc3fef52781d77a226b17833c5546e93"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 if (-not ("PbUptimeNative" -as [type])) {
