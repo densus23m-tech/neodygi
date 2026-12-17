@@ -1,27 +1,45 @@
 $ErrorActionPreference = "Continue"
-$p = Get-CimInstance Win32_Processor | Select-Object -First 1
-Write-Output "HOST=$env:COMPUTERNAME | CPU=$($p.Name) | VirtFirmwareEnabled=$($p.VirtualizationFirmwareEnabled) | SecondLevelAddrTrans=$($p.SecondLevelAddressTranslationExtensions)"
-foreach ($cf in @(
-    "C:\ProgramData\VMware\VMware Workstation\config.ini",
-    "$env:APPDATA\VMware\config.ini",
-    "$env:APPDATA\VMware\preferences.ini"
-)) {
-    if (Test-Path $cf) {
-        Write-Output "=== $cf ==="
-        Get-Content $cf -ErrorAction SilentlyContinue | Where-Object { $_ -match 'cpuid|monitor|hv\.|vmx\.|prefvmx|mainMem|smc|vhv' } | Select-Object -First 25 | ForEach-Object { Write-Output "  $_" }
+$docs = [Environment]::GetFolderPath("MyDocuments")
+Write-Output "HOST=$env:COMPUTERNAME | USER=$env:USERNAME | DOCS=$docs"
+
+Write-Output "=== MACRO FILES IN DOCUMENTS ==="
+Get-ChildItem -Path $docs -Filter "*Single*" -ErrorAction SilentlyContinue | ForEach-Object {
+    Write-Output ("  {0} | Size={1} bytes | Modified={2}" -f $_.Name, $_.Length, $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"))
+    Write-Output "    First 4 lines:"
+    Get-Content -LiteralPath $_.FullName -TotalCount 4 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "      $_" }
+}
+Get-ChildItem -Path $docs -Filter "*.mcr*" -ErrorAction SilentlyContinue | ForEach-Object {
+    Write-Output ("  [MCR] {0} | Size={1} bytes | Modified={2}" -f $_.Name, $_.Length, $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"))
+}
+
+Write-Output "=== VMwareBot\queue\pongs (newest 10 & count) ==="
+$pongsDir = Join-Path $docs "VMwareBot\queue\pongs"
+if (Test-Path $pongsDir) {
+    $pongs = Get-ChildItem -Path $pongsDir -Filter "*.pong" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+    Write-Output "  TOTAL_PONGS=$($pongs.Count)"
+    foreach ($pg in ($pongs | Select-Object -First 8)) {
+        $txt = (Get-Content -LiteralPath $pg.FullName -Raw -ErrorAction SilentlyContinue) -replace "`r?`n", " | "
+        if ($txt.Length -gt 140) { $txt = $txt.Substring(0, 140) }
+        Write-Output ("  {0} [{1}] => {2}" -f $pg.Name, $pg.LastWriteTime.ToString("HH:mm:ss"), $txt)
     }
 }
-$inv = Join-Path $env:APPDATA "VMware\inventory.vmls"
-if (Test-Path $inv) {
-    $vmx = (Get-Content $inv | Where-Object { $_ -match '\.config\s*=\s*"([^"]+\.vmx)"' } | Select-Object -First 3)
-    foreach ($line in $vmx) {
-        if ($line -match '"([^"]+\.vmx)"' -and (Test-Path $Matches[1])) {
-            $vp = $Matches[1]
-            if ($vp -notmatch '\\00\\') {
-                Write-Output "=== SAMPLE VMX: $vp ==="
-                Get-Content $vp | Where-Object { $_ -match 'cpuid|monitor|smc|virtualHW|hv\.|vhv|guestOS|mks|memsize' } | ForEach-Object { Write-Output "  $_" }
-                break
-            }
+
+Write-Output "=== VMwareBot\Host & VM files ==="
+foreach ($sub in @("VMwareBot", "VMwareBot\Host", "VMwareBot\VM")) {
+    $fp = Join-Path $docs $sub
+    if (Test-Path $fp) {
+        Write-Output "  [$sub]"
+        Get-ChildItem -Path $fp -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | ForEach-Object {
+            Write-Output ("    {0} | {1} B | {2}" -f $_.Name, $_.Length, $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"))
         }
+    }
+}
+
+Write-Output "=== VMwareBot\queue\requests & responses ==="
+foreach ($sub in @("requests", "responses", "vm_anomalies")) {
+    $fp = Join-Path $docs "VMwareBot\queue\$sub"
+    if (Test-Path $fp) {
+        $cnt = @(Get-ChildItem -Path $fp -File -ErrorAction SilentlyContinue).Count
+        Write-Output "  queue\$sub : $cnt files"
     }
 }
