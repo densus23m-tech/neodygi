@@ -47,8 +47,8 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa8077
 $VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMQueueAgent_v3911.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/fcb4d650bc3fef52781d77a226b17833c5546e93/locked-v404/TEST_OPEN_VM_V8.ps1"
-$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/7249f9893ccc3aac108e8afbf48f0b79de618e73/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/731b80e38f0f0929f499b5c1f52576b1a25e7122/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a7d8a796b064496237e0a5959d423b8d333d8b37/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
 $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
@@ -79,13 +79,27 @@ $isFreshPc  = -not (Test-Path $CFG_PATH)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.15 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
-Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.5" -ForegroundColor Green
+Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
 Write-Host "  - Aturan Open Semua VM: (1) Reboot CPU < 2 mnt | (2) MT PB | (3) Perintah Owner" -ForegroundColor Yellow
 Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  [MODE]       : $(if ($isFreshPc) { 'PC BARU (Fresh Install Lengkap)' } else { 'PC LAMA (Upgrade + Hub Permanen, Config Lama Aman)' })" -ForegroundColor Yellow
 Write-Host "  [TARGET HUB] : $HubWsUrl" -ForegroundColor Cyan
 Write-Host "  [FOLDER BOT] : $BOT_ROOT" -ForegroundColor Cyan
+
+# Cek BIOS Virtualization (SVM Mode / Intel VT-x) sejak awal!
+try {
+    $cpuInf = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+    $csInf  = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cpuInf -and ($cpuInf.VirtualizationFirmwareEnabled -eq $false) -and (-not ($csInf -and $csInf.HypervisorPresent))) {
+        Write-Host ""
+        Write-Host "  [!!! PERINGATAN BIOS VIRTUALIZATION MATI !!!]" -ForegroundColor Red
+        Write-Host "  CPU: $($cpuInf.Name) -> SVM Mode (AMD) / Intel VT-x masih DISABLED di BIOS!" -ForegroundColor Yellow
+        Write-Host "  Install Host tetap bisa lanjut, TAPI wajib aktifkan SVM/VT-x di BIOS sebelum menyalakan VM!" -ForegroundColor Yellow
+    } elseif ($cpuInf) {
+        Write-Host "  [BIOS VIRT]  : OK (SVM / VT-x Aktif | $($cpuInf.Name.Trim()))" -ForegroundColor Green
+    }
+} catch {}
 Write-Host ""
 
 if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
@@ -118,13 +132,29 @@ function Resolve-LocalOrDownload {
         [string[]]$LocalNames,
         [string]$Url,
         [string]$DestPath,
-        [string]$ExpectedSha = ""
+        [string]$ExpectedSha = "",
+        [switch]$PreferOnline
     )
     # 1) Cek jika sudah terpasang persis sesuai SHA256
     if ($ExpectedSha -and ((Get-LocalSha $DestPath) -eq $ExpectedSha)) {
         return "ALREADY_LATEST"
     }
-    # 2) Cek file lokal (paket ZIP offline di folder script / subfolder files)
+    # 2) Jika -PreferOnline (khusus script .ps1 agar file SSD lama TIDAK menimpa perbaikan terbaru!):
+    if ($PreferOnline) {
+        $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
+        New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
+        $tmp = Join-Path $workTmp ("dl_" + [System.IO.Path]::GetRandomFileName())
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+            Copy-Item -LiteralPath $tmp -Destination $DestPath -Force
+            return "ONLINE_LATEST"
+        } catch {
+            # Fallback ke file lokal SSD hanya jika sedang offline
+        } finally {
+            Safe-DeleteFile $tmp
+        }
+    }
+    # 3) Cek file lokal (paket ZIP offline di folder script / subfolder files)
     if ($SCRIPT_DIR) {
         foreach ($ln in $LocalNames) {
             foreach ($base in @($SCRIPT_DIR, (Join-Path $SCRIPT_DIR "files"), (Join-Path $SCRIPT_DIR "locked-v404"))) {
@@ -138,7 +168,7 @@ function Resolve-LocalOrDownload {
             }
         }
     }
-    # 3) Download online + verifikasi SHA256 (pakai long-path _tmp agar kebal bug 8.3 ~1 di PowerShell 5.1!)
+    # 4) Download online + verifikasi SHA256 (pakai long-path _tmp agar kebal bug 8.3 ~1 di PowerShell 5.1!)
     $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
     New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
     $tmp = Join-Path $workTmp ("dl_" + [System.IO.Path]::GetRandomFileName())
@@ -241,21 +271,25 @@ if ($needVm) {
     Write-Host "  [OK] VMQueueAgent sudah v3.9.11" -ForegroundColor Green
 }
 
-# File pendukung VM & Script Open VM v8.5 / PB Update v3.1 / Recovery v1.0
+# File pendukung VM & Script Open VM v8.7 / PB Update v3.1 / Recovery v1.0 (script selalu utamakan versi terbaru online!)
 $helpers = @(
-    @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat") },
-    @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat") },
-    @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr") },
-    @{ Names = @("auto_install_vms.ps1");           Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1") },
-    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") },
-    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_fcb4d65.ps1") },
-    @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1") },
-    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1") }
+    @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat");              Online = $false },
+    @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat");            Online = $false },
+    @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr");            Online = $false },
+    @{ Names = @("auto_install_vms.ps1");           Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1");                  Online = $true  },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
+    @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
+    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  }
 )
 foreach ($h in $helpers) {
-    $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
+    if ($h.Online) {
+        $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest -PreferOnline
+    } else {
+        $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
+    }
 }
-Write-Host "  [OK] Helper VM + Open VM v8.5 + PB Update v3.1 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
+Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
 
 # === [3/6] Hentikan Host/Watchdog lama & Pasang Binary Baru (0% sentuh VM) ===
 Write-Host "[3/6] Memasang binary terbaru ke Documents\VMwareBot (0% restart VM)..." -ForegroundColor Yellow
