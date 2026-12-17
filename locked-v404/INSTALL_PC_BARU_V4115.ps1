@@ -39,17 +39,17 @@ if (-not $isAdmin) {
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
 $HOST_SHA  = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/0c631195f97fb204ea996d533d44ff7b9fb7e07b/locked-v404/HostSheetBridge_v4115.exe"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/HostSheetBridge_v4115.exe"
 
 $WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
-$WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa49694b4ce8ad751099423556093787c/locked-v404/VMwareWatchdog_v4110.exe"
+$WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMwareWatchdog_v4110.exe"
 
 $VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
-$VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19821c8484f397a03e84764c8f29e0415c9c8719/locked-v404/VMQueueAgent_v3911.exe"
+$VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMQueueAgent_v3911.exe"
 
 $OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/67c7f2dc22327450a8f51a4cab31f0273b64ea89/locked-v404/TEST_OPEN_VM_V8.ps1"
 $PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/8b11f7693792b711fdb6b0e99e378c17043fa6c2/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d591125947269aa6c5e515c74986d645c5045f/locked-v404/TEST_RECOVERY_VM_V1.ps1"
+$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
 
