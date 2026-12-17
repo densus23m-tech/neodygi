@@ -1,37 +1,23 @@
 $ErrorActionPreference = "Continue"
-Write-Output "HOST=$env:COMPUTERNAME | USER=$env:USERNAME"
-$docs = [Environment]::GetFolderPath("MyDocuments")
-$openLog = Join-Path $docs "VMwareBot\Host\open_vm_v8_test.log"
-if (Test-Path $openLog) {
-    Write-Output "=== open_vm_v8_test.log (head 35) ==="
-    Get-Content $openLog -TotalCount 35 | ForEach-Object { Write-Output "  $_" }
-}
+$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+$os  = (Get-CimInstance Win32_OperatingSystem | Select-Object -First 1)
+$cs  = (Get-CimInstance Win32_ComputerSystem | Select-Object -First 1)
+Write-Output "CPU=$cpu"
+Write-Output "OS=$($os.Caption) ($($os.Version) Build $($os.BuildNumber)) | HypervisorPresent=$($cs.HypervisorPresent)"
+try {
+    $dg = Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue
+    if ($dg) { Write-Output "VBS_STATUS=$($dg.VirtualizationBasedSecurityStatus) | Running=$($dg.SecurityServicesRunning -join ',')" }
+} catch {}
+$bcd = & bcdedit.exe /enum '{current}' 2>&1 | Where-Object { $_ -match 'hypervisorlaunchtype' }
+Write-Output "BCD=$bcd"
 
-$inv = Join-Path $env:APPDATA "VMware\inventory.vmls"
-$vmxs = @()
-if (Test-Path $inv) {
-    foreach ($l in Get-Content $inv) {
-        if ($l -match '\.config\s*=\s*"([^"]+\.vmx)"') {
-            $p = $Matches[1]
-            if (Test-Path $p) { $vmxs += $p }
-        }
-    }
+$vmx = "C:\Users\TES\Documents\Virtual Machines\VM 1\VM 1.vmx"
+if (Test-Path $vmx) {
+    Write-Output "=== FULL VM 1.vmx ==="
+    Get-Content $vmx | ForEach-Object { Write-Output "  $_" }
 }
-Write-Output "FOUND_VMX=$($vmxs.Count)"
-foreach ($v in ($vmxs | Select-Object -First 2)) {
-    Write-Output "=== VMX: $v ==="
-    Get-Content $v -ErrorAction SilentlyContinue | Where-Object { $_ -match 'uuid|msg\.|answer|displayName|cleanShutdown|mks\.|svga' } | ForEach-Object { Write-Output "  $_" }
-    $dir = Split-Path $v -Parent
-    $lg = Join-Path $dir "vmware.log"
-    if (Test-Path $lg) {
-        $fi = Get-Item $lg
-        Write-Output "  --- vmware.log [$($fi.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) | $($fi.Length) bytes] ---"
-        Get-Content $lg -ErrorAction SilentlyContinue | Where-Object { $_ -match 'msg\.|Cancel|Moved|Copied|uuid|Answer|Error|FAIL|vix|Question|Dialog|VMX exit|Cannot|failed|License' } | Select-Object -Last 25 | ForEach-Object { Write-Output "    $_" }
-        Write-Output "  --- LAST 12 LINES ---"
-        Get-Content $lg -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "    $_" }
-    } else {
-        Write-Output "  (no vmware.log yet)"
-    }
+$lg = "C:\Users\TES\Documents\Virtual Machines\VM 1\vmware.log"
+if (Test-Path $lg) {
+    Write-Output "=== vmware.log CPUID / host / error lines ==="
+    Get-Content $lg | Where-Object { $_ -match 'hostCPUID|guestCPUID|cpuid|VERIFY|PANIC|VMM|Monitor|hypervisor|hv\.|Nested|AMD|Intel|cores|virtualHW' } | Select-Object -First 45 | ForEach-Object { Write-Output "  $_" }
 }
-$vmxProcs = @(Get-Process -Name vmware, vmware-vmx -ErrorAction SilentlyContinue)
-Write-Output "PROCS: vmware=$(@($vmxProcs | Where-Object Name -eq 'vmware').Count) | vmware-vmx=$(@($vmxProcs | Where-Object Name -eq 'vmware-vmx').Count)"
