@@ -5,7 +5,8 @@
       - HostSheetBridge v4.1.15  (Live Hub wss://pb.kasirdygi.xyz/ws/agent, Intip Layar, Remote Control, MachineGuid, AutoUpdateLocked=true)
       - VMwareWatchdog  v4.1.10  (Auto-solve MKS/SVGA/code 6/Low Memory + Auto-Return Small Thumbnails X-Ray)
       - VMQueueAgent    v3.9.11  (Ringan 65-75%, Unlock vmrun, Clipboard 2-Arah, ZLauncher Auto-Solve, Mid-Batch OUT CLAN)
-      - Open VM         v8.4     (Pre-Open Tabs -> Small Thumbnails + Resize -> BG nogui + GUI Hard Guard)
+      - Open VM         v8.5     (Aturan 3 Kondisi: Reboot CPU <2 mnt / MT PB / Perintah Owner + Small Thumbnails + BG nogui)
+      - Auto-Boot       v2.1     (Scheduled Task pasca-restart: hanya jalan jika CPU Up Time < 120 detik & 0 VM nyala!)
       - Recovery Crash  v1.0     (Smart Crash-Only Recovery, Skip Manual Power Off, Prioritas TB, Circuit Breaker 2x/jam)
       - Scheduled Task Admin     (RunLevel=Highest, Zero-Flash 0% kedip PowerShell biru, Anti-UIPI pasca-reboot)
       - Defender Exclusion       (VMwareBot + VMware Workstation + Virtual Machines)
@@ -21,7 +22,7 @@ param(
     [int]$HubTelemetrySec = 10,
     [switch]$OpenVm,
     [switch]$InstallVms,
-    [switch]$InstallAutoBoot,
+    [switch]$SkipAutoBoot,
     [switch]$NoInteractive,
     [string]$Folders = "",
     [int]$TargetVm = 0
@@ -46,9 +47,9 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa
 $VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19821c8484f397a03e84764c8f29e0415c9c8719/locked-v404/VMQueueAgent_v3911.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/adc01089f72acc217baec39c9d8facd9c24f6147/locked-v404/TEST_OPEN_VM_V8.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/67c7f2dc22327450a8f51a4cab31f0273b64ea89/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/8b11f7693792b711fdb6b0e99e378c17043fa6c2/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
 $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d591125947269aa6c5e515c74986d645c5045f/locked-v404/TEST_RECOVERY_VM_V1.ps1"
-$MT_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a25a4a9d821923d68b5a044b96ef93d375b4cf1a/locked-v404/TEST_FULL_MT_REBOOT.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
 
@@ -78,7 +79,8 @@ $isFreshPc  = -not (Test-Path $CFG_PATH)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.15 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
-Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.4" -ForegroundColor Green
+Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.5" -ForegroundColor Green
+Write-Host "  - Aturan Open Semua VM: (1) Reboot CPU < 2 mnt | (2) MT PB | (3) Perintah Owner" -ForegroundColor Yellow
 Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  [MODE]       : $(if ($isFreshPc) { 'PC BARU (Fresh Install Lengkap)' } else { 'PC LAMA (Upgrade + Hub Permanen, Config Lama Aman)' })" -ForegroundColor Yellow
@@ -229,19 +231,21 @@ if ($needVm) {
     Write-Host "  [OK] VMQueueAgent sudah v3.9.11" -ForegroundColor Green
 }
 
-# File pendukung VM & Script Open VM v8.4 / Recovery v1.0
+# File pendukung VM & Script Open VM v8.5 / PB Update v3.1 / Recovery v1.0
 $helpers = @(
-    @{ Names = @("install_autostart.bat");     Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat") },
-    @{ Names = @("1_KLIK_INSTALL_VM.bat");     Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat") },
-    @{ Names = @("Install_VMwareBot.mcr");     Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr") },
-    @{ Names = @("auto_install_vms.ps1");      Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1") },
-    @{ Names = @("TEST_OPEN_VM_V8.ps1");       Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V84.ps1") },
-    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");   Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1") }
+    @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat") },
+    @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat") },
+    @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr") },
+    @{ Names = @("auto_install_vms.ps1");           Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1") },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_67c7f2d.ps1") },
+    @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1") },
+    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1") }
 )
 foreach ($h in $helpers) {
     $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
 }
-Write-Host "  [OK] Helper VM + Open VM v8.4 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
+Write-Host "  [OK] Helper VM + Open VM v8.5 + PB Update v3.1 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
 
 # === [3/6] Hentikan Host/Watchdog lama & Pasang Binary Baru (0% sentuh VM) ===
 Write-Host "[3/6] Memasang binary terbaru ke Documents\VMwareBot (0% restart VM)..." -ForegroundColor Yellow
@@ -416,11 +420,73 @@ foreach ($vp in @("C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe",
     if (Test-Path $vp) { $vmwVer = (Get-Item $vp).VersionInfo.ProductVersion; break }
 }
 
-if ($InstallAutoBoot) {
-    Write-Host "  [AUTO-BOOT] Memasang jadwal Auto-Boot pasca-restart (Z-Launcher v2.2 -> Open VM v8.4)..." -ForegroundColor Cyan
-    $tmpMt = Join-Path $env:TEMP "TEST_FULL_MT_REBOOT.ps1"
-    $null = Resolve-LocalOrDownload -LocalNames @("TEST_FULL_MT_REBOOT.ps1") -Url $MT_URL -DestPath $tmpMt
-    & $tmpMt -InstallPermanentAutoBoot
+if (-not $SkipAutoBoot) {
+    Write-Host "  [AUTO-BOOT] Memasang Scheduled Task PB_AutoBoot_PbOpenVm_V85 (HANYA jalan jika PC habis restart CPU Up Time < 2 menit & 0 VM nyala)..." -ForegroundColor Cyan
+    $abScript = Join-Path $HOST_DIR "autoboot_pb_open_vm_v85.ps1"
+    $escPbLocal = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1").Replace("'", "''")
+    $escAbLog   = (Join-Path $HOST_DIR "test_full_mt_reboot.log").Replace("'", "''")
+    $escF       = $Folders.Replace("'", "''")
+    $abCode = @"
+`$ErrorActionPreference = 'Continue'
+`$host.UI.RawUI.WindowTitle = 'AUTO-BOOT PASCA-RESTART (<2 MNT) -> Z-LAUNCHER v2.2 -> OPEN VM v8.5'
+function LogAB([string]`$m, [ConsoleColor]`$c = [ConsoleColor]::Cyan) {
+    `$line = "[`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [AUTO-BOOT] `$m"
+    Write-Host `$line -ForegroundColor `$c
+    try { Add-Content -Path '$escAbLog' -Value `$line -Encoding UTF8 } catch {}
+}
+if (-not ('PbUptimeNative' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PbUptimeNative {
+    [DllImport("kernel32.dll")]
+    public static extern ulong GetTickCount64();
+}
+'@
+}
+`$bootUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 1000.0)
+if (`$bootUptimeSec -ge 120) {
+    LogAB "[STOP AMAN - ATURAN OPEN SEMUA VM] CPU Up Time saat login = `${bootUptimeSec}s (>= 120s / 2 menit). Bukan habis restart -> 0 VM dinyalakan!" Yellow
+    exit 0
+}
+`$vmNow = @(Get-Process -Name 'vmware-vmx' -ErrorAction SilentlyContinue).Count
+if (`$vmNow -gt 0) {
+    LogAB "[STOP AMAN - ATURAN OPEN SEMUA VM] Sudah ada `$vmNow VM menyala -> 0 VM disentuh!" Yellow
+    exit 0
+}
+LogAB "[LOLOS SYARAT #1] PC habis restart (CPU Up Time = `${bootUptimeSec}s < 120s, 0 VM nyala). Menunggu 35s stabilisasi desktop..." Green
+Start-Sleep -Seconds 35
+`$netOk = `$false
+for (`$n = 1; `$n -le 30; `$n++) {
+    try {
+        `$tcp = New-Object System.Net.Sockets.TcpClient
+        `$ar = `$tcp.BeginConnect('raw.githubusercontent.com', 443, `$null, `$null)
+        if (`$ar.AsyncWaitHandle.WaitOne(2500, `$false) -and `$tcp.Connected) { `$tcp.Close(); `$netOk = `$true; break }
+        `$tcp.Close()
+    } catch {}
+    Start-Sleep -Seconds 3
+}
+`$runArgs = @{
+    DelaySec           = 4
+    RoomDelaySec       = 18
+    StuckTimeoutSec    = 120
+    MtRetryIntervalMin = 10
+    TriggerReason      = 'AUTO_REBOOT'
+    MaxRebootUptimeSec = 120
+    InitialUptimeSec   = `$bootUptimeSec
+    NoPrompt           = `$true
+}
+if (-not [string]::IsNullOrWhiteSpace('$escF')) { `$runArgs['Folders'] = '$escF' }
+if ($TargetVm -gt 0) { `$runArgs['TargetVm'] = $TargetVm }
+& '$escPbLocal' @runArgs
+Start-Sleep -Seconds 5
+"@
+    Set-Content -Path $abScript -Value $abCode -Encoding UTF8
+    try { Unregister-ScheduledTask -TaskName "PB_AutoBoot_PbOpenVm_V83" -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    $abAct  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -File `"$abScript`"" -WorkingDirectory $HOST_DIR
+    $abSett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName "PB_AutoBoot_PbOpenVm_V85" -Action $abAct -Trigger $tLogon -Principal $principal -Settings $abSett -Force | Out-Null
+    Write-Host "  [OK] Auto-Boot Aturan 3 Kondisi terpasang (PB_AutoBoot_PbOpenVm_V85 -> HANYA saat CPU Up Time < 2 menit)." -ForegroundColor Green
 }
 
 Write-Host ""
@@ -429,18 +495,18 @@ Write-Host "  [SELESAI!] PC '$PcName' SUDAH TERPASANG LENGKAP & LIVE DI pb.kasir
 Write-Host "  - HostSheetBridge v4.1.15 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : PID=$(if($wp){$wp.Id}else{'NONE'}) (Auto-Return Small Thumbnails)" -ForegroundColor Green
 Write-Host "  - VMQueueAgent    v3.9.11 : Siap di $VM_EXE" -ForegroundColor Green
-Write-Host "  - Open VM v8.4 & Recovery : Siap di $HOST_DIR" -ForegroundColor Green
+Write-Host "  - Open VM v8.5 & AutoBoot : $(if($SkipAutoBoot){'Skip AutoBoot'}else{'AKTIF (Hanya saat Reboot CPU < 2m / MT PB / Perintah Owner)'})" -ForegroundColor Green
 Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
-# === [6/6] Langkah Lanjutan Opsional: Open VM v8.4 / Install VMQueueAgent ke semua VM ===
+# === [6/6] Langkah Lanjutan Opsional: Open VM v8.5 / Install VMQueueAgent ke semua VM ===
 $doOpenVm = [bool]$OpenVm
 $doInstallVms = [bool]$InstallVms
 
 if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
     Write-Host ""
     if ($vmCnt -eq 0) {
-        $ans1 = Read-Host "[OPSIONAL] Saat ini 0 VM menyala. Mau langsung jalankan Open VM v8.4 sekarang? (Y/N)"
+        $ans1 = Read-Host "[OPSIONAL - PERINTAH OWNER] Saat ini 0 VM menyala. Mau langsung jalankan Open VM v8.5 sekarang? (Y/N)"
         if ($ans1 -match '^[Yy]') { $doOpenVm = $true }
     } elseif ($isFreshPc) {
         $ans2 = Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install VMQueueAgent v3.9.11 ke semua VM sekarang? (Y/N)"
@@ -450,12 +516,12 @@ if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
 
 if ($doOpenVm) {
     Write-Host ""
-    Write-Host "[6/6] Menjalankan OPEN VM v8.4 (Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
-    $openArgs = @{}
+    Write-Host "[6/6] Menjalankan OPEN VM v8.5 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
+    $openArgs = @{ TriggerReason = "OWNER" }
     if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
     if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
     if ($vmCnt -eq 0) { $openArgs["NoPrompt"] = $true }
-    & (Join-Path $HOST_DIR "OPEN_VM_V84.ps1") @openArgs
+    & (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") @openArgs
     $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
 }
 

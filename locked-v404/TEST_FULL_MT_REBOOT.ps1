@@ -170,17 +170,17 @@ if ($DryRun) {
     exit 0
 }
 
-# Konfirmasi 1x di awal sebelum mematikan VM & restart PC
-if (-not $NoPrompt) {
+# Konfirmasi 1x di awal sebelum mematikan VM & restart PC (tidak perlu tanya jika hanya -InstallPermanentAutoBoot!)
+if (-not $NoPrompt -and -not $InstallPermanentAutoBoot) {
     Write-Host ""
     Write-Host "============================================================================" -ForegroundColor Yellow
     Write-Host "  PERHATIAN: PC ini akan:" -ForegroundColor Yellow
     Write-Host "   1) Mematikan $($runningVms.Count) VM yang sedang menyala" -ForegroundColor Yellow
     if (-not $SkipReboot) {
         Write-Host "   2) MERESTART WINDOWS secara otomatis!" -ForegroundColor Yellow
-        Write-Host "   3) Setelah masuk Windows, otomatis buka Z-Launcher -> update PB -> Open VM v8.3" -ForegroundColor Yellow
+        Write-Host "   3) Setelah masuk Windows, otomatis buka Z-Launcher -> update PB -> Open VM v8.5" -ForegroundColor Yellow
     } else {
-        Write-Host "   2) (Skip Restart PC) Langsung buka Z-Launcher -> update PB -> Open VM v8.3" -ForegroundColor Yellow
+        Write-Host "   2) (Skip Restart PC) Langsung buka Z-Launcher -> update PB -> Open VM v8.5" -ForegroundColor Yellow
     }
     Write-Host "  (Pastikan Windows di PC ini Auto-Login ke Desktop, tidak nyangkut layar password!)" -ForegroundColor Cyan
     Write-Host "============================================================================" -ForegroundColor Yellow
