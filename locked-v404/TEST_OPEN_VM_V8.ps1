@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v8.6 (ATURAN 3 KONDISI + FIX MY COMPUTER TANPA FOLDER + GUI HARD GUARD)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v8.7 (ATURAN 3 KONDISI + CEK BIOS SVM/VT-x + FIX MY COMPUTER)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -43,6 +43,26 @@ Write-Host "    3) Perintah langsung Owner (OWNER)" -ForegroundColor Yellow
 Write-Host "  Trigger Saat Ini : $TriggerReason | CPU Up Time: ${effectiveUptimeSec}s (live=${currentUptimeSec}s)" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+# === CEK CEPAT BIOS VIRTUALIZATION (SVM Mode / Intel VT-x) ===
+if (-not $FixViewOnly -and -not $DryRun) {
+    try {
+        $cpuInfo = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cpuInfo -and ($cpuInfo.VirtualizationFirmwareEnabled -eq $false)) {
+            $csInfo = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not ($csInfo -and $csInfo.HypervisorPresent)) {
+                Write-Host "============================================================================" -ForegroundColor Red
+                Write-Host "  [STOP AMAN - BIOS VIRTUALIZATION MATI!]" -ForegroundColor Red
+                Write-Host "  CPU: $($cpuInfo.Name)" -ForegroundColor Yellow
+                Write-Host "  SVM Mode (AMD) / Intel VT-x di BIOS PC ini masih DISABLED!" -ForegroundColor Yellow
+                Write-Host "  Jika dipaksa start, semua VM akan crash 'Error: The operation was canceled' (cpuid.c:376)." -ForegroundColor Yellow
+                Write-Host "  Solusi: Restart PC -> masuk BIOS (Del/F2) -> aktifkan SVM Mode / VT-x -> F10 Save!" -ForegroundColor Cyan
+                Write-Host "============================================================================" -ForegroundColor Red
+                exit 1
+            }
+        }
+    } catch {}
+}
 
 # === GERBANG KERAS ATURAN 3 KONDISI (0% kompromi!) ===
 if (-not $FixViewOnly -and -not $DryRun) {
@@ -2380,7 +2400,7 @@ public static class VmHybridOpenerV8
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
         Log("\n============================================================================", ConsoleColor.Cyan);
-        Log(string.Format("[SELESAI v8.4] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
+        Log(string.Format("[SELESAI v8.7] VM target menyala: {0}/{1} VM | Gagal: {2} VM",
             finalTargetOn, allTargetVms.Count, failedVms.Count), failedVms.Count == 0 ? ConsoleColor.Green : ConsoleColor.Yellow);
         if (failedVms.Count > 0)
         {
