@@ -100,9 +100,17 @@ if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
     Write-Host ""
 }
 
+function Safe-DeleteFile([string]$p) {
+    try { if ($p -and [System.IO.File]::Exists($p)) { [System.IO.File]::Delete($p) } } catch {}
+}
+
+function Safe-DeleteDir([string]$p) {
+    try { if ($p -and [System.IO.Directory]::Exists($p)) { [System.IO.Directory]::Delete($p, $true) } } catch {}
+}
+
 function Get-LocalSha([string]$p) {
-    if (-not (Test-Path $p)) { return "" }
-    return (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $p)) { return "" }
+    return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 function Resolve-LocalOrDownload {
@@ -121,17 +129,19 @@ function Resolve-LocalOrDownload {
         foreach ($ln in $LocalNames) {
             foreach ($base in @($SCRIPT_DIR, (Join-Path $SCRIPT_DIR "files"), (Join-Path $SCRIPT_DIR "locked-v404"))) {
                 $cand = Join-Path $base $ln
-                if (Test-Path $cand) {
+                if (Test-Path -LiteralPath $cand) {
                     if (-not $ExpectedSha -or ((Get-LocalSha $cand) -eq $ExpectedSha)) {
-                        Copy-Item -Path $cand -Destination $DestPath -Force
+                        Copy-Item -LiteralPath $cand -Destination $DestPath -Force
                         return "LOCAL_OK"
                     }
                 }
             }
         }
     }
-    # 3) Download online + verifikasi SHA256
-    $tmp = Join-Path $env:TEMP ("dl_" + [System.IO.Path]::GetRandomFileName())
+    # 3) Download online + verifikasi SHA256 (pakai long-path _tmp agar kebal bug 8.3 ~1 di PowerShell 5.1!)
+    $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
+    New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
+    $tmp = Join-Path $workTmp ("dl_" + [System.IO.Path]::GetRandomFileName())
     try {
         Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec 90
         if ($ExpectedSha) {
@@ -140,10 +150,10 @@ function Resolve-LocalOrDownload {
                 throw "SHA256 mismatch untuk $Url (dapat=$got, harus=$ExpectedSha)"
             }
         }
-        Copy-Item -Path $tmp -Destination $DestPath -Force
+        Copy-Item -LiteralPath $tmp -Destination $DestPath -Force
         return "DOWNLOAD_OK"
     } finally {
-        if (Test-Path $tmp) { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue }
+        Safe-DeleteFile $tmp
     }
 }
 
@@ -199,9 +209,9 @@ foreach ($ep in $exclPaths) {
 }
 Write-Host "  [OK] Folder siap & Defender Exclusion terpasang." -ForegroundColor Green
 
-# === [2/6] Unduh / Verifikasi SHA256 ke Staging Temp SEBELUM matikan proses lama ===
+# === [2/6] Unduh / Verifikasi SHA256 ke Staging Folder SEBELUM matikan proses lama ===
 Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.15 + Watchdog v4.1.10 + VM v3.9.11)..." -ForegroundColor Yellow
-$stageDir = Join-Path $env:TEMP ("pb_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
+$stageDir = Join-Path $BOT_ROOT ("_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
 $needHost = ((Get-LocalSha $HOST_EXE) -ne $HOST_SHA)
@@ -260,10 +270,11 @@ for ($w = 0; $w -lt 16; $w++) {
     $left | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-if ($needHost) { Copy-Item -Path $stHost -Destination $HOST_EXE -Force }
-if ($needWd)   { Copy-Item -Path $stWd   -Destination $WD_EXE   -Force }
-if ($needVm)   { Copy-Item -Path $stVm   -Destination $VM_EXE   -Force }
-Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+if ($needHost) { Copy-Item -LiteralPath $stHost -Destination $HOST_EXE -Force }
+if ($needWd)   { Copy-Item -LiteralPath $stWd   -Destination $WD_EXE   -Force }
+if ($needVm)   { Copy-Item -LiteralPath $stVm   -Destination $VM_EXE   -Force }
+Safe-DeleteDir $stageDir
+Safe-DeleteDir (Join-Path $BOT_ROOT "_tmp_dl")
 
 # Ganti Watchdog legacy 1 Des jika masih ada di Documents\VMwareWatchdog
 if ((Test-Path $LEG_EXE) -and ((Get-LocalSha $LEG_EXE) -ne $WD_SHA)) {
@@ -396,7 +407,7 @@ Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger @($
 
 # Jalankan HostSheetBridge.exe langsung (winexe + Mutex) -> 0% jendela biru kedip tiap 5 menit!
 foreach ($oldFile in @((Join-Path $HOST_DIR "host_guard.ps1"), (Join-Path $HOST_DIR "keepalive_host.vbs"))) {
-    if (Test-Path $oldFile) { Remove-Item $oldFile -Force -ErrorAction SilentlyContinue }
+    Safe-DeleteFile $oldFile
 }
 $hAction = New-ScheduledTaskAction -Execute $HOST_EXE -Argument "--noupdate" -WorkingDirectory $HOST_DIR
 Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
@@ -404,8 +415,7 @@ Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Tr
 # Bersihkan shortcut Startup non-Admin lama agar tidak bentrok UIPI pasca-reboot
 $startupDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
 foreach ($lnk in @("PB_HostSheetBridge.lnk", "PB_VMwareWatchdog.lnk")) {
-    $lp = Join-Path $startupDir $lnk
-    if (Test-Path $lp) { Remove-Item $lp -Force -ErrorAction SilentlyContinue }
+    Safe-DeleteFile (Join-Path $startupDir $lnk)
 }
 
 Start-Process -FilePath $HOST_EXE -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
