@@ -11,19 +11,53 @@
     [int]$OpenTabsSettleSec = 3,
     [ValidateSet("nogui", "gui")]
     [string]$StartMode = "nogui",
-    [switch]$NoPrompt
+    [switch]$NoPrompt,
+    [ValidateSet("OWNER", "MT_PB", "AUTO_REBOOT")]
+    [string]$TriggerReason = "OWNER",
+    [int]$MaxRebootUptimeSec = 120,
+    [int]$InitialUptimeSec = -1
 )
 
 $ErrorActionPreference = "Stop"
+
+# Helper akurat membaca Windows CPU Up Time (detik, sama persis dengan Task Manager -> CPU -> Up time)
+if (-not ("PbUptimeNative" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PbUptimeNative {
+    [DllImport("kernel32.dll")]
+    public static extern ulong GetTickCount64();
+}
+"@
+}
+$currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 1000.0)
+$effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
+
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT TESTING OPEN VM v8.4 (X-RAY CALIBRATED VMWARE 10/12 + AUTO-EXPAND + GUI GUARD)" -ForegroundColor Cyan
-Write-Host "  0. Guard 0 VM : jika ada VM nyala -> tampilkan daftar -> opsi Hard Stop 0 VM" -ForegroundColor Yellow
-Write-Host "  1. Jendela 1  : Folder terbanyak -> Open ALL Tabs (MN_GETHMENU exact 'Open')" -ForegroundColor Green
-Write-Host "  2. Jendela 2  : (-n) Folder sedikit -> Open ALL Tabs (CNoFlickerButton+Pane)" -ForegroundColor Green
-Write-Host "  3. GUI Locked : Tab Folder + Small Thumbnails + Resize (SEBELUM VM nyala!)" -ForegroundColor Green
-Write-Host "  4. Start BG   : Nyalakan VM 1-per-1 lewat background (nogui) + Self-Eval" -ForegroundColor Green
+Write-Host "  BOT OPEN VM v8.5 (ATURAN 3 KONDISI + X-RAY VMWARE 10/12 + GUI HARD GUARD)" -ForegroundColor Cyan
+Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
+Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
+Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
+Write-Host "    3) Perintah langsung Owner (OWNER)" -ForegroundColor Yellow
+Write-Host "  Trigger Saat Ini : $TriggerReason | CPU Up Time: ${effectiveUptimeSec}s (live=${currentUptimeSec}s)" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+# === GERBANG KERAS ATURAN 3 KONDISI (0% kompromi!) ===
+if (-not $FixViewOnly -and -not $DryRun) {
+    if ($TriggerReason -eq "AUTO_REBOOT" -and $effectiveUptimeSec -ge $MaxRebootUptimeSec) {
+        Write-Host "[STOP AMAN - ATURAN OPEN SEMUA VM v8.5] Trigger=AUTO_REBOOT DITOLAK!" -ForegroundColor Red
+        Write-Host "  CPU Up Time terdeteksi = ${effectiveUptimeSec} detik (>= ${MaxRebootUptimeSec} detik / 2 menit)." -ForegroundColor Yellow
+        Write-Host "  Kondisi bukan PC baru habis restart -> 0 jendela VMware dibuka, 0 VM dinyalakan!" -ForegroundColor Yellow
+        try {
+            $logDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
+            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+            Add-Content -Path (Join-Path $logDir "open_vm_v8_test.log") -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] [STOP AMAN - ATURAN 3 KONDISI] AUTO_REBOOT ditolak: CPU Uptime=${effectiveUptimeSec}s >= ${MaxRebootUptimeSec}s (0 VM dinyalakan)") -Encoding UTF8
+        } catch {}
+        exit 0
+    }
+}
 
 $wpfDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
 if (-not (Test-Path "$wpfDir\UIAutomationClient.dll")) {
