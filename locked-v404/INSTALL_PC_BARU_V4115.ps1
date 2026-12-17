@@ -499,34 +499,56 @@ Write-Host "  - Open VM v8.5 & AutoBoot : $(if($SkipAutoBoot){'Skip AutoBoot'}el
 Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
-# === [6/6] Langkah Lanjutan Opsional: Open VM v8.5 / Install VMQueueAgent ke semua VM ===
+# === [6/6] Langkah Lanjutan All-in-One: Open VM v8.5 -> Otomatis Install VMQueueAgent v3.9.11 ke Semua VM ===
 $doOpenVm = [bool]$OpenVm
 $doInstallVms = [bool]$InstallVms
 
 if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
     Write-Host ""
     if ($vmCnt -eq 0) {
-        $ans1 = Read-Host "[OPSIONAL - PERINTAH OWNER] Saat ini 0 VM menyala. Mau langsung jalankan Open VM v8.5 sekarang? (Y/N)"
-        if ($ans1 -match '^[Yy]') { $doOpenVm = $true }
-    } elseif ($isFreshPc) {
-        $ans2 = Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install VMQueueAgent v3.9.11 ke semua VM sekarang? (Y/N)"
-        if ($ans2 -match '^[Yy]') { $doInstallVms = $true }
+        Write-Host "[LANGKAH LANJUTAN - 0 VM MENYALA] Pilih aksi:" -ForegroundColor Yellow
+        Write-Host "  [1] ALL-IN-ONE (Rekomendasi PC Baru): Open VM v8.5 -> otomatis Install VMQueueAgent v3.9.11 ke semua VM!" -ForegroundColor Green
+        Write-Host "  [2] Open VM v8.5 SAJA (tanpa install ulang VMQueueAgent di dalam VM)" -ForegroundColor Cyan
+        Write-Host "  [N] Selesai dulu (Host + Watchdog + Live Hub sudah aktif)" -ForegroundColor DarkGray
+        $ans1 = (Read-Host "Ketik pilihan (1 / 2 / N)").Trim()
+        if ($ans1 -match '^(1|[Yy])$') {
+            $doOpenVm = $true
+            $doInstallVms = $true
+        } elseif ($ans1 -eq '2') {
+            $doOpenVm = $true
+        }
+    } else {
+        $ans2 = (Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install/update VMQueueAgent v3.9.11 ke semua VM sekarang? (Y/N)").Trim()
+        if ($ans2 -match '^[Yy]$') { $doInstallVms = $true }
     }
 }
 
 if ($doOpenVm) {
     Write-Host ""
-    Write-Host "[6/6] Menjalankan OPEN VM v8.5 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
+    Write-Host "[6A/6] Menjalankan OPEN VM v8.5 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
     $openArgs = @{ TriggerReason = "OWNER" }
     if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
     if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
     if ($vmCnt -eq 0) { $openArgs["NoPrompt"] = $true }
     & (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") @openArgs
     $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
+
+    if ($doInstallVms -and $vmCnt -gt 0) {
+        Write-Host ""
+        Write-Host "[JEDA BOOT VM] Menunggu 45 detik agar seluruh $vmCnt VM selesai masuk desktop Windows sebelum install VMQueueAgent v3.9.11..." -ForegroundColor Yellow
+        for ($w = 45; $w -gt 0; $w -= 5) {
+            Write-Host "  ... mulai install VM dalam $w detik" -ForegroundColor DarkGray
+            Start-Sleep -Seconds ([Math]::Min(5, $w))
+        }
+    }
 }
 
 if ($doInstallVms) {
-    Write-Host ""
-    Write-Host "[6/6] Memasang VMQueueAgent v3.9.11 ke seluruh VM yang menyala ($vmCnt VM)..." -ForegroundColor Cyan
-    & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
+    if ($vmCnt -le 0) {
+        Write-Host "[SKIP INSTALL VM] Tidak ada VM menyala (0 VM). Nyalakan VM dulu lalu klik 2_KLIK_INSTALL_SEMUA_VM.bat." -ForegroundColor Yellow
+    } else {
+        Write-Host ""
+        Write-Host "[6B/6] Memasang VMQueueAgent v3.9.11 ke seluruh $vmCnt VM yang menyala (auto backup & restore macro asli)..." -ForegroundColor Cyan
+        & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
+    }
 }
