@@ -17,25 +17,52 @@
     [switch]$SkipPbUpdate,
     [switch]$ForceOpenVm,
     [switch]$FixViewOnly,
-    [switch]$NoPrompt
+    [switch]$NoPrompt,
+    [ValidateSet("OWNER", "MT_PB", "AUTO_REBOOT")]
+    [string]$TriggerReason = "OWNER",
+    [int]$MaxRebootUptimeSec = 120,
+    [int]$InitialUptimeSec = -1
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "d09199ccca3b6e81c785bd7d6aedb577dd83f6e4"
+$V83_COMMIT = "67c7f2dc22327450a8f51a4cab31f0273b64ea89"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
+
+if (-not ("PbUptimeNative" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PbUptimeNative {
+    [DllImport("kernel32.dll")]
+    public static extern ulong GetTickCount64();
+}
+"@
+}
+$currentUptimeSec   = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 1000.0)
+$effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT PASCA-RESTART / PASCA-MT v3.0: Z-LAUNCHER v2.2 -> OPEN VM v8.3" -ForegroundColor Cyan
+Write-Host "  BOT PASCA-RESTART / MT PB v3.1: Z-LAUNCHER v2.2 -> OPEN VM v8.5" -ForegroundColor Cyan
+Write-Host "  - Trigger : $TriggerReason | CPU Up Time: ${effectiveUptimeSec}s (batas reboot: < ${MaxRebootUptimeSec}s / 2 mnt)" -ForegroundColor Yellow
 Write-Host "  - Tahap 1 : Wajib cek Z-Launcher PB 1x (Anti-Stuck ${StuckTimeoutSec}s kill & ulang)" -ForegroundColor Green
 Write-Host "              Jika server masih MT -> tahan buka VM + cek ulang tiap ${MtRetryIntervalMin} mnt!" -ForegroundColor Green
-Write-Host "  - Tahap 2 : Open VM v8.3 (Pre-Open All Tabs -> Small Thumb -> BG nogui)" -ForegroundColor Green
+Write-Host "  - Tahap 2 : Open VM v8.5 (Pre-Open All Tabs -> Small Thumb -> BG nogui)" -ForegroundColor Green
 Write-Host "  - Admin   : $(if ($isAdmin) { 'YA' } else { 'TIDAK (disarankan Run as Administrator!)' })" -ForegroundColor $(if ($isAdmin) { "Cyan" } else { "Yellow" })
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+# Guard keras Aturan 3 Kondisi: AUTO_REBOOT wajib CPU Up Time < 2 menit (120 detik) SEBELUM buka Z-Launcher maupun VM!
+if (-not $FixViewOnly -and -not $DryRun -and -not $UpdatePbOnly) {
+    if ($TriggerReason -eq "AUTO_REBOOT" -and $effectiveUptimeSec -ge $MaxRebootUptimeSec) {
+        Write-Host "[STOP AMAN - ATURAN OPEN SEMUA VM v3.1] Trigger=AUTO_REBOOT ditolak!" -ForegroundColor Red
+        Write-Host "  CPU Up Time = ${effectiveUptimeSec} detik (>= ${MaxRebootUptimeSec} detik / 2 menit) -> 0 Z-Launcher dibuka, 0 VM dinyalakan!" -ForegroundColor Yellow
+        exit 0
+    }
+}
 
 # Guard config.ini: jika PC ini diset MANUAL (AutoBootManual=true atau FolderAktif=MANUAL), langsung STOP AMAN!
 $cfgFile = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host\config.ini"
@@ -1214,16 +1241,19 @@ if (-not $pbOk -and -not $ForceOpenVm) {
 }
 
 # ============================================================================
-# EKSEKUSI TAHAP 2: LANGSUNG OPEN VM v8.3 (OTOMATIS, -NoPrompt)
+# EKSEKUSI TAHAP 2: LANGSUNG OPEN VM v8.5 (OTOMATIS, -NoPrompt + TriggerReason)
 # ============================================================================
 Write-Host ""
-Write-Host "================ [TAHAP 2/2: OPEN VM v8.3] ================" -ForegroundColor Cyan
+Write-Host "================ [TAHAP 2/2: OPEN VM v8.5 ($TriggerReason)] ================" -ForegroundColor Cyan
 Start-Sleep -Seconds 2
 
 $openArgs = @{
-    DelaySec     = $DelaySec
-    RoomDelaySec = $RoomDelaySec
-    NoPrompt     = $true
+    DelaySec           = $DelaySec
+    RoomDelaySec       = $RoomDelaySec
+    NoPrompt           = $true
+    TriggerReason      = $TriggerReason
+    MaxRebootUptimeSec = $MaxRebootUptimeSec
+    InitialUptimeSec   = $effectiveUptimeSec
 }
 if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
 if ($MaxFolders -gt 0) { $openArgs["MaxFolders"] = $MaxFolders }
