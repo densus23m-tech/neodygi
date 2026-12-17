@@ -1,0 +1,466 @@
+﻿<#
+.SYNOPSIS
+    INSTALL_PC_BARU_V4115.ps1 — Paketan All-in-One PC Baru & Onboarding Live Hub Permanen
+    Versi Terkunci & Terverifikasi (Des 2026):
+      - HostSheetBridge v4.1.15  (Live Hub wss://pb.kasirdygi.xyz/ws/agent, Intip Layar, Remote Control, MachineGuid, AutoUpdateLocked=true)
+      - VMwareWatchdog  v4.1.10  (Auto-solve MKS/SVGA/code 6/Low Memory + Auto-Return Small Thumbnails X-Ray)
+      - VMQueueAgent    v3.9.11  (Ringan 65-75%, Unlock vmrun, Clipboard 2-Arah, ZLauncher Auto-Solve, Mid-Batch OUT CLAN)
+      - Open VM         v8.4     (Pre-Open Tabs -> Small Thumbnails + Resize -> BG nogui + GUI Hard Guard)
+      - Recovery Crash  v1.0     (Smart Crash-Only Recovery, Skip Manual Power Off, Prioritas TB, Circuit Breaker 2x/jam)
+      - Scheduled Task Admin     (RunLevel=Highest, Zero-Flash 0% kedip PowerShell biru, Anti-UIPI pasca-reboot)
+      - Defender Exclusion       (VMwareBot + VMware Workstation + Virtual Machines)
+
+    Mendukung:
+      - PC BARU 100% polos (otomatis buat struktur folder & config.ini lengkap)
+      - PC LAMA yang sudah punya config.ini (100% mempertahankan PcName/Stage/ScanFolders lama)
+      - Mode Offline (pakai file lokal dari paket ZIP jika ada) maupun Online (unduh GitHub + verifikasi SHA256)
+#>
+param(
+    [string]$PcName = "",
+    [string]$HubWsUrl = "https://pb.kasirdygi.xyz",
+    [int]$HubTelemetrySec = 10,
+    [switch]$OpenVm,
+    [switch]$InstallVms,
+    [switch]$InstallAutoBoot,
+    [switch]$NoInteractive,
+    [string]$Folders = "",
+    [int]$TargetVm = 0
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host "[ERROR] Wajib jalankan di 'Administrator: Windows PowerShell' (klik kanan -> Run as administrator)!" -ForegroundColor Red
+    exit 1
+}
+
+# === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
+$HOST_SHA  = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/0c631195f97fb204ea996d533d44ff7b9fb7e07b/locked-v404/HostSheetBridge_v4115.exe"
+
+$WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
+$WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/d0dad33aa49694b4ce8ad751099423556093787c/locked-v404/VMwareWatchdog_v4110.exe"
+
+$VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
+$VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19821c8484f397a03e84764c8f29e0415c9c8719/locked-v404/VMQueueAgent_v3911.exe"
+
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/adc01089f72acc217baec39c9d8facd9c24f6147/locked-v404/TEST_OPEN_VM_V8.ps1"
+$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d591125947269aa6c5e515c74986d645c5045f/locked-v404/TEST_RECOVERY_VM_V1.ps1"
+$MT_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a25a4a9d821923d68b5a044b96ef93d375b4cf1a/locked-v404/TEST_FULL_MT_REBOOT.ps1"
+
+$HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
+
+# Normalisasi URL Hub ke wss://.../ws/agent
+$HubWsUrl = $HubWsUrl.Trim().TrimEnd('/')
+if ($HubWsUrl -match '^https://') { $HubWsUrl = $HubWsUrl -replace '^https://', 'wss://' }
+elseif ($HubWsUrl -match '^http://') { $HubWsUrl = $HubWsUrl -replace '^http://', 'ws://' }
+if ($HubWsUrl -notmatch '/ws/agent(\?|$)') { $HubWsUrl = "$HubWsUrl/ws/agent" }
+
+$SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+$DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
+$BOT_ROOT   = Join-Path $DOCS_DIR "VMwareBot"
+$HOST_DIR   = Join-Path $BOT_ROOT "Host"
+$VM_DIR     = Join-Path $BOT_ROOT "VM"
+$WD_DIR     = Join-Path $BOT_ROOT "Watchdog"
+$QUEUE_DIR  = Join-Path $BOT_ROOT "queue"
+
+$HOST_EXE   = Join-Path $HOST_DIR "HostSheetBridge.exe"
+$WD_EXE     = Join-Path $WD_DIR "VMwareWatchdog.exe"
+$VM_EXE     = Join-Path $VM_DIR "VMQueueAgent.exe"
+$CFG_PATH   = Join-Path $HOST_DIR "config.ini"
+$VM_CFG     = Join-Path $VM_DIR "config.ini"
+$LEG_EXE    = Join-Path $DOCS_DIR "VMwareWatchdog\VMwareWatchdog.exe"
+$ALT_WD     = Join-Path $HOST_DIR "VMwareWatchdog.exe"
+
+$isFreshPc  = -not (Test-Path $CFG_PATH)
+
+Write-Host "============================================================================" -ForegroundColor Cyan
+Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.15 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
+Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.4" -ForegroundColor Green
+Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
+Write-Host "============================================================================" -ForegroundColor Cyan
+Write-Host "  [MODE]       : $(if ($isFreshPc) { 'PC BARU (Fresh Install Lengkap)' } else { 'PC LAMA (Upgrade + Hub Permanen, Config Lama Aman)' })" -ForegroundColor Yellow
+Write-Host "  [TARGET HUB] : $HubWsUrl" -ForegroundColor Cyan
+Write-Host "  [FOLDER BOT] : $BOT_ROOT" -ForegroundColor Cyan
+Write-Host ""
+
+if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
+    $defName = $env:COMPUTERNAME
+    if ($NoInteractive) {
+        $PcName = $defName
+    } else {
+        $inp = Read-Host "Masukkan Nama PC (sesuai daftar armada / Google Sheet, ENTER untuk pakai '$defName')"
+        if ([string]::IsNullOrWhiteSpace($inp)) { $PcName = $defName } else { $PcName = $inp.Trim() }
+    }
+    Write-Host "  [NAMA PC]    : $PcName" -ForegroundColor Green
+    Write-Host ""
+}
+
+function Get-LocalSha([string]$p) {
+    if (-not (Test-Path $p)) { return "" }
+    return (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Resolve-LocalOrDownload {
+    param(
+        [string[]]$LocalNames,
+        [string]$Url,
+        [string]$DestPath,
+        [string]$ExpectedSha = ""
+    )
+    # 1) Cek jika sudah terpasang persis sesuai SHA256
+    if ($ExpectedSha -and ((Get-LocalSha $DestPath) -eq $ExpectedSha)) {
+        return "ALREADY_LATEST"
+    }
+    # 2) Cek file lokal (paket ZIP offline di folder script / subfolder files)
+    if ($SCRIPT_DIR) {
+        foreach ($ln in $LocalNames) {
+            foreach ($base in @($SCRIPT_DIR, (Join-Path $SCRIPT_DIR "files"), (Join-Path $SCRIPT_DIR "locked-v404"))) {
+                $cand = Join-Path $base $ln
+                if (Test-Path $cand) {
+                    if (-not $ExpectedSha -or ((Get-LocalSha $cand) -eq $ExpectedSha)) {
+                        Copy-Item -Path $cand -Destination $DestPath -Force
+                        return "LOCAL_OK"
+                    }
+                }
+            }
+        }
+    }
+    # 3) Download online + verifikasi SHA256
+    $tmp = Join-Path $env:TEMP ("dl_" + [System.IO.Path]::GetRandomFileName())
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec 90
+        if ($ExpectedSha) {
+            $got = Get-LocalSha $tmp
+            if ($got -ne $ExpectedSha) {
+                throw "SHA256 mismatch untuk $Url (dapat=$got, harus=$ExpectedSha)"
+            }
+        }
+        Copy-Item -Path $tmp -Destination $DestPath -Force
+        return "DOWNLOAD_OK"
+    } finally {
+        if (Test-Path $tmp) { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Upsert-IniKey([System.Collections.Generic.List[string]]$lines, [string]$section, [string]$key, [string]$value) {
+    $pat = "^\s*" + [regex]::Escape($key) + "\s*="
+    $replaced = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -match $pat) {
+            if (-not $replaced) {
+                $lines[$i] = "$key=$value"
+                $replaced = $true
+            } else {
+                $lines[$i] = "; duplicate removed: " + $lines[$i]
+            }
+        }
+    }
+    if ($replaced) { return }
+    $inSec = $false; $secStart = -1; $secEnd = $lines.Count
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t = $lines[$i].Trim()
+        if ($t -match '^\[(.+)\]$') {
+            if ($inSec) { $secEnd = $i; break }
+            if ($Matches[1].Trim().Equals($section, [System.StringComparison]::OrdinalIgnoreCase)) { $inSec = $true; $secStart = $i }
+        }
+    }
+    if ($secStart -ge 0) { $lines.Insert($secEnd, "$key=$value") }
+    else { $lines.Add("[$section]"); $lines.Add("$key=$value") }
+}
+
+# === [1/6] Buat Folder & Defender Exclusion ===
+Write-Host "[1/6] Menyiapkan struktur folder VMwareBot & Windows Defender Exclusion..." -ForegroundColor Yellow
+foreach ($d in @(
+    $BOT_ROOT, $HOST_DIR, $VM_DIR, $WD_DIR, $QUEUE_DIR,
+    "$QUEUE_DIR\requests", "$QUEUE_DIR\responses", "$QUEUE_DIR\pongs",
+    "$QUEUE_DIR\dc_events", "$QUEUE_DIR\vm_anomalies", "$QUEUE_DIR\mt_signals"
+)) {
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+}
+
+$exclPaths = @(
+    $BOT_ROOT,
+    (Join-Path $DOCS_DIR "Virtual Machines"),
+    "D:\Virtual Machines",
+    "C:\Program Files (x86)\VMware\VMware Workstation",
+    "C:\Program Files\VMware\VMware Workstation"
+)
+foreach ($ep in $exclPaths) {
+    try {
+        if (($ep -eq $BOT_ROOT) -or (Test-Path $ep)) {
+            Add-MpPreference -ExclusionPath $ep -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+Write-Host "  [OK] Folder siap & Defender Exclusion terpasang." -ForegroundColor Green
+
+# === [2/6] Unduh / Verifikasi SHA256 ke Staging Temp SEBELUM matikan proses lama ===
+Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.15 + Watchdog v4.1.10 + VM v3.9.11)..." -ForegroundColor Yellow
+$stageDir = Join-Path $env:TEMP ("pb_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+$needHost = ((Get-LocalSha $HOST_EXE) -ne $HOST_SHA)
+$needWd   = ((Get-LocalSha $WD_EXE)   -ne $WD_SHA)
+$needVm   = ((Get-LocalSha $VM_EXE)   -ne $VM_SHA)
+
+$stHost = Join-Path $stageDir "HostSheetBridge.exe"
+$stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
+$stVm   = Join-Path $stageDir "VMQueueAgent.exe"
+
+if ($needHost) {
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4115.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    Write-Host "  [OK] HostSheetBridge v4.1.15 ($r, SHA256 valid)" -ForegroundColor Green
+} else {
+    Write-Host "  [OK] HostSheetBridge sudah v4.1.15" -ForegroundColor Green
+}
+if ($needWd) {
+    $r = Resolve-LocalOrDownload -LocalNames @("VMwareWatchdog_v4110.exe","VMwareWatchdog.exe") -Url $WD_URL -DestPath $stWd -ExpectedSha $WD_SHA
+    Write-Host "  [OK] VMwareWatchdog v4.1.10 ($r, SHA256 valid)" -ForegroundColor Green
+} else {
+    Write-Host "  [OK] VMwareWatchdog sudah v4.1.10" -ForegroundColor Green
+}
+if ($needVm) {
+    $r = Resolve-LocalOrDownload -LocalNames @("VMQueueAgent_v3911.exe","VMQueueAgent.exe") -Url $VM_URL -DestPath $stVm -ExpectedSha $VM_SHA
+    Write-Host "  [OK] VMQueueAgent v3.9.11 ($r, SHA256 valid)" -ForegroundColor Green
+} else {
+    Write-Host "  [OK] VMQueueAgent sudah v3.9.11" -ForegroundColor Green
+}
+
+# File pendukung VM & Script Open VM v8.4 / Recovery v1.0
+$helpers = @(
+    @{ Names = @("install_autostart.bat");     Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat") },
+    @{ Names = @("1_KLIK_INSTALL_VM.bat");     Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat") },
+    @{ Names = @("Install_VMwareBot.mcr");     Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr") },
+    @{ Names = @("auto_install_vms.ps1");      Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1") },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");       Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V84.ps1") },
+    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");   Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1") }
+)
+foreach ($h in $helpers) {
+    $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
+}
+Write-Host "  [OK] Helper VM + Open VM v8.4 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
+
+# === [3/6] Hentikan Host/Watchdog lama & Pasang Binary Baru (0% sentuh VM) ===
+Write-Host "[3/6] Memasang binary terbaru ke Documents\VMwareBot (0% restart VM)..." -ForegroundColor Yellow
+foreach ($tn in @("VMwareWatchdog", "PB_HostSheetBridge_Guard")) {
+    try { Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue } catch {}
+}
+Stop-Process -Name VMwareWatchdog, HostSheetBridge -Force -ErrorAction SilentlyContinue
+for ($w = 0; $w -lt 16; $w++) {
+    Start-Sleep -Milliseconds 350
+    $left = Get-Process -Name VMwareWatchdog, HostSheetBridge -ErrorAction SilentlyContinue
+    if (-not $left) { break }
+    $left | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+if ($needHost) { Copy-Item -Path $stHost -Destination $HOST_EXE -Force }
+if ($needWd)   { Copy-Item -Path $stWd   -Destination $WD_EXE   -Force }
+if ($needVm)   { Copy-Item -Path $stVm   -Destination $VM_EXE   -Force }
+Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+
+# Ganti Watchdog legacy 1 Des jika masih ada di Documents\VMwareWatchdog
+if ((Test-Path $LEG_EXE) -and ((Get-LocalSha $LEG_EXE) -ne $WD_SHA)) {
+    try {
+        if (-not (Test-Path "$LEG_EXE.old_bak")) { Copy-Item $LEG_EXE "$LEG_EXE.old_bak" -Force -EA SilentlyContinue }
+        Copy-Item -Path $WD_EXE -Destination $LEG_EXE -Force
+        Write-Host "  [OK] Legacy Watchdog diganti ke v4.1.10." -ForegroundColor Green
+    } catch {}
+}
+if ((Test-Path $ALT_WD) -and ((Get-LocalSha $ALT_WD) -ne $WD_SHA)) {
+    try { Copy-Item -Path $WD_EXE -Destination $ALT_WD -Force } catch {}
+}
+
+# === [4/6] Buat / Perbarui config.ini (Host & VM) ===
+Write-Host "[4/6] Menulis konfigurasi Host & VM (Live Hub Permanen: pb.kasirdygi.xyz)..." -ForegroundColor Yellow
+
+# Deteksi folder Virtual Machines otomatis untuk PC Baru
+$scanFolder = "D:\Virtual Machines"
+if (-not (Test-Path $scanFolder)) {
+    $docVm = Join-Path $DOCS_DIR "Virtual Machines"
+    if (Test-Path $docVm) { $scanFolder = $docVm }
+}
+$vmrunDetected = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
+if (-not (Test-Path $vmrunDetected) -and (Test-Path "C:\Program Files\VMware\VMware Workstation\vmrun.exe")) {
+    $vmrunDetected = "C:\Program Files\VMware\VMware Workstation\vmrun.exe"
+}
+
+if ($isFreshPc) {
+    $hostCfg = @"
+[General]
+WebAppUrl=https://script.google.com/macros/s/AKfycbz9ZymCvPVv3c1xmfip7qK0oCBzdEkHK0GiwXfgRNh8Mlr5A5nIAW4h_9S_Q70iVKdn/exec
+SecretToken=50f189b187faec6ad5981c2f7f3bcd86
+HubWsUrl=$HubWsUrl
+HubTelemetrySec=$HubTelemetrySec
+QueueDir=auto
+PollIntervalMs=1500
+ForceBatchSize=3
+DefaultBatchSize=3
+RequestTimeoutMs=30000
+RetryBackoffMs=15000
+LogMaxBytes=1048576
+AutoResolveVmxDisplayName=true
+PcName=$PcName
+Stage=V2
+RefillFrom=
+RemoteConfigEnabled=true
+AutoUpdateLocked=true
+UpdateSource=https://raw.githubusercontent.com/densus23m-tech/neodygi/main/manifest_locked.ini
+UpdateCheckMinutes=0
+
+[Monitoring]
+Enabled=true
+HeartbeatMinutes=1
+SampleSeconds=60
+NoRotationMinutes=0
+AlertCooldownMinutes=30
+PongTimeoutMinutes=0
+ScanFolders=$scanFolder
+
+[VmLifecycle]
+VmrunPath=$vmrunDetected
+AutoStartOnBoot=false
+SmartBootAutoStart=false
+BootDetectMaxSeconds=180
+AutoStartDelaySec=20
+StaggerDelaySec=45
+StartWaveSize=9
+StartWaveDelaySec=45
+AutoHealStuckEnabled=false
+StartMode=gui
+MaintenanceShutdownEnabled=false
+MaintenanceDay=Tuesday
+MaintenanceShutdownTime=05:00
+MaintenanceEndTime=10:00
+PbLauncherPath=C:\Zepetto\Z-Launcher(ID)\ZLauncher.exe
+AutoCheckPbUpdateMinutes=0
+"@
+    Set-Content -Path $CFG_PATH -Value $hostCfg -Encoding UTF8
+} else {
+    $rawLines = Get-Content -Path $CFG_PATH -Encoding UTF8
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($l in $rawLines) { $list.Add([string]$l) }
+    Upsert-IniKey $list "General" "HubWsUrl" $HubWsUrl
+    Upsert-IniKey $list "General" "HubTelemetrySec" ([string]$HubTelemetrySec)
+    Upsert-IniKey $list "General" "AutoUpdateLocked" "true"
+    if (-not [string]::IsNullOrWhiteSpace($PcName)) {
+        Upsert-IniKey $list "General" "PcName" $PcName
+    }
+    Set-Content -Path $CFG_PATH -Value $list -Encoding UTF8
+    foreach ($l in $list) {
+        if ($l -match '^\s*(PcName|PCName|HostName)\s*=\s*(.+)$') { $PcName = $Matches[2].Trim(); break }
+    }
+}
+
+if (-not (Test-Path $VM_CFG)) {
+    $vmCfg = @"
+[General]
+IdpwPath=C:\ID\idpw.txt
+QuickChangePath=C:\ID\QuickChange.txt
+QueueDir=auto
+PopupTitle=Message
+BatchSize=3
+PollIntervalMs=2000
+ResponsePollMs=1000
+ResponseTimeoutMs=60000
+ErrorRetryMs=15000
+EmptyStockRetryMs=60000
+DelayAfterOkBeforeResumeMs=1200
+ResumeKey=F3
+FocusMacroBeforeResume=true
+MacroWindowTitle=Macro Recorder
+ArchiveLastIdpw=true
+CleanQuickChange=true
+"@
+    Set-Content -Path $VM_CFG -Value $vmCfg -Encoding UTF8
+}
+Write-Host "  [OK] config.ini siap (PC='$PcName', ScanFolders='$scanFolder')." -ForegroundColor Green
+
+# === [5/6] Pasang Scheduled Task Admin Zero-Flash & Nyalakan Host + Watchdog ===
+Write-Host "[5/6] Memasang Scheduled Task Admin Zero-Flash & menyalakan Host + Watchdog..." -ForegroundColor Yellow
+$curUser   = "$env:USERDOMAIN\$env:USERNAME"
+$principal = New-ScheduledTaskPrincipal -UserId $curUser -LogonType Interactive -RunLevel Highest
+$settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
+
+$tLogon    = New-ScheduledTaskTrigger -AtLogOn -User $curUser
+$tRepeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+
+$wdAction  = New-ScheduledTaskAction -Execute $WD_EXE -WorkingDirectory $WD_DIR
+Register-ScheduledTask -TaskName "VMwareWatchdog" -Action $wdAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
+
+# Jalankan HostSheetBridge.exe langsung (winexe + Mutex) -> 0% jendela biru kedip tiap 5 menit!
+foreach ($oldFile in @((Join-Path $HOST_DIR "host_guard.ps1"), (Join-Path $HOST_DIR "keepalive_host.vbs"))) {
+    if (Test-Path $oldFile) { Remove-Item $oldFile -Force -ErrorAction SilentlyContinue }
+}
+$hAction = New-ScheduledTaskAction -Execute $HOST_EXE -Argument "--noupdate" -WorkingDirectory $HOST_DIR
+Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
+
+# Bersihkan shortcut Startup non-Admin lama agar tidak bentrok UIPI pasca-reboot
+$startupDir = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
+foreach ($lnk in @("PB_HostSheetBridge.lnk", "PB_VMwareWatchdog.lnk")) {
+    $lp = Join-Path $startupDir $lnk
+    if (Test-Path $lp) { Remove-Item $lp -Force -ErrorAction SilentlyContinue }
+}
+
+Start-Process -FilePath $HOST_EXE -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
+Start-Process -FilePath $WD_EXE -WorkingDirectory $WD_DIR
+Start-Sleep -Seconds 3
+
+$hp    = Get-Process -Name HostSheetBridge -ErrorAction SilentlyContinue | Select-Object -First 1
+$wp    = Get-Process -Name VMwareWatchdog  -ErrorAction SilentlyContinue | Select-Object -First 1
+$vmCnt = @(Get-Process -Name vmware-vmx    -ErrorAction SilentlyContinue).Count
+$vmwVer = "?"
+foreach ($vp in @("C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe", "C:\Program Files\VMware\VMware Workstation\vmware.exe")) {
+    if (Test-Path $vp) { $vmwVer = (Get-Item $vp).VersionInfo.ProductVersion; break }
+}
+
+if ($InstallAutoBoot) {
+    Write-Host "  [AUTO-BOOT] Memasang jadwal Auto-Boot pasca-restart (Z-Launcher v2.2 -> Open VM v8.4)..." -ForegroundColor Cyan
+    $tmpMt = Join-Path $env:TEMP "TEST_FULL_MT_REBOOT.ps1"
+    $null = Resolve-LocalOrDownload -LocalNames @("TEST_FULL_MT_REBOOT.ps1") -Url $MT_URL -DestPath $tmpMt
+    & $tmpMt -InstallPermanentAutoBoot
+}
+
+Write-Host ""
+Write-Host "============================================================================" -ForegroundColor Green
+Write-Host "  [SELESAI!] PC '$PcName' SUDAH TERPASANG LENGKAP & LIVE DI pb.kasirdygi.xyz!" -ForegroundColor Green
+Write-Host "  - HostSheetBridge v4.1.15 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl" -ForegroundColor Green
+Write-Host "  - VMwareWatchdog  v4.1.10 : PID=$(if($wp){$wp.Id}else{'NONE'}) (Auto-Return Small Thumbnails)" -ForegroundColor Green
+Write-Host "  - VMQueueAgent    v3.9.11 : Siap di $VM_EXE" -ForegroundColor Green
+Write-Host "  - Open VM v8.4 & Recovery : Siap di $HOST_DIR" -ForegroundColor Green
+Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
+Write-Host "============================================================================" -ForegroundColor Green
+
+# === [6/6] Langkah Lanjutan Opsional: Open VM v8.4 / Install VMQueueAgent ke semua VM ===
+$doOpenVm = [bool]$OpenVm
+$doInstallVms = [bool]$InstallVms
+
+if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
+    Write-Host ""
+    if ($vmCnt -eq 0) {
+        $ans1 = Read-Host "[OPSIONAL] Saat ini 0 VM menyala. Mau langsung jalankan Open VM v8.4 sekarang? (Y/N)"
+        if ($ans1 -match '^[Yy]') { $doOpenVm = $true }
+    } elseif ($isFreshPc) {
+        $ans2 = Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install VMQueueAgent v3.9.11 ke semua VM sekarang? (Y/N)"
+        if ($ans2 -match '^[Yy]') { $doInstallVms = $true }
+    }
+}
+
+if ($doOpenVm) {
+    Write-Host ""
+    Write-Host "[6/6] Menjalankan OPEN VM v8.4 (Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
+    $openArgs = @{}
+    if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
+    if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
+    if ($vmCnt -eq 0) { $openArgs["NoPrompt"] = $true }
+    & (Join-Path $HOST_DIR "OPEN_VM_V84.ps1") @openArgs
+    $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
+}
+
+if ($doInstallVms) {
+    Write-Host ""
+    Write-Host "[6/6] Memasang VMQueueAgent v3.9.11 ke seluruh VM yang menyala ($vmCnt VM)..." -ForegroundColor Cyan
+    & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
+}
