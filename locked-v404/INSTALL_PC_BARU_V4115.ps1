@@ -47,8 +47,8 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa8077
 $VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMQueueAgent_v3911.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/67c7f2dc22327450a8f51a4cab31f0273b64ea89/locked-v404/TEST_OPEN_VM_V8.ps1"
-$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/8b11f7693792b711fdb6b0e99e378c17043fa6c2/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/fcb4d650bc3fef52781d77a226b17833c5546e93/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/7249f9893ccc3aac108e8afbf48f0b79de618e73/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
 $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
@@ -248,7 +248,7 @@ $helpers = @(
     @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr") },
     @{ Names = @("auto_install_vms.ps1");           Url = "$HELPER_BASE/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1") },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") },
-    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_67c7f2d.ps1") },
+    @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_fcb4d65.ps1") },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1") },
     @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1") }
 )
@@ -562,3 +562,4 @@ if ($doInstallVms) {
         & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
     }
 }
+

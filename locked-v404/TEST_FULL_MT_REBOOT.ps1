@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$LauncherPath = "",
     [string]$Folders = "",
     [int]$MaxFolders = 0,
@@ -23,10 +23,10 @@ param(
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$PB_OPEN_COMMIT = "8b11f7693792b711fdb6b0e99e378c17043fa6c2"
+$PB_OPEN_COMMIT = "7249f9893ccc3aac108e8afbf48f0b79de618e73"
 $PB_OPEN_SHORT  = $PB_OPEN_COMMIT.Substring(0,7)
 $PB_OPEN_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$PB_OPEN_COMMIT/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$V83_COMMIT     = "67c7f2dc22327450a8f51a4cab31f0273b64ea89"
+$V83_COMMIT     = "fcb4d650bc3fef52781d77a226b17833c5546e93"
 $V83_SHORT      = $V83_COMMIT.Substring(0,7)
 $V83_URL        = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 $SAFE_HOST_SHAS = @(
@@ -548,3 +548,4 @@ for ($c = 8; $c -ge 1; $c--) {
 
 Write-TestLog "Mengirim perintah Restart PC sekarang (shutdown /r /t 2 /f)..." Cyan
 & shutdown.exe /r /t 2 /f /c "Bot Pasca-MT v2.0: Restart PC -> Auto Z-Launcher -> Auto Open VM v8.3"
+
