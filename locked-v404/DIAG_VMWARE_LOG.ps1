@@ -1,3 +1,12 @@
+$ErrorActionPreference = "Continue"
+Write-Output "HOST=$env:COMPUTERNAME | USER=$env:USERNAME"
+$docs = [Environment]::GetFolderPath("MyDocuments")
+$openLog = Join-Path $docs "VMwareBot\Host\open_vm_v8_test.log"
+if (Test-Path $openLog) {
+    Write-Output "=== open_vm_v8_test.log (head 35) ==="
+    Get-Content $openLog -TotalCount 35 | ForEach-Object { Write-Output "  $_" }
+}
+
 $inv = Join-Path $env:APPDATA "VMware\inventory.vmls"
 $vmxs = @()
 if (Test-Path $inv) {
@@ -9,23 +18,20 @@ if (Test-Path $inv) {
     }
 }
 Write-Output "FOUND_VMX=$($vmxs.Count)"
-$shown = 0
-foreach ($v in ($vmxs | Select-Object -First 8)) {
+foreach ($v in ($vmxs | Select-Object -First 2)) {
+    Write-Output "=== VMX: $v ==="
+    Get-Content $v -ErrorAction SilentlyContinue | Where-Object { $_ -match 'uuid|msg\.|answer|displayName|cleanShutdown|mks\.|svga' } | ForEach-Object { Write-Output "  $_" }
     $dir = Split-Path $v -Parent
-    $logs = Get-ChildItem -Path $dir -Filter "vmware*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
-    Write-Output "=== VM: $(Split-Path $v -Leaf) (logs=$($logs.Count)) ==="
-    foreach ($lg in ($logs | Where-Object { $_.Name -ne 'vmware.log' } | Select-Object -First 2)) {
-        Write-Output "  --- $($lg.Name) [$($lg.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))] ---"
-        $tail = Get-Content $lg.FullName -Tail 25 -ErrorAction SilentlyContinue
-        foreach ($tl in $tail) {
-            if ($tl -match 'PowerOff|SoftPowerOff|HardPowerOff|VMX exit|exit|Panic|Exception|signal|MKS|SVGA|coredump|clean|Clean|halt|Shutdown|Reset|Terminat|Abort|Stopping|Destroyed|VmxExit|msg\.|Error') {
-                Write-Output "    $tl"
-            }
-        }
-        $last3 = $tail | Select-Object -Last 4
-        Write-Output "    [LAST 4]:"
-        foreach ($l3 in $last3) { Write-Output "      $l3" }
+    $lg = Join-Path $dir "vmware.log"
+    if (Test-Path $lg) {
+        $fi = Get-Item $lg
+        Write-Output "  --- vmware.log [$($fi.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) | $($fi.Length) bytes] ---"
+        Get-Content $lg -ErrorAction SilentlyContinue | Where-Object { $_ -match 'msg\.|Cancel|Moved|Copied|uuid|Answer|Error|FAIL|vix|Question|Dialog|VMX exit|Cannot|failed|License' } | Select-Object -Last 25 | ForEach-Object { Write-Output "    $_" }
+        Write-Output "  --- LAST 12 LINES ---"
+        Get-Content $lg -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "    $_" }
+    } else {
+        Write-Output "  (no vmware.log yet)"
     }
-    $shown++
-    if ($shown -ge 4) { break }
 }
+$vmxProcs = @(Get-Process -Name vmware, vmware-vmx -ErrorAction SilentlyContinue)
+Write-Output "PROCS: vmware=$(@($vmxProcs | Where-Object Name -eq 'vmware').Count) | vmware-vmx=$(@($vmxProcs | Where-Object Name -eq 'vmware-vmx').Count)"
