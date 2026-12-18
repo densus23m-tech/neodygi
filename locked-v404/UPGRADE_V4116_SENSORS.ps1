@@ -7,8 +7,8 @@
       4. Atomically swaps HostSheetBridge.exe & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/074b0acba790513f62394be8a7e5ee34e23760a6/locked-v404/HostSheetBridge_v4117.exe",
-    [string]$ExeSha256 = "d98c65817dcb8f65fa080edf3aab4bac15fe0f527c543eecbf13bd9be214ced9",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/15efcf07546a3ff588faa64d0815dee424a62780/locked-v404/HostSheetBridge_v4118.exe",
+    [string]$ExeSha256 = "9d7110249d22eaabf05c057f969edaa13842bb4552d30685980d47b7505ffbdb",
     [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
     [string]$SensorsSha256 = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec",
     [string]$PawnIoUrl = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
@@ -35,7 +35,7 @@ function Download-FileSafe([string]$url, [string]$dst, [int]$timeoutMs = 60000) 
 }
 
 try {
-    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.17 + THERMAL SENSORS + SPECS ==="
+    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.18 + THERMAL SENSORS + SPECS ==="
 
     # Locate active HostSheetBridge.exe directory
     $hostExe = ""
@@ -118,20 +118,20 @@ try {
         }
     }
 
-    # STEP 3: Download & verify HostSheetBridge_v4117.exe
-    Write-Output "[3/4] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4117.exe..."
-    $tmpExe = $hostExe + ".v4117_new"
+    # STEP 3: Download & verify HostSheetBridge_v4118.exe
+    Write-Output "[3/4] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4118.exe..."
+    $tmpExe = $hostExe + ".v4118_new"
     Download-FileSafe $ExeUrl $tmpExe
     $actExeSha = Get-Sha256Lower $tmpExe
     if ($ExeSha256 -and $actExeSha -ne $ExeSha256.Trim().ToLowerInvariant()) {
         try { [System.IO.File]::Delete($tmpExe) } catch {}
-        throw "SHA256 HostSheetBridge_v4117.exe tidak cocok! Actual=$actExeSha"
+        throw "SHA256 HostSheetBridge_v4118.exe tidak cocok! Actual=$actExeSha"
     }
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
-    # STEP 4: Atomic swap & direct relaunch of HostSheetBridge v4.1.17 (0 VM restarts!)
-    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.17 dalam 3 detik (0 VM tersentuh)..."
-    $batPath = Join-Path $env:TEMP ("pb_swap_v4117_" + (Get-Date -Format "HHmmss") + ".cmd")
+    # STEP 4: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.18 (0 VM restarts!)
+    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.18 dalam 3 detik (0 VM tersentuh)..."
+    $batPath = Join-Path $env:TEMP ("pb_swap_v4118_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
         "ping -n 4 127.0.0.1 >nul",
@@ -151,10 +151,17 @@ try {
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($batPath, $batBody, [System.Text.Encoding]::Default)
 
-    # Detach cleanly via UseShellExecute=true + Hidden so PowerShell returns exit 0 immediately!
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
+    # Break cleanly out of any Scheduled Task Job Object via WMI Win32_Process.Create (fallback: Start-Process)
+    $launched = $false
+    try {
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c `"$batPath`"" } -ErrorAction Stop
+        if ($r -and $r.ReturnValue -eq 0) { $launched = $true }
+    } catch {}
+    if (-not $launched) {
+        Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
+    }
 
-    Write-Output "=== UPGRADE v4.1.17 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.18 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {
