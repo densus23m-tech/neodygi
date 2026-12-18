@@ -38,8 +38,12 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/HostSheetBridge_v4115.exe"
+$HOST_SHA  = "9d7110249d22eaabf05c057f969edaa13842bb4552d30685980d47b7505ffbdb"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/15efcf07546a3ff588faa64d0815dee424a62780/locked-v404/HostSheetBridge_v4118.exe"
+
+$SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
+$SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
+$PAWN_URL  = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
 
 $WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
 $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMwareWatchdog_v4110.exe"
@@ -78,8 +82,8 @@ $ALT_WD     = Join-Path $HOST_DIR "VMwareWatchdog.exe"
 $isFreshPc  = -not (Test-Path $CFG_PATH)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.15 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
-Write-Host "  - Host v4.1.15 | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
+Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.18 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
+Write-Host "  - Host v4.1.18 (+Suhu CPU/VGA & Spec PC) | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
 Write-Host "  - Aturan Open Semua VM: (1) Reboot CPU < 2 mnt | (2) MT PB | (3) Perintah Owner" -ForegroundColor Yellow
 Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
@@ -260,10 +264,46 @@ $stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
 $stVm   = Join-Path $stageDir "VMQueueAgent.exe"
 
 if ($needHost) {
-    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4115.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
-    Write-Host "  [OK] HostSheetBridge v4.1.15 ($r, SHA256 valid)" -ForegroundColor Green
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4118.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    Write-Host "  [OK] HostSheetBridge v4.1.18 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
-    Write-Host "  [OK] HostSheetBridge sudah v4.1.15" -ForegroundColor Green
+    Write-Host "  [OK] HostSheetBridge sudah v4.1.18" -ForegroundColor Green
+}
+
+# Pasang Sensor Suhu CPU/VGA (LibreHardwareMonitorLib v0.9.6 + Microsoft-signed PawnIO 2.2.0)
+$sensDir = Join-Path $HOST_DIR "sensors"
+if (-not (Test-Path -LiteralPath (Join-Path $sensDir "LibreHardwareMonitorLib.dll"))) {
+    $stSens = Join-Path $stageDir "lhm_sensors_v096.zip"
+    try {
+        $null = Resolve-LocalOrDownload -LocalNames @("lhm_sensors_v096.zip") -Url $SENS_URL -DestPath $stSens -ExpectedSha $SENS_SHA
+        New-Item -ItemType Directory -Path $sensDir -Force | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $tmpExt = Join-Path $stageDir "sens_ext"
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($stSens, $tmpExt)
+        foreach ($sf in (Get-ChildItem -LiteralPath $tmpExt -File)) {
+            Copy-Item -LiteralPath $sf.FullName -Destination (Join-Path $sensDir $sf.Name) -Force
+        }
+        Write-Host "  [OK] Sensor Suhu LHM v0.9.6 terpasang di Host\sensors\" -ForegroundColor Green
+    } catch {
+        Write-Host "  [WARN] Sensor LHM dilewati ($($_.Exception.Message))" -ForegroundColor Yellow
+    }
+}
+try {
+    $scPawn = (sc.exe query PawnIO 2>&1) -join " "
+    if ($scPawn -notmatch "RUNNING|STOPPED|PAUSED") {
+        $tmpPawn = Join-Path $stageDir "PawnIO_setup.exe"
+        Invoke-WebRequest -Uri $PAWN_URL -OutFile $tmpPawn -UseBasicParsing -TimeoutSec 45
+        if ((Get-Item -LiteralPath $tmpPawn).Length -ge 500000) {
+            $pp = Start-Process -FilePath $tmpPawn -ArgumentList "-install -silent" -WindowStyle Hidden -PassThru
+            $null = $pp.WaitForExit(45000)
+            try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
+            Write-Host "  [OK] Driver resmi Microsoft-signed PawnIO 2.2.0 terpasang (Suhu CPU Ryzen/Intel aktif)" -ForegroundColor Green
+        }
+    } else {
+        try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
+    }
+} catch {
+    Write-Host "  [WARN] PawnIO dilewati ($($_.Exception.Message))" -ForegroundColor Yellow
 }
 if ($needWd) {
     $r = Resolve-LocalOrDownload -LocalNames @("VMwareWatchdog_v4110.exe","VMwareWatchdog.exe") -Url $WD_URL -DestPath $stWd -ExpectedSha $WD_SHA
