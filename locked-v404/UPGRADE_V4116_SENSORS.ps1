@@ -7,9 +7,9 @@
       4. Atomically swaps HostSheetBridge.exe & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/main/locked-v404/HostSheetBridge_v4116.exe",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/HostSheetBridge_v4116.exe",
     [string]$ExeSha256 = "908cc65e6fe58ce5bf27d3f18241ea8108381d7de9028349400ffdddd7fe7141",
-    [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/main/locked-v404/lhm_sensors_v096.zip",
+    [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
     [string]$SensorsSha256 = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec",
     [string]$PawnIoUrl = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
 )
@@ -66,7 +66,8 @@ try {
     }
 
     if ($pawnInstalled) {
-        Write-Output "[1/4] PawnIO driver sudah terpasang -> lanjut."
+        Write-Output "[1/4] PawnIO driver sudah terpasang -> memastikan service aktif..."
+        try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
     } else {
         Write-Output "[1/4] Mengunduh & memasang driver resmi Microsoft-signed PawnIO 2.2.0 (silent)..."
         $tmpPawn = Join-Path $env:TEMP ("PawnIO_setup_" + (Get-Date -Format "HHmmss") + ".exe")
@@ -76,7 +77,10 @@ try {
             $p = Start-Process -FilePath $tmpPawn -ArgumentList "-install -silent" -WindowStyle Hidden -PassThru
             $okWait = $p.WaitForExit(45000)
             if (-not $okWait) { try { $p.Kill() } catch {}; Write-Output "      [WARN] PawnIO setup timeout (lanjut tetap aman)" }
-            else { Write-Output "      [OK] PawnIO terpasang (Exit=$($p.ExitCode))" }
+            else {
+                Write-Output "      [OK] PawnIO terpasang (Exit=$($p.ExitCode))"
+                try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
+            }
         } catch {
             Write-Output "      [WARN] PawnIO gagal dipasang ($($_.Exception.Message)) — VGA & Clock tetap jalan penuh!"
         } finally {
@@ -121,28 +125,33 @@ try {
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
     # STEP 4: Atomic swap & restart ONLY HostSheetBridge.exe (0 VM restarts!)
-    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.16 dalam 2 detik (0 VM tersentuh)..."
+    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.16 dalam 3 detik (0 VM tersentuh)..."
     $batPath = Join-Path $env:TEMP ("pb_swap_v4116_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
-        "ping -n 3 127.0.0.1 >nul",
+        "ping -n 4 127.0.0.1 >nul",
+        "set RETRIES=0",
+        ":swaploop",
+        "set /a RETRIES+=1",
         "taskkill /F /IM HostSheetBridge.exe >nul 2>&1",
         "ping -n 2 127.0.0.1 >nul",
-        "copy /Y `"$tmpExe`" `"$hostExe`" >nul",
+        "copy /Y `"$tmpExe`" `"$hostExe`" >nul 2>&1",
+        "if errorlevel 1 (",
+        "  if %RETRIES% LSS 6 goto swaploop",
+        ")",
         "del /F /Q `"$tmpExe`" >nul 2>&1",
-        "start `"`" /D `"$hostDir`" `"$hostExe`" --noupdate",
+        "schtasks /run /tn `"PB_HostSheetBridge_Guard`" >nul 2>&1",
+        "if errorlevel 1 start `"`" /D `"$hostDir`" `"$hostExe`" --noupdate",
+        "ping -n 3 127.0.0.1 >nul",
+        "tasklist /FI `"IMAGENAME eq HostSheetBridge.exe`" 2>nul | find /I `"HostSheetBridge.exe`" >nul || start `"`" /D `"$hostDir`" `"$hostExe`" --noupdate",
         "del /F /Q `"%~f0`" >nul 2>&1"
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($batPath, $batBody, [System.Text.Encoding]::Default)
 
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = "cmd.exe"
-    $psi.Arguments = "/c `"$batPath`""
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    [System.Diagnostics.Process]::Start($psi) | Out-Null
+    # Detach cleanly via UseShellExecute=true + Hidden so PowerShell returns exit 0 immediately (no inherited stdout handle!)
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
 
-    Write-Output "=== UPGRADE v4.1.16 SIAP — HOST RECONNECT DALAM ~5 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.16 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {
