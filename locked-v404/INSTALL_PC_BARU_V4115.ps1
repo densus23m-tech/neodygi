@@ -189,14 +189,21 @@ function Resolve-LocalOrDownload {
 
 function Upsert-IniKey([System.Collections.Generic.List[string]]$lines, [string]$section, [string]$key, [string]$value) {
     $pat = "^\s*" + [regex]::Escape($key) + "\s*="
+    $curSec = ""
     $replaced = $false
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i].Trim() -match $pat) {
-            if (-not $replaced) {
+        $t = $lines[$i].Trim()
+        if ($t -match '^\[(.+)\]$') {
+            $curSec = $Matches[1].Trim()
+            continue
+        }
+        if ($t -match $pat) {
+            $inRightSec = ($curSec -eq "") -or ($curSec.Equals($section, [System.StringComparison]::OrdinalIgnoreCase))
+            if ($inRightSec -and -not $replaced) {
                 $lines[$i] = "$key=$value"
                 $replaced = $true
             } else {
-                $lines[$i] = "; duplicate removed: " + $lines[$i]
+                $lines[$i] = "; duplicate/misplaced removed: " + $lines[$i]
             }
         }
     }
@@ -356,7 +363,7 @@ Stage=V2
 RefillFrom=
 RemoteConfigEnabled=true
 AutoUpdateLocked=true
-UpdateSource=https://raw.githubusercontent.com/densus23m-tech/neodygi/main/manifest_locked.ini
+UpdateSource=
 UpdateCheckMinutes=0
 
 [Monitoring]
@@ -394,12 +401,53 @@ AutoCheckPbUpdateMinutes=0
     Upsert-IniKey $list "General" "HubWsUrl" $HubWsUrl
     Upsert-IniKey $list "General" "HubTelemetrySec" ([string]$HubTelemetrySec)
     Upsert-IniKey $list "General" "AutoUpdateLocked" "true"
+    Upsert-IniKey $list "General" "UpdateCheckMinutes" "0"
+    Upsert-IniKey $list "General" "UpdateSource" ""
     if (-not [string]::IsNullOrWhiteSpace($PcName)) {
         Upsert-IniKey $list "General" "PcName" $PcName
     }
     Set-Content -Path $CFG_PATH -Value $list -Encoding UTF8
     foreach ($l in $list) {
-        if ($l -match '^\s*(PcName|PCName|HostName)\s*=\s*(.+)$') { $PcName = $Matches[2].Trim(); break }
+        if ($l -match '^\s*(PcName|PCName|HostName|HostLabel)\s*=\s*(.+)$') { $PcName = $Matches[2].Trim(); break }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($PcName)) { $PcName = $env:COMPUTERNAME }
+
+# Baca WebAppUrl & SecretToken dari config.ini lalu bersihkan antrean sisa FORCE_UPDATE_NOW (Anti-Downgrade!)
+$webAppUrl = ""; $secretToken = ""
+foreach ($l in (Get-Content -Path $CFG_PATH -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+    if ($l -match '^\s*WebAppUrl\s*=\s*(.+)$')   { $webAppUrl   = $Matches[1].Trim() }
+    if ($l -match '^\s*SecretToken\s*=\s*(.+)$') { $secretToken = $Matches[1].Trim() }
+}
+Safe-DeleteFile ($HOST_EXE + ".new")
+foreach ($sb in (Get-ChildItem -Path $HOST_DIR -Filter "selfswap*.bat" -ErrorAction SilentlyContinue)) { Safe-DeleteFile $sb.FullName }
+
+if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWhiteSpace($secretToken) -and -not [string]::IsNullOrWhiteSpace($PcName)) {
+    $drainedForce = 0
+    $requeuedCmds = @()
+    for ($pIdx = 1; $pIdx -le 8; $pIdx++) {
+        try {
+            $pollBody = (@{ token = $secretToken; action = "poll_cmd"; pcName = $PcName } | ConvertTo-Json -Compress)
+            $pollResp = Invoke-RestMethod -Uri $webAppUrl -Method Post -ContentType "application/json" -Body $pollBody -TimeoutSec 12
+            if (-not $pollResp -or -not $pollResp.hasCmd -or -not $pollResp.cmd) { break }
+            $cType = ([string]$pollResp.cmd.type).Trim().ToUpperInvariant()
+            if ($cType -eq "FORCE_UPDATE_NOW") {
+                $drainedForce++
+                Write-Host "  [ANTI-DOWNGRADE] Membuang perintah sisa FORCE_UPDATE_NOW (#$drainedForce) untuk '$PcName' agar Host v4.1.15 tidak ter-downgrade!" -ForegroundColor Yellow
+            } else {
+                $requeuedCmds += $pollResp.cmd
+                break
+            }
+        } catch { break }
+    }
+    foreach ($rc in $requeuedCmds) {
+        try {
+            $rqBody = (@{ token = $secretToken; action = "send_fast_cmd"; pcName = $PcName; cmd = $rc } | ConvertTo-Json -Depth 10 -Compress)
+            $null = Invoke-RestMethod -Uri $webAppUrl -Method Post -ContentType "application/json" -Body $rqBody -TimeoutSec 12
+        } catch {}
+    }
+    if ($drainedForce -gt 0) {
+        Write-Host "  [OK] $drainedForce perintah sisa FORCE_UPDATE_NOW dibersihkan -> Host v4.1.15 100% aman!" -ForegroundColor Green
     }
 }
 
