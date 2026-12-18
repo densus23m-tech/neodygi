@@ -1,47 +1,45 @@
 $ErrorActionPreference = 'Continue'
 $hostDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'VMwareBot\Host'
-$logPath = Join-Path $hostDir 'bridge.log'
-Write-Output ("=== DIAG LHM ON " + $env:COMPUTERNAME + " (64bit=" + [Environment]::Is64BitProcess + ") ===")
-$rel = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -EA SilentlyContinue).Release
-Write-Output ("NET4_RELEASE=" + $rel)
-Write-Output ("PAWNIO_SC=" + ((sc.exe query PawnIO 2>&1) -join ' | '))
-if (Test-Path 'C:\Program Files\PawnIO') {
-    Write-Output ("PAWNIO_FILES=" + ((Get-ChildItem 'C:\Program Files\PawnIO' -EA SilentlyContinue | Select-Object -ExpandProperty Name) -join ','))
-}
-if (Test-Path $logPath) {
-    Write-Output "--- bridge.log (HardwareMonitorProbe / v4.1.17) ---"
-    Get-Content $logPath -Tail 80 | Where-Object { $_ -match 'HardwareMonitorProbe|v4\.1\.17|LHM|Pawn' } | Select-Object -Last 15 | ForEach-Object { Write-Output $_ }
-}
 $sensDir = Join-Path $hostDir 'sensors'
-Write-Output ("SENSORS_DLLS=" + ((Get-ChildItem $sensDir -Filter *.dll -EA SilentlyContinue | Measure-Object).Count))
+$logPath = Join-Path $hostDir 'bridge.log'
+Write-Output ("=== DIAG v2 ON " + $env:COMPUTERNAME + " ===")
+$proc = Get-Process -Name HostSheetBridge -EA SilentlyContinue | Select-Object -First 1
+if ($proc) { Write-Output ("HOST_PID=" + $proc.Id + " SessionId=" + $proc.SessionId + " Priority=" + $proc.PriorityClass) }
+if (Test-Path $logPath) {
+    Write-Output "--- bridge.log (last 20 matching) ---"
+    Get-Content $logPath -Tail 120 | Where-Object { $_ -match 'HardwareMonitorProbe|v4\.1\.18|HubWsClient' } | Select-Object -Last 10 | ForEach-Object { Write-Output $_ }
+}
 $dll = Join-Path $sensDir 'LibreHardwareMonitorLib.dll'
-if (Test-Path $dll) {
-    [AppDomain]::CurrentDomain.add_AssemblyResolve({
-        param($s, $e)
-        $n = (New-Object System.Reflection.AssemblyName($e.Name)).Name + '.dll'
-        $p = Join-Path $sensDir $n
-        if (Test-Path $p) { return [System.Reflection.Assembly]::LoadFrom($p) }
-        return $null
-    })
-    try {
-        $asm = [System.Reflection.Assembly]::LoadFrom($dll)
-        $comp = New-Object LibreHardwareMonitor.Hardware.Computer
-        $comp.IsCpuEnabled = $true
-        $comp.IsGpuEnabled = $true
-        $comp.IsMotherboardEnabled = $false
-        $comp.Open()
-        foreach ($hw in $comp.Hardware) {
-            $hw.Update()
-            Write-Output ("HW: [" + $hw.HardwareType + "] " + $hw.Name + " sensors=" + $hw.Sensors.Count)
-            foreach ($s in $hw.Sensors) {
-                if ($s.SensorType -eq 'Temperature' -or $s.SensorType -eq 'Power') {
-                    Write-Output ("  S: " + $s.SensorType + " | " + $s.Name + " = " + $s.Value)
-                }
+[AppDomain]::CurrentDomain.add_AssemblyResolve({
+    param($s, $e)
+    $n = (New-Object System.Reflection.AssemblyName($e.Name)).Name + '.dll'
+    $p = Join-Path $sensDir $n
+    if (Test-Path $p) { return [System.Reflection.Assembly]::LoadFrom($p) }
+    return $null
+})
+$asm = [System.Reflection.Assembly]::LoadFrom($dll)
+$comp = New-Object LibreHardwareMonitor.Hardware.Computer
+$comp.IsCpuEnabled = $true
+$comp.IsGpuEnabled = $false
+$comp.IsMotherboardEnabled = $false
+$comp.Open()
+foreach ($hw in $comp.Hardware) {
+    $hw.Update()
+    Write-Output ("HW: type=" + $hw.HardwareType + " name=" + $hw.Name + " count=" + $hw.Sensors.Count)
+    $idx = 0
+    foreach ($s in $hw.Sensors) {
+        $idx++
+        try {
+            $st = $s.GetType()
+            $rawVal = $st.GetProperty('Value').GetValue($s, $null)
+            $sType = [string]$st.GetProperty('SensorType').GetValue($s, $null)
+            $sName = [string]$st.GetProperty('Name').GetValue($s, $null)
+            if ($sType -eq 'Temperature' -or ($sType -eq 'Power' -and $idx -le 5)) {
+                Write-Output ("  #$idx [$($st.Name)] $sType | $sName = $rawVal")
             }
+        } catch {
+            Write-Output ("  BOOM #$idx [$($s.GetType().Name)] $($s.Name): $($_.Exception.Message)")
         }
-        $comp.Close()
-    } catch {
-        Write-Output ("LHM_EXC=" + $_.Exception.ToString())
-        if ($_.Exception.InnerException) { Write-Output ("LHM_INNER=" + $_.Exception.InnerException.ToString()) }
     }
 }
+$comp.Close()
