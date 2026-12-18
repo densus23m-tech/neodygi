@@ -7,8 +7,8 @@
       4. Atomically swaps HostSheetBridge.exe & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/HostSheetBridge_v4116.exe",
-    [string]$ExeSha256 = "908cc65e6fe58ce5bf27d3f18241ea8108381d7de9028349400ffdddd7fe7141",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/074b0acba790513f62394be8a7e5ee34e23760a6/locked-v404/HostSheetBridge_v4117.exe",
+    [string]$ExeSha256 = "d98c65817dcb8f65fa080edf3aab4bac15fe0f527c543eecbf13bd9be214ced9",
     [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
     [string]$SensorsSha256 = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec",
     [string]$PawnIoUrl = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
@@ -35,7 +35,7 @@ function Download-FileSafe([string]$url, [string]$dst, [int]$timeoutMs = 60000) 
 }
 
 try {
-    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.16 + THERMAL SENSORS + SPECS ==="
+    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.17 + THERMAL SENSORS + SPECS ==="
 
     # Locate active HostSheetBridge.exe directory
     $hostExe = ""
@@ -89,44 +89,49 @@ try {
     }
 
     # STEP 2: Download & extract SHA256-verified LibreHardwareMonitorLib v0.9.6 minimal DLLs
-    Write-Output "[2/4] Memasang sensor DLL LibreHardwareMonitor v0.9.6 ke sensors\..."
-    $tmpZip = Join-Path $env:TEMP ("lhm_sensors_" + (Get-Date -Format "HHmmss") + ".zip")
-    try {
-        Download-FileSafe $SensorsUrl $tmpZip
-        $actZipSha = Get-Sha256Lower $tmpZip
-        if ($SensorsSha256 -and $actZipSha -ne $SensorsSha256.Trim().ToLowerInvariant()) {
-            throw "SHA256 lhm_sensors_v096.zip tidak cocok! Actual=$actZipSha"
-        }
-        $staging = Join-Path $hostDir "sensors_new"
-        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-        New-Item -ItemType Directory -Path $staging -Force | Out-Null
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $staging)
+    $lhmDll = Join-Path $sensorsDir "LibreHardwareMonitorLib.dll"
+    if ((Test-Path -LiteralPath $lhmDll) -and ((Get-ChildItem -LiteralPath $sensorsDir -Filter "*.dll" -EA SilentlyContinue).Count -ge 10)) {
+        Write-Output "[2/4] Sensor DLL LibreHardwareMonitor v0.9.6 sudah terpasang -> lanjut."
+    } else {
+        Write-Output "[2/4] Memasang sensor DLL LibreHardwareMonitor v0.9.6 ke sensors\..."
+        $tmpZip = Join-Path $env:TEMP ("lhm_sensors_" + (Get-Date -Format "HHmmss") + ".zip")
+        try {
+            Download-FileSafe $SensorsUrl $tmpZip
+            $actZipSha = Get-Sha256Lower $tmpZip
+            if ($SensorsSha256 -and $actZipSha -ne $SensorsSha256.Trim().ToLowerInvariant()) {
+                throw "SHA256 lhm_sensors_v096.zip tidak cocok! Actual=$actZipSha"
+            }
+            $staging = Join-Path $hostDir "sensors_new"
+            if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+            New-Item -ItemType Directory -Path $staging -Force | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $staging)
 
-        if (-not (Test-Path -LiteralPath $sensorsDir)) { New-Item -ItemType Directory -Path $sensorsDir -Force | Out-Null }
-        foreach ($f in (Get-ChildItem -LiteralPath $staging -File)) {
-            try { [System.IO.File]::Copy($f.FullName, (Join-Path $sensorsDir $f.Name), $true) } catch {}
+            if (-not (Test-Path -LiteralPath $sensorsDir)) { New-Item -ItemType Directory -Path $sensorsDir -Force | Out-Null }
+            foreach ($f in (Get-ChildItem -LiteralPath $staging -File)) {
+                try { [System.IO.File]::Copy($f.FullName, (Join-Path $sensorsDir $f.Name), $true) } catch {}
+            }
+            try { Remove-Item -LiteralPath $staging -Recurse -Force -EA SilentlyContinue } catch {}
+            Write-Output "      [OK] Sensor DLL siap ($((Get-ChildItem -LiteralPath $sensorsDir -Filter '*.dll').Count) DLL)"
+        } finally {
+            try { if (Test-Path -LiteralPath $tmpZip) { [System.IO.File]::Delete($tmpZip) } } catch {}
         }
-        try { Remove-Item -LiteralPath $staging -Recurse -Force -EA SilentlyContinue } catch {}
-        Write-Output "      [OK] Sensor DLL siap ($((Get-ChildItem -LiteralPath $sensorsDir -Filter '*.dll').Count) DLL)"
-    } finally {
-        try { if (Test-Path -LiteralPath $tmpZip) { [System.IO.File]::Delete($tmpZip) } } catch {}
     }
 
-    # STEP 3: Download & verify HostSheetBridge_v4116.exe
-    Write-Output "[3/4] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4116.exe..."
-    $tmpExe = $hostExe + ".v4116_new"
+    # STEP 3: Download & verify HostSheetBridge_v4117.exe
+    Write-Output "[3/4] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4117.exe..."
+    $tmpExe = $hostExe + ".v4117_new"
     Download-FileSafe $ExeUrl $tmpExe
     $actExeSha = Get-Sha256Lower $tmpExe
     if ($ExeSha256 -and $actExeSha -ne $ExeSha256.Trim().ToLowerInvariant()) {
         try { [System.IO.File]::Delete($tmpExe) } catch {}
-        throw "SHA256 HostSheetBridge_v4116.exe tidak cocok! Actual=$actExeSha"
+        throw "SHA256 HostSheetBridge_v4117.exe tidak cocok! Actual=$actExeSha"
     }
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
-    # STEP 4: Atomic swap & restart ONLY HostSheetBridge.exe (0 VM restarts!)
-    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.16 dalam 3 detik (0 VM tersentuh)..."
-    $batPath = Join-Path $env:TEMP ("pb_swap_v4116_" + (Get-Date -Format "HHmmss") + ".cmd")
+    # STEP 4: Atomic swap & direct relaunch of HostSheetBridge v4.1.17 (0 VM restarts!)
+    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.17 dalam 3 detik (0 VM tersentuh)..."
+    $batPath = Join-Path $env:TEMP ("pb_swap_v4117_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
         "ping -n 4 127.0.0.1 >nul",
@@ -137,21 +142,19 @@ try {
         "ping -n 2 127.0.0.1 >nul",
         "copy /Y `"$tmpExe`" `"$hostExe`" >nul 2>&1",
         "if errorlevel 1 (",
-        "  if %RETRIES% LSS 6 goto swaploop",
+        "  if %RETRIES% LSS 8 goto swaploop",
         ")",
         "del /F /Q `"$tmpExe`" >nul 2>&1",
-        "schtasks /run /tn `"PB_HostSheetBridge_Guard`" >nul 2>&1",
-        "if errorlevel 1 start `"`" /D `"$hostDir`" `"$hostExe`" --noupdate",
-        "ping -n 3 127.0.0.1 >nul",
-        "tasklist /FI `"IMAGENAME eq HostSheetBridge.exe`" 2>nul | find /I `"HostSheetBridge.exe`" >nul || start `"`" /D `"$hostDir`" `"$hostExe`" --noupdate",
+        "cd /d `"$hostDir`"",
+        "start `"`" `"$hostExe`" --noupdate",
         "del /F /Q `"%~f0`" >nul 2>&1"
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($batPath, $batBody, [System.Text.Encoding]::Default)
 
-    # Detach cleanly via UseShellExecute=true + Hidden so PowerShell returns exit 0 immediately (no inherited stdout handle!)
+    # Detach cleanly via UseShellExecute=true + Hidden so PowerShell returns exit 0 immediately!
     Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
 
-    Write-Output "=== UPGRADE v4.1.16 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.17 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {
