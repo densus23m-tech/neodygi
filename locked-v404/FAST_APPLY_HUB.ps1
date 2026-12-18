@@ -427,15 +427,34 @@ try {
                 }
             }
         } else {
-            $cTagLow = ($rtRaw.ToLowerInvariant() -replace '\s+', '-')
+            $cTagLow = (($rtRaw.ToLowerInvariant() -replace '\bpw\s+([a-z0-9]+)', 'pw$1') -replace '\s+', '-')
             $cTagSp  = ($cTagLow -replace '-', ' ')
+            $tSrv = ""; $tCh = ""; $tPw = ""
+            if ($cTagSp -match '\b(public|publik|training|beginner|clan|vip|expert|server)\b(?:\s+(\d{1,3}))?') {
+                $tSrv = $Matches[1].Replace('publik','public')
+                if ($Matches[2]) { $tCh = $Matches[2].PadLeft(3, '0') }
+            }
+            if ($cTagSp -match '\bpw\s*([a-z0-9]+)\b') { $tPw = $Matches[1] }
+
             for ($attempt = 0; $attempt -lt 2; $attempt++) {
                 $matchedJobs = @()
                 $matchedTbs  = @()
                 foreach ($v in $catalog) {
-                    $normC = ($v.CodeFile.ToLowerInvariant() -replace '\s+', '-')
-                    $normR = ($v.SnapRoom.ToLowerInvariant() -replace '\s+', '-')
-                    $hit = ($normC.Contains($cTagLow)) -or ($v.CodeFile.ToLowerInvariant().Contains($cTagSp)) -or ($normR -eq $cTagLow) -or ($normR.Contains($cTagLow))
+                    $codeClean = ($v.CodeFile.ToLowerInvariant() -replace '\bpw\s+([a-z0-9]+)', 'pw$1')
+                    $normC = ($codeClean -replace '\s+', '-')
+                    $normR = (($v.SnapRoom.ToLowerInvariant() -replace '\bpw\s+([a-z0-9]+)', 'pw$1') -replace '\s+', '-')
+                    $hit = ($normC.Contains($cTagLow)) -or ($codeClean.Contains($cTagSp)) -or ($normR -eq $cTagLow) -or ($normR.Contains($cTagLow))
+                    if (-not $hit -and $tSrv -and $tCh) {
+                        $vSrv = ""; $vCh = ""; $vPw = ""
+                        if ($codeClean -match '\b(public|publik|training|beginner|clan|vip|expert|server)\b(?:\s+(\d{1,3}))?') {
+                            $vSrv = $Matches[1].Replace('publik','public')
+                            if ($Matches[2]) { $vCh = $Matches[2].PadLeft(3, '0') }
+                        }
+                        if ($codeClean -match '\bpw\s*([a-z0-9]+)\b') { $vPw = $Matches[1] }
+                        if ($vSrv -eq $tSrv -and $vCh -eq $tCh -and (-not $tPw -or $vPw -eq $tPw)) {
+                            $hit = $true
+                        }
+                    }
                     if (-not $hit) { continue }
                     if (Test-IsTbVm $v) { $matchedTbs += $v } else { $matchedJobs += $v }
                 }
