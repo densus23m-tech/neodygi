@@ -38,8 +38,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "9d7110249d22eaabf05c057f969edaa13842bb4552d30685980d47b7505ffbdb"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/15efcf07546a3ff588faa64d0815dee424a62780/locked-v404/HostSheetBridge_v4118.exe"
+$HOST_SHA  = "7a3c45e1896a5506086826aed13340ac694e37a6f7978ea865156f8291cb6ee7"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/abbdf27d0a4d48d1d53598d3f64daf6fec0dc7d8/locked-v404/HostSheetBridge_v4120.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
@@ -82,8 +82,8 @@ $ALT_WD     = Join-Path $HOST_DIR "VMwareWatchdog.exe"
 $isFreshPc  = -not (Test-Path $CFG_PATH)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.18 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
-Write-Host "  - Host v4.1.18 (+Suhu CPU/VGA & Spec PC) | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
+Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.20 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
+Write-Host "  - Host v4.1.20 (+SSD 100% & Suhu CPU/VGA) | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
 Write-Host "  - Aturan Open Semua VM: (1) Reboot CPU < 2 mnt | (2) MT PB | (3) Perintah Owner" -ForegroundColor Yellow
 Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
