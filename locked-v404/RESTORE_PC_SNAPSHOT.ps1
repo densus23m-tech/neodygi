@@ -1,0 +1,524 @@
+﻿<#
+.SYNOPSIS
+    RESTORE_PC_SNAPSHOT.ps1 v1.0 — 1-Klik Restore Backup PC (ID Customer + ID TB + Kode C:\ + Clan) ke PC Baru/Habis Instal Ulang!
+    - Mengunduh payload backup resmi dari PB Command Center Server (via BackupId)
+    - Mendukung pilih Room tertentu (mis. PC 4 room turun jadi 3 room -> cukup restore Room 1,2,3!)
+    - Memetakan tiap slot JOB (VM 1..8, 10..17, 19..26, 28..35) & TB (VM 9, 18, 27, 36) secara presisi
+    - Menulis C:\ID\idpw.txt (+ idpw.last_backup.txt) & C:\<kode> langsung via Native VBScript + vmrun (6 paralel!)
+    - Fallback otomatis ke queue\batch_cmds\*.batch jika vmrun gagal di VM tertentu
+    - Opsional: sekalian update Master Script _Single X-Code AIO.mcr + Clan dari backup!
+    - Restart lembut 4 VM/gelombang (jeda 5 detik) agar SSD tidak lonjak 100% & semua VM langsung lanjut GB!
+#>
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$BackupId,
+    [string]$RoomsFilter = "",
+    [int]$RestoreIdpw = 1,
+    [int]$RestoreKode = 1,
+    [int]$RestoreMcrClan = 1,
+    [int]$RestartVms = 1,
+    [string]$ClanOverride = "",
+    [string]$ClanOverrideB64 = "",
+    [string]$HubHttpUrl = "",
+    [string]$HubSecret = ""
+)
+
+$ErrorActionPreference = "Continue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if (-not $ClanOverride -and $ClanOverrideB64) {
+    try { $ClanOverride = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ClanOverrideB64))).Trim() } catch {}
+}
+
+function Resolve-Vmrun {
+    foreach ($p in @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files (x86)\VMware\VMware VIX\vmrun.exe",
+        "C:\Program Files\VMware\VMware VIX\vmrun.exe"
+    )) {
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    return ""
+}
+
+function Clean-DispName([string]$s) {
+    if ([string]::IsNullOrWhiteSpace($s)) { return "" }
+    return ($s -replace '\|7C', '|' -replace '\s{2,}', ' ').Trim()
+}
+
+function Replace-FileAntiLock([string]$TargetPath, [byte[]]$Bytes) {
+    for ($try = 1; $try -le 10; $try++) {
+        try {
+            $fs = New-Object System.IO.FileStream($TargetPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try { $fs.SetLength(0); $fs.Write($Bytes, 0, $Bytes.Length); $fs.Flush($true) } finally { $fs.Close() }
+            return $true
+        } catch {}
+        $aside = $TargetPath + ".old_" + (Get-Date -Format "HHmmssfff")
+        try {
+            if (Test-Path -LiteralPath $TargetPath) { [System.IO.File]::Move($TargetPath, $aside) }
+            [System.IO.File]::WriteAllBytes($TargetPath, $Bytes)
+            try { if (Test-Path -LiteralPath $aside) { [System.IO.File]::Delete($aside) } } catch {}
+            return $true
+        } catch {
+            try { if ((Test-Path -LiteralPath $aside) -and (-not (Test-Path -LiteralPath $TargetPath))) { [System.IO.File]::Move($aside, $TargetPath) } } catch {}
+        }
+        Start-Sleep -Milliseconds 800
+    }
+    return $false
+}
+
+$docsDir  = [Environment]::GetFolderPath("MyDocuments")
+$botRoot  = Join-Path $docsDir "VMwareBot"
+$hostDir  = Join-Path $botRoot "Host"
+$cfgPath  = Join-Path $hostDir "config.ini"
+$batchDir = Join-Path $botRoot "queue\batch_cmds"
+if (-not (Test-Path -LiteralPath $batchDir)) { New-Item -ItemType Directory -Path $batchDir -Force | Out-Null }
+
+$cfgHubWs = ""; $cfgSecret = ""
+if (Test-Path -LiteralPath $cfgPath) {
+    foreach ($ln in [System.IO.File]::ReadAllLines($cfgPath, [System.Text.Encoding]::UTF8)) {
+        $t = $ln.Trim()
+        if ($t -match '^HubWsUrl\s*=\s*(.+)$') { $cfgHubWs = $Matches[1].Trim() }
+        elseif ($t -match '^(HubSecret|SecretToken)\s*=\s*(.+)$') {
+            if (-not $cfgSecret -or $Matches[1] -eq "HubSecret") { $cfgSecret = $Matches[2].Trim() }
+        }
+    }
+}
+if (-not $HubSecret) { $HubSecret = $cfgSecret }
+if (-not $HubHttpUrl -and $cfgHubWs) {
+    $u = $cfgHubWs -replace '^wss://', 'https://' -replace '^ws://', 'http://'
+    $u = $u -replace '/ws/agent.*$', ''
+    $HubHttpUrl = $u.TrimEnd('/')
+}
+if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
+
+Write-Output "======================================================================"
+Write-Output "  RESTORE SNAPSHOT PC v1.0 ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
+Write-Output "======================================================================"
+
+# 1. Unduh payload backup resmi dari PB Command Center Server
+Write-Output "[1/5] Mengunduh arsip backup $BackupId dari Server..."
+$headers = @{ "x-hub-secret" = $HubSecret }
+$encId = [System.Uri]::EscapeDataString($BackupId)
+$encTok = [System.Uri]::EscapeDataString($HubSecret)
+$resp = Invoke-RestMethod -Uri "$HubHttpUrl/api/agent/backup-payload?id=$encId&token=$encTok" -Method Get -Headers $headers -TimeoutSec 35
+if (-not $resp -or -not $resp.ok -or -not $resp.data) {
+    Write-Output "[ERROR] Gagal mengunduh arsip backup $BackupId dari server!"
+    exit 1
+}
+$bak = $resp.data
+$bakVms = @($bak.vms)
+$effectiveClan = if (-not [string]::IsNullOrWhiteSpace($ClanOverride)) { $ClanOverride.Trim() } else { ([string]$bak.clanName).Trim() }
+Write-Output "      [OK] Arsip dari $($bak.pcName) ($($bak.createdAt)): $($bakVms.Count) VM ($($bak.jobVms) JOB + $($bak.tbVms) TB), $($bak.totalAccounts) akun, Clan='$(if ($effectiveClan) { $effectiveClan } else { '-' })'"
+
+# Filter room jika diminta (misal "1,2,3" saat turun dari 4 room -> 3 room)
+$allowedRooms = $null
+if (-not [string]::IsNullOrWhiteSpace($RoomsFilter)) {
+    $allowedRooms = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($tok in ($RoomsFilter -split '[,\s;]+')) {
+        $n = 0
+        if ([int]::TryParse($tok.Trim(), [ref]$n) -and $n -ge 1) { $null = $allowedRooms.Add($n) }
+    }
+    if ($allowedRooms.Count -gt 0) {
+        $bakVms = @($bakVms | Where-Object { $allowedRooms.Contains([int]$_.roomIndex) })
+        Write-Output "      [FILTER] Dipilih room $($RoomsFilter) -> $($bakVms.Count) VM arsip siap di-restore."
+    }
+}
+
+# 2. Opsional: Restore Master Script _Single X-Code AIO.mcr + Nama Clan dari backup (persis metode LABEL : 7_ofcLn)
+if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan))) {
+    Write-Output "[2/5] Memasang Master Script _Single X-Code AIO.mcr dengan Clan='$effectiveClan'..."
+    try {
+        $tmpMcr = Join-Path $env:TEMP ("mcr_restore_" + (Get-Date -Format "HHmmss") + ".mcr")
+        $wc = New-Object System.Net.WebClient
+        try {
+            $wc.DownloadFile("$HubHttpUrl/api/agent/mcr-master?token=$encTok", $tmpMcr)
+        } finally { $wc.Dispose() }
+        $rawText = [System.IO.File]::ReadAllText($tmpMcr, [System.Text.Encoding]::UTF8)
+        if ($rawText.Length -ge 50000) {
+            $useCrlf = $rawText.Contains("`r`n")
+            $nl = if ($useCrlf) { "`r`n" } else { "`n" }
+            $mcrLines = $rawText -split "\r?\n"
+            $patchedClan = $false
+            for ($li = 0; $li -lt ($mcrLines.Count - 1); $li++) {
+                if ($mcrLines[$li] -match '^\s*LABEL\s*:\s*7_ofcLn\s*$') {
+                    for ($lj = $li + 1; $lj -le [Math]::Min($li + 3, $mcrLines.Count - 1); $lj++) {
+                        if ($mcrLines[$lj] -match '^(\s*SET CLIPBOARD\s*:\s*)(.*?)(\s*:\s*0\s*:\s*)$') {
+                            $mcrLines[$lj] = $Matches[1] + $effectiveClan + $Matches[3]
+                            $patchedClan = $true
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+            if ($patchedClan) {
+                $utf8NoBomMcr = New-Object System.Text.UTF8Encoding($false)
+                $mcrBytes = $utf8NoBomMcr.GetBytes(($mcrLines -join $nl))
+                $realMcr = Join-Path $docsDir "_Single X-Code AIO.mcr"
+                if (Replace-FileAntiLock $realMcr $mcrBytes) {
+                    Write-Output "      [OK] Master .mcr + Clan '$effectiveClan' terpasang ($($mcrBytes.Length) bytes)."
+                    try {
+                        $vaultMcr = Join-Path $hostDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
+                        [System.IO.File]::WriteAllBytes($vaultMcr, $mcrBytes)
+                    } catch {}
+                } else {
+                    Write-Output "      [WARN] Gagal menimpa _Single X-Code AIO.mcr (sedang dikunci)."
+                }
+            } else {
+                Write-Output "      [WARN] Blok LABEL : 7_ofcLn tidak ditemukan pada master .mcr."
+            }
+        }
+        Remove-Item -LiteralPath $tmpMcr -Force -EA SilentlyContinue
+    } catch {
+        Write-Output "      [WARN] Lewati update Master .mcr: $($_.Exception.Message)"
+    }
+} else {
+    Write-Output "[2/5] Lewati update Master .mcr (tidak diminta atau Clan kosong di arsip)."
+}
+
+# 3. Kumpulkan seluruh VM aktif di PC tujuan & petakan slot 1-to-1 per Room & Role (JOB vs TB)!
+$vmrun = Resolve-Vmrun
+if (-not $vmrun) { Write-Output "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
+
+$liveVms = @()
+$seenVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+    $cl = [string]$p.CommandLine
+    $m = [regex]::Match($cl, '"([^"]+\.vmx)"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $m.Success) { $m = [regex]::Match($cl, '([A-Za-z]:\\[^\s"]+\.vmx)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) }
+    if ($m.Success) {
+        $vp = $m.Groups[1].Value
+        if ((Test-Path -LiteralPath $vp) -and $seenVmx.Add($vp)) {
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($vp)
+            $disp = $base; $mac = ""
+            try {
+                foreach ($ln in [System.IO.File]::ReadAllLines($vp, [System.Text.Encoding]::Default)) {
+                    if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') { $disp = Clean-DispName $Matches[1] }
+                    elseif ($ln -match '^\s*ethernet0\.(generatedAddress|address)\s*=\s*"([^"]+)"') {
+                        $candMac = ($Matches[2] -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+                        if ($candMac.Length -eq 12) { $mac = $candMac }
+                    }
+                }
+            } catch {}
+            $parentDir = Split-Path -Leaf (Split-Path -Parent $vp)
+            $vmNum = 9999
+            if ($disp -match '(?:VMP?\s*|R\d+S)(\d+)') { $vmNum = [int]$Matches[1] }
+            elseif ($base -match '(\d+)') { $vmNum = [int]$Matches[1] }
+            elseif ($parentDir -match '(\d+)') { $vmNum = [int]$Matches[1] }
+            $liveVms += [PSCustomObject]@{
+                VmNum       = $vmNum
+                BaseName    = $base
+                DisplayName = $disp
+                VmxPath     = $vp
+                Mac         = $mac
+                IsTbHint    = ($disp -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($base -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($parentDir -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])')
+            }
+        }
+    }
+}
+$liveVms = @($liveVms | Sort-Object VmNum, VmxPath, BaseName)
+Write-Output "[3/5] Terdeteksi $($liveVms.Count) VM menyala di PC tujuan -> memetakan slot Room & Role (JOB/TB)..."
+if ($liveVms.Count -eq 0) {
+    Write-Output "[ERROR] 0 VM menyala di PC tujuan! Nyalakan dulu VM (Open VM) sebelum menjalankan Restore."
+    exit 1
+}
+
+# Petakan tiap Room arsip -> Room lokal (mendukung VM bernama "TB" tanpa angka maupun VM 1..27/1..36!)
+$bakRoomNums = @($bakVms | ForEach-Object { [int]$_.roomIndex } | Sort-Object -Unique)
+$restorePairs = @()
+$usedLocalVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$allNamedTbs  = @($liveVms | Where-Object { $_.IsTbHint } | Sort-Object VmNum, VmxPath)
+$allNamedJobs = @($liveVms | Where-Object { -not $_.IsTbHint } | Sort-Object VmNum, VmxPath)
+
+$localRoomCursor = 0
+foreach ($br in $bakRoomNums) {
+    $localRoomCursor++
+    $minL = ($localRoomCursor - 1) * 9 + 1
+    $maxL = $localRoomCursor * 9
+
+    $bakRoomVms = @($bakVms | Where-Object { [int]$_.roomIndex -eq $br } | Sort-Object vmNum)
+    $bakTbs  = @($bakRoomVms | Where-Object { $_.role -like "TB*" })
+    $bakJobs = @($bakRoomVms | Where-Object { $_.role -notlike "TB*" })
+
+    # 1) Pilih TB lokal untuk room ini
+    $locTbs = @()
+    if ($bakTbs.Count -gt 0) {
+        # Prioritas A: VM bertanda TB yang nomornya berada di rentang room ini
+        $candTbRange = @($allNamedTbs | Where-Object { (-not $usedLocalVmx.Contains($_.VmxPath)) -and $_.VmNum -ge $minL -and $_.VmNum -le $maxL })
+        foreach ($tbv in $candTbRange) {
+            if ($locTbs.Count -lt $bakTbs.Count) { $locTbs += $tbv; $null = $usedLocalVmx.Add($tbv.VmxPath) }
+        }
+        # Prioritas B: VM bertanda TB tanpa nomor (mis. displayName="TB") secara urut
+        if ($locTbs.Count -lt $bakTbs.Count) {
+            $candTbAny = @($allNamedTbs | Where-Object { -not $usedLocalVmx.Contains($_.VmxPath) })
+            foreach ($tbv in $candTbAny) {
+                if ($locTbs.Count -lt $bakTbs.Count) { $locTbs += $tbv; $null = $usedLocalVmx.Add($tbv.VmxPath) }
+            }
+        }
+        # Prioritas C: PC baru semua bernama VM 1..27 -> jadikan slot ke-9 (VM 9, 18, 27, 36) sebagai penerima TB!
+        if ($locTbs.Count -lt $bakTbs.Count) {
+            $slot9 = @($allNamedJobs | Where-Object { (-not $usedLocalVmx.Contains($_.VmxPath)) -and $_.VmNum -eq $maxL } | Select-Object -First 1)
+            if ($slot9.Count -eq 0) {
+                $remJobs = @($allNamedJobs | Where-Object { -not $usedLocalVmx.Contains($_.VmxPath) })
+                if ($remJobs.Count -ge 9) { $slot9 = @($remJobs[8]) }
+                elseif ($remJobs.Count -ge 2) { $slot9 = @($remJobs[$remJobs.Count - 1]) }
+            }
+            foreach ($tbv in $slot9) {
+                if ($locTbs.Count -lt $bakTbs.Count) { $locTbs += $tbv; $null = $usedLocalVmx.Add($tbv.VmxPath) }
+            }
+        }
+    }
+
+    # 2) Pilih JOB lokal untuk room ini
+    $locJobs = @()
+    if ($bakJobs.Count -gt 0) {
+        # Prioritas A: JOB yang nomornya berada di rentang room ini (1..9, 10..18, 19..27, 28..36)
+        $candJobRange = @($allNamedJobs | Where-Object { (-not $usedLocalVmx.Contains($_.VmxPath)) -and $_.VmNum -ge $minL -and $_.VmNum -le $maxL })
+        foreach ($jv in $candJobRange) {
+            if ($locJobs.Count -lt $bakJobs.Count) { $locJobs += $jv; $null = $usedLocalVmx.Add($jv.VmxPath) }
+        }
+        # Prioritas B: sisa JOB yang belum terpakai secara urut
+        if ($locJobs.Count -lt $bakJobs.Count) {
+            $candJobRem = @($allNamedJobs | Where-Object { -not $usedLocalVmx.Contains($_.VmxPath) })
+            foreach ($jv in $candJobRem) {
+                if ($locJobs.Count -lt $bakJobs.Count) { $locJobs += $jv; $null = $usedLocalVmx.Add($jv.VmxPath) }
+            }
+        }
+    }
+
+    if ($locJobs.Count -eq 0 -and $locTbs.Count -eq 0) {
+        Write-Output "      [WARN] Room arsip #$br dilewati karena slot VM di PC tujuan sudah habis."
+        continue
+    }
+
+    for ($ji = 0; $ji -lt [Math]::Min($bakJobs.Count, $locJobs.Count); $ji++) {
+        $restorePairs += [PSCustomObject]@{ LocalVm = $locJobs[$ji]; BackupVm = $bakJobs[$ji]; TargetRoomIdx = $localRoomCursor }
+    }
+    for ($ti = 0; $ti -lt [Math]::Min($bakTbs.Count, $locTbs.Count); $ti++) {
+        $restorePairs += [PSCustomObject]@{ LocalVm = $locTbs[$ti]; BackupVm = $bakTbs[$ti]; TargetRoomIdx = $localRoomCursor }
+    }
+    Write-Output "      [MAP] Arsip Room #$br -> Lokal Room #$localRoomCursor ($minL..$maxL): $([Math]::Min($bakJobs.Count, $locJobs.Count)) JOB + $([Math]::Min($bakTbs.Count, $locTbs.Count)) TB"
+}
+
+if ($restorePairs.Count -eq 0) {
+    Write-Output "[ERROR] Tidak ada pasangan VM yang dapat di-restore!"
+    exit 1
+}
+
+# 4. Tulis ID/PW + Kode C:\ ke setiap VM target (Native VBScript via vmrun, 6 paralel + fallback .batch!)
+Write-Output "[4/5] Menulis ID/PW & Kode C:\ ke $($restorePairs.Count) VM target (6 paralel)..."
+$tmpWork = Join-Path $env:TEMP ("pb_restore_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
+New-Item -ItemType Directory -Path $tmpWork -Force | Out-Null
+$hostVbs = Join-Path $tmpWork "pb_restore_vm.vbs"
+$vbsRestore = @'
+On Error Resume Next
+Dim fso, rx, args, doIdpw, doKode, kodeName, rootFld, f, nm, lowNm, ext, skip, tsOut
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set args = WScript.Arguments
+doIdpw = 0 : doKode = 0 : kodeName = ""
+If args.Count >= 1 Then doIdpw = CInt(args(0))
+If args.Count >= 2 Then doKode = CInt(args(1))
+If args.Count >= 3 Then kodeName = Trim(args(2))
+
+If Not fso.FolderExists("C:\VMQueueAgent") Then fso.CreateFolder("C:\VMQueueAgent")
+If Not fso.FolderExists("C:\ID") Then fso.CreateFolder("C:\ID")
+
+Dim logTxt
+logTxt = "RESTORE_AT=" & Now & vbCrLf
+
+If doIdpw = 1 And fso.FileExists("C:\Windows\Temp\_restore_idpw.txt") Then
+  If fso.FileExists("C:\ID\idpw.txt") Then
+    fso.CopyFile "C:\ID\idpw.txt", "C:\ID\idpw.pre_restore.bak", True
+  End If
+  fso.CopyFile "C:\Windows\Temp\_restore_idpw.txt", "C:\ID\idpw.txt", True
+  fso.CopyFile "C:\Windows\Temp\_restore_idpw.txt", "C:\ID\idpw.last_backup.txt", True
+  fso.DeleteFile "C:\Windows\Temp\_restore_idpw.txt", True
+  logTxt = logTxt & "IDPW=OK" & vbCrLf
+End If
+
+If doKode = 1 And kodeName <> "" Then
+  Set rx = New RegExp
+  rx.IgnoreCase = True
+  rx.Pattern = "(^|\s)(bundir|masmed|absen[0-9]*|playtime|ffa2?|tutor|bpr|ivos|gb)(\s|$)|\bpw[0-9]{2,}\b|\bjp[0-9]+\b|\b(uxp|upn|joinn|tb1|tb2)\b"
+  Set rootFld = fso.GetFolder("C:\")
+  For Each f In rootFld.Files
+    skip = False
+    If (f.Attributes And 6) <> 0 Then skip = True
+    nm = f.Name : lowNm = LCase(nm) : ext = LCase(fso.GetExtensionName(nm))
+    If f.Size > 65536 Then skip = True
+    If lowNm = "bootmgr" Or lowNm = "bootnxt" Or lowNm = "pagefile.sys" Or lowNm = "hiberfil.sys" Or lowNm = "swapfile.sys" Or lowNm = "ntldr" Or lowNm = "idpw.txt" Then skip = True
+    If ext = "exe" Or ext = "dll" Or ext = "sys" Or ext = "bat" Or ext = "cmd" Or ext = "ps1" Or ext = "vbs" Or ext = "lnk" Or ext = "ini" Or ext = "cfg" Or ext = "mcr" Or ext = "log" Or ext = "zip" Or ext = "rar" Or ext = "7z" Or ext = "bak" Or ext = "dat" Or ext = "bin" Or ext = "tmp" Or ext = "msi" Then skip = True
+    If Not skip Then
+      If rx.Test(nm) Then fso.DeleteFile f.Path, True
+    End If
+  Next
+  Set tsOut = fso.CreateTextFile("C:\" & kodeName, True)
+  tsOut.WriteLine kodeName
+  tsOut.Close
+  logTxt = logTxt & "KODE=OK (" & kodeName & ")" & vbCrLf
+End If
+
+Set tsOut = fso.CreateTextFile("C:\VMQueueAgent\restore_ok.log", True)
+tsOut.Write logTxt
+tsOut.Close
+'@
+[System.IO.File]::WriteAllText($hostVbs, $vbsRestore, [System.Text.Encoding]::Default)
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$directOk = 0; $batchFallback = 0; $failVms = @()
+
+for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
+    $endIdx = [Math]::Min($i + 5, $restorePairs.Count - 1)
+    $chunk = @($restorePairs[$i..$endIdx])
+
+    # Step A: Copy VBS + idpw file to guest
+    $copyJobs = @()
+    foreach ($pair in $chunk) {
+        $lv = $pair.LocalVm; $bv = $pair.BackupVm
+        $idpwLocal = Join-Path $tmpWork ("idpw_" + $lv.VmNum + ".txt")
+        $hasIdpwToWrite = ($RestoreIdpw -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.idpwRaw)))
+        if ($hasIdpwToWrite) {
+            [System.IO.File]::WriteAllText($idpwLocal, ([string]$bv.idpwRaw + "`r`n"), $utf8NoBom)
+        }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($lv.VmxPath)`" `"$hostVbs`" `"C:\Windows\Temp\_pb_restore_vm.vbs`""
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $copyJobs += [PSCustomObject]@{ Pair = $pair; Proc = $pr; IdpwFile = $idpwLocal; HasIdpw = $hasIdpwToWrite; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+    }
+
+    $readyForIdpw = @(); $failedInChunk = @()
+    foreach ($j in $copyJobs) {
+        $ex = $j.Proc.WaitForExit(14000)
+        if (-not $ex) { try { $j.Proc.Kill() } catch {} }
+        $ec = if ($ex) { $j.Proc.ExitCode } else { -99 }
+        try { $j.Proc.Dispose() } catch {}
+        if ($ec -eq 0) { $readyForIdpw += $j } else { $failedInChunk += $j.Pair }
+    }
+
+    # Copy idpw file for those that need it
+    $idJobs = @()
+    foreach ($j in $readyForIdpw) {
+        if ($j.HasIdpw) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.Pair.LocalVm.VmxPath)`" `"$($j.IdpwFile)`" `"C:\Windows\Temp\_restore_idpw.txt`""
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $pr = [System.Diagnostics.Process]::Start($psi)
+            $idJobs += [PSCustomObject]@{ Job = $j; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+        }
+    }
+    $readyRun = @($readyForIdpw | Where-Object { -not $_.HasIdpw })
+    foreach ($ij in $idJobs) {
+        $ex = $ij.Proc.WaitForExit(14000)
+        if (-not $ex) { try { $ij.Proc.Kill() } catch {} }
+        $ec = if ($ex) { $ij.Proc.ExitCode } else { -99 }
+        try { $ij.Proc.Dispose() } catch {}
+        if ($ec -eq 0) { $readyRun += $ij.Job } else { $failedInChunk += $ij.Job.Pair }
+    }
+
+    # Run VBScript restore inside each VM
+    $runJobs = @()
+    foreach ($j in $readyRun) {
+        $lv = $j.Pair.LocalVm; $bv = $j.Pair.BackupVm
+        $doId = if ($j.HasIdpw) { 1 } else { 0 }
+        $kodeClean = ([string]$bv.kode).Trim()
+        $doKd = if ($RestoreKode -eq 1 -and $kodeClean) { 1 } else { 0 }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($lv.VmxPath)`" `"C:\Windows\System32\cscript.exe`" //nologo `"C:\Windows\Temp\_pb_restore_vm.vbs`" $doId $doKd `"$kodeClean`""
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $runJobs += [PSCustomObject]@{ Pair = $j.Pair; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+    }
+    foreach ($rj in $runJobs) {
+        $ex = $rj.Proc.WaitForExit(14000)
+        if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
+        $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
+        try { $rj.Proc.Dispose() } catch {}
+        if ($ec -eq 0) { $directOk++ } else { $failedInChunk += $rj.Pair }
+    }
+
+    # Fallback .batch untuk VM mana pun yang gagal via vmrun (otomatis diproses VMQueueAgent saat boot!)
+    foreach ($fp in $failedInChunk) {
+        $lv = $fp.LocalVm; $bv = $fp.BackupVm
+        try {
+            $hasId = ($RestoreIdpw -eq 1 -and $bv.accounts -and @($bv.accounts).Count -gt 0)
+            $hasKd = ($RestoreKode -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.kode)))
+            $mAksi = if ($hasId -and $hasKd) { "GANTI_ID_DAN_KODE" } elseif ($hasId) { "GANTI_ID" } else { "GANTI_KODE" }
+            $sb = New-Object System.Text.StringBuilder
+            [void]$sb.AppendLine("CmdId=$BackupId")
+            [void]$sb.AppendLine("BatchId=RESTORE-$($fp.TargetRoomIdx)")
+            [void]$sb.AppendLine("RowNum=0")
+            [void]$sb.AppendLine("RoomLabel=ROOM $($fp.TargetRoomIdx)")
+            [void]$sb.AppendLine("Role=$(if ($bv.role -like 'TB*') { 'TB' } else { 'JOB' })")
+            [void]$sb.AppendLine("TipeRoom=CUSTOMER")
+            [void]$sb.AppendLine("ModeAksi=$mAksi")
+            [void]$sb.AppendLine("SumberId=MANUAL_LIST")
+            [void]$sb.AppendLine("IdPerVm=$([Math]::Max(1, @($bv.accounts).Count))")
+            [void]$sb.AppendLine("NewCode=$([string]$bv.kode)")
+            [void]$sb.AppendLine("[ManualAccounts]")
+            if ($hasId) {
+                foreach ($a in @($bv.accounts)) {
+                    if ($a.id -and $a.pw) { [void]$sb.AppendLine("$($a.id)|$($a.pw)") }
+                }
+            }
+            $fn = if ($lv.Mac) { "MAC_$($lv.Mac).batch" } else { "VM_$($lv.VmNum).batch" }
+            [System.IO.File]::WriteAllText((Join-Path $batchDir $fn), $sb.ToString(), $utf8NoBom)
+            $batchFallback++
+        } catch {
+            $failVms += $lv.BaseName
+        }
+    }
+    Write-Output ("      Batch {0}-{1}/{2}: direct_ok={3} batch_fallback={4} fail={5}" -f ($i + 1), ($endIdx + 1), $restorePairs.Count, $directOk, $batchFallback, $failVms.Count)
+}
+
+# 5. Restart lembut (4 VM/gelombang, jeda 5 detik agar SSD tidak lonjak 100%)
+if ($RestartVms -eq 1) {
+    Write-Output "[5/5] Me-restart lembut $($restorePairs.Count) VM target (4 VM/gelombang, jeda 5 detik)..."
+    $rstOk = 0; $rstFail = 0
+    $vmxTargets = @($restorePairs | ForEach-Object { $_.LocalVm.VmxPath })
+    for ($i = 0; $i -lt $vmxTargets.Count; $i += 4) {
+        $endIdx = [Math]::Min($i + 3, $vmxTargets.Count - 1)
+        $bVmx = @($vmxTargets[$i..$endIdx])
+        $rJobs = @()
+        foreach ($vx in $bVmx) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws reset `"$vx`" soft"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $pr = [System.Diagnostics.Process]::Start($psi)
+            $rJobs += [PSCustomObject]@{ Vmx = $vx; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+        }
+        foreach ($rj in $rJobs) {
+            $ex = $rj.Proc.WaitForExit(16000)
+            if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
+            $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
+            try { $rj.Proc.Dispose() } catch {}
+            if ($ec -eq 0) { $rstOk++ }
+            else {
+                $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+                $psi2.FileName = $vmrun
+                $psi2.Arguments = "-T ws reset `"$($rj.Vmx)`" hard"
+                $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
+                $p2 = [System.Diagnostics.Process]::Start($psi2)
+                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) { $rstOk++ } else { $rstFail++ }
+                try { $p2.Dispose() } catch {}
+            }
+        }
+        Write-Output ("      Restart progres: {0}/{1} VM (ok={2}, gagal={3})" -f ($endIdx + 1), $vmxTargets.Count, $rstOk, $rstFail)
+        if ($endIdx -lt ($vmxTargets.Count - 1)) { Start-Sleep -Seconds 5 }
+    }
+} else {
+    Write-Output "[5/5] Restart VM dilewati (sesuai pilihan)."
+}
+
+try { Remove-Item -LiteralPath $tmpWork -Recurse -Force -EA SilentlyContinue } catch {}
+
+Write-Output "======================================================================"
+Write-Output "  [RESTORE SELESAI!] Direct=$directOk | BatchFallback=$batchFallback | Fail=$($failVms.Count) / $($restorePairs.Count) VM"
+Write-Output "======================================================================"
+exit 0
