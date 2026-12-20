@@ -4,9 +4,13 @@
 
 $ErrorActionPreference = "Stop"
 
+$docsDir    = [Environment]::GetFolderPath("MyDocuments")
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir    = Split-Path -Parent $scriptDir
-$docsDir    = [Environment]::GetFolderPath("MyDocuments")
+if (-not (Test-Path -LiteralPath (Join-Path $rootDir "Install_VMwareBot.mcr"))) {
+    $rootDir   = Join-Path $docsDir "VMwareBot"
+    $scriptDir = Join-Path $rootDir "Host"
+}
 $realMacro  = Join-Path $docsDir "_Single X-Code AIO.mcr"
 $bakMacro   = Join-Path $docsDir "_Single X-Code AIO.mcr.BACKUP_INSTALL"
 $vaultMacro = Join-Path $scriptDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
