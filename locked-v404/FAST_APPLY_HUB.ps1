@@ -328,11 +328,11 @@ try {
         $catalog += Parse-VmxMeta -vmxPath $vmx -isRunning ($runningSet.Contains($vmx))
     }
 
-    # Baca semua snapshots lokal Host (0.05 detik untuk 36 VM!)
+    # Baca semua snapshots lokal Host + fallback pongs terbaru per MAC (0.05 detik untuk 36 VM!)
     $snapByMac = @{}
     $snapByVm  = @{}
     if (Test-Path -LiteralPath $snapDir) {
-        foreach ($sf in (Get-ChildItem -LiteralPath $snapDir -Filter "*.snap" -EA SilentlyContinue)) {
+        foreach ($sf in (Get-ChildItem -LiteralPath $snapDir -Filter "*.snap" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
             try {
                 $sMac = ""; $sVm = ""; $sCode = ""; $sRoom = ""
                 foreach ($line in [System.IO.File]::ReadAllLines($sf.FullName, [System.Text.Encoding]::UTF8)) {
@@ -346,18 +346,47 @@ try {
                     elseif ($k -eq "CodeFile") { $sCode = $v }
                     elseif ($k -eq "Room") { $sRoom = $v }
                 }
-                if ($sMac -and $sCode) { $snapByMac[$sMac] = @{ Code = $sCode; Room = $sRoom } }
-                if ($sVm -and $sCode) { $snapByVm[$sVm.ToUpperInvariant()] = @{ Code = $sCode; Room = $sRoom } }
+                if ($sMac -and $sCode -and -not $snapByMac.ContainsKey($sMac)) { $snapByMac[$sMac] = @{ Code = $sCode; Room = $sRoom } }
+                if ($sVm -and $sCode -and -not $snapByVm.ContainsKey($sVm.ToUpperInvariant())) { $snapByVm[$sVm.ToUpperInvariant()] = @{ Code = $sCode; Room = $sRoom } }
+            } catch {}
+        }
+    }
+    $pongsDirLocal = Join-Path $queueDir "pongs"
+    if (Test-Path -LiteralPath $pongsDirLocal) {
+        foreach ($pf in (Get-ChildItem -LiteralPath $pongsDirLocal -Filter "*.pong" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+            try {
+                $pMac = ""; $pVm = ""; $pCode = ""; $pRoom = ""
+                foreach ($line in [System.IO.File]::ReadAllLines($pf.FullName, [System.Text.Encoding]::UTF8)) {
+                    $eq = $line.IndexOf('=')
+                    if ($eq -le 0) { continue }
+                    $k = $line.Substring(0, $eq).Trim()
+                    $v = $line.Substring($eq + 1).Trim()
+                    if ($k -eq "Mac") { $pMac = ($v -replace '[:\-]', '').ToUpperInvariant() }
+                    elseif ($k -eq "VmName") { $pVm = $v }
+                    elseif ($k -eq "CodeFile") { $pCode = $v }
+                    elseif ($k -eq "Room") { $pRoom = $v }
+                }
+                if ($pMac -and $pCode -and $pCode -ne "-" -and -not $snapByMac.ContainsKey($pMac)) {
+                    $snapByMac[$pMac] = @{ Code = $pCode; Room = $pRoom }
+                }
             } catch {}
         }
     }
 
+    # Hitung DisplayName yang dipakai > 1 VM (misal 3x "TB" di 3 room berbeda -> JANGAN pernah fallback pakai DisplayName!)
+    $catDispCounts = @{}
+    foreach ($v in $catalog) {
+        $dk = $v.DisplayName.ToUpperInvariant()
+        $catDispCounts[$dk] = if ($catDispCounts.ContainsKey($dk)) { $catDispCounts[$dk] + 1 } else { 1 }
+    }
+
     $missingSnapVms = @()
     foreach ($v in $catalog) {
+        $isUniqueDisp = ($catDispCounts[$v.DisplayName.ToUpperInvariant()] -eq 1)
         if ($v.Mac -and $snapByMac.ContainsKey($v.Mac)) {
             $v.CodeFile = $snapByMac[$v.Mac].Code
             $v.SnapRoom = $snapByMac[$v.Mac].Room
-        } elseif ($snapByVm.ContainsKey($v.DisplayName.ToUpperInvariant())) {
+        } elseif ($isUniqueDisp -and $snapByVm.ContainsKey($v.DisplayName.ToUpperInvariant())) {
             $v.CodeFile = $snapByVm[$v.DisplayName.ToUpperInvariant()].Code
             $v.SnapRoom = $snapByVm[$v.DisplayName.ToUpperInvariant()].Room
         } elseif ($snapByVm.ContainsKey($v.BaseName.ToUpperInvariant())) {

@@ -268,19 +268,44 @@ for ($i = 0; $i -lt $vms.Count; $i += 6) {
     }
 }
 
-# 4. Build final rows + refresh local queue\pongs\*.pong so HostSheetBridge & FAST_APPLY_HUB stay 100% synced!
+# 4. Build final rows + refresh local queue\pongs\*.pong (100% MAC-safe: zero duplicate .pong & zero collision on 3x "TB"!)
 if (-not (Test-Path -LiteralPath $pongsDir)) {
     try { New-Item -ItemType Directory -Path $pongsDir -Force | Out-Null } catch {}
 }
+$dispCounts = @{}
+foreach ($v in $vms) {
+    $dk = $v.DisplayName.ToUpperInvariant()
+    $dispCounts[$dk] = if ($dispCounts.ContainsKey($dk)) { $dispCounts[$dk] + 1 } else { 1 }
+}
+
+# Bersihkan file .pong duplikat bermac sama (simpan 1 file terbaru per MAC agar DATABASE KODE tidak pernah dobel!)
+$allPongByMac = @{}
+foreach ($pf in (Get-ChildItem -LiteralPath $pongsDir -Filter "*.pong" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+    try {
+        $pm = ""
+        foreach ($ln in [System.IO.File]::ReadAllLines($pf.FullName)) {
+            if ($ln -match '^\s*Mac\s*=\s*(.+)$') { $pm = ($Matches[1].Trim() -replace '[:\-]', '').ToUpperInvariant(); break }
+        }
+        if ($pm) {
+            if (-not $allPongByMac.ContainsKey($pm)) {
+                $allPongByMac[$pm] = $pf.FullName
+            } else {
+                try { [System.IO.File]::Delete($pf.FullName) } catch {}
+            }
+        }
+    } catch {}
+}
+
 $nowWib = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
 $nowUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $rows = @()
 
 foreach ($v in $vms) {
     $code = $v.CodeFile
+    $isUniqueName = ($dispCounts[$v.DisplayName.ToUpperInvariant()] -eq 1)
     $existingPong = $null
     if ($v.Mac -and $pongByMac.ContainsKey($v.Mac)) { $existingPong = $pongByMac[$v.Mac] }
-    elseif ($pongByName.ContainsKey($v.DisplayName.ToUpperInvariant())) { $existingPong = $pongByName[$v.DisplayName.ToUpperInvariant()] }
+    elseif ($isUniqueName -and $pongByName.ContainsKey($v.DisplayName.ToUpperInvariant())) { $existingPong = $pongByName[$v.DisplayName.ToUpperInvariant()] }
     elseif ($pongByName.ContainsKey($v.BaseName.ToUpperInvariant())) { $existingPong = $pongByName[$v.BaseName.ToUpperInvariant()] }
 
     if ([string]::IsNullOrWhiteSpace($code) -and $existingPong -and $existingPong.CodeFile -and $existingPong.CodeFile -ne "-") {
@@ -290,10 +315,18 @@ foreach ($v in $vms) {
     if ([string]::IsNullOrWhiteSpace($code)) { $code = "-" }
     $room = Extract-RoomKey $code
 
-    # Update local .pong file ONLY when we got a valid real code (never overwrite valid .pong with "-")
+    # Update local .pong file ONLY when we got a valid real code (always key by MAC -> VM-00_<MAC>.pong matching VMQueueAgent!)
     if ($v.LiveRead -and $code -and $code -ne "-") {
         try {
-            $pongPath = if ($existingPong -and $existingPong.Path) { $existingPong.Path } else { Join-Path $pongsDir ((Sanitize-FileName $v.DisplayName) + ".pong") }
+            $pongPath = if ($v.Mac -and $allPongByMac.ContainsKey($v.Mac)) {
+                $allPongByMac[$v.Mac]
+            } elseif ($v.Mac) {
+                Join-Path $pongsDir ("VM-00_" + $v.Mac + ".pong")
+            } elseif ($existingPong -and $existingPong.Path) {
+                $existingPong.Path
+            } else {
+                Join-Path $pongsDir ((Sanitize-FileName $v.BaseName) + ".pong")
+            }
             $pongTmp = $pongPath + ".tmp"
             $pongLines = @(
                 "VmName=$($v.DisplayName)"
