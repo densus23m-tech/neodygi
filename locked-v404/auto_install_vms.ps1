@@ -40,11 +40,43 @@ function Resolve-Vmrun {
     return ""
 }
 
+function Invoke-VmrunResetHardSafe([string]$VmrunExe, [string]$VmxPath, [int]$TimeoutMs = 15000) {
+    for ($try = 1; $try -le 2; $try++) {
+        $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+        $psi2.FileName = $VmrunExe
+        $psi2.Arguments = "-T ws reset `"$VmxPath`" hard"
+        $psi2.UseShellExecute = $false
+        $psi2.CreateNoWindow = $true
+        $psi2.RedirectStandardOutput = $true
+        $psi2.RedirectStandardError = $true
+        $p2 = [System.Diagnostics.Process]::Start($psi2)
+        $tOut2 = $p2.StandardOutput.ReadToEndAsync()
+        $tErr2 = $p2.StandardError.ReadToEndAsync()
+        $exited2 = $p2.WaitForExit($TimeoutMs)
+        if (-not $exited2) {
+            try { $p2.Kill() } catch {}
+            try { $p2.WaitForExit(2000) | Out-Null } catch {}
+        } else {
+            $o2 = ""
+            try { $o2 = (($tOut2.GetAwaiter().GetResult()) + " " + ($tErr2.GetAwaiter().GetResult())).Trim() } catch {}
+            if ($p2.ExitCode -eq 0 -and $o2 -notmatch 'Error:') {
+                try { $p2.Dispose() } catch {}
+                return $true
+            }
+        }
+        try { $p2.Dispose() } catch {}
+        if ($try -eq 1) { Start-Sleep -Milliseconds 1800 }
+    }
+    return $false
+}
+
 function Reset-VmsParallel {
     param([string]$VmrunExe, [string[]]$VmxList)
     $ok = 0; $fail = 0
-    for ($i = 0; $i -lt $VmxList.Count; $i += 4) {
-        $batch = $VmxList[$i..([Math]::Min($i + 3, $VmxList.Count - 1))]
+    $total = $VmxList.Count
+    for ($i = 0; $i -lt $total; $i += 4) {
+        $endIdx = [Math]::Min($i + 3, $total - 1)
+        $batch = @($VmxList[$i..$endIdx])
         $procs = @()
         foreach ($vmx in $batch) {
             # Gunakan SOFT reset dulu agar Windows 7 flush NTFS (anti idpw.txt 0 byte) & vmtoolsd clipboard tetap sehat!
@@ -56,24 +88,48 @@ function Reset-VmsParallel {
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $procs += [PSCustomObject]@{ Proc = $p; Vmx = $vmx; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
+            # WAJIB async read agar buffer pipe TIDAK PERNAH deadlock, dan Kill() saat timeout!
+            $tOut = $p.StandardOutput.ReadToEndAsync()
+            $tErr = $p.StandardError.ReadToEndAsync()
+            $procs += [PSCustomObject]@{
+                Proc = $p
+                OutTask = $tOut
+                ErrTask = $tErr
+                Vmx = $vmx
+                Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
+            }
         }
         foreach ($item in $procs) {
-            $item.Proc.WaitForExit(20000) | Out-Null
-            $out = ($item.Proc.StandardOutput.ReadToEnd() + $item.Proc.StandardError.ReadToEnd()).Trim()
-            if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') {
+            $softOk = $false
+            $exited = $item.Proc.WaitForExit(18000)
+            if (-not $exited) {
+                # WAJIB kill vmrun yang hang SEBELUM fallback hard reset agar tidak bentrok lock .vmx & tidak hang ReadToEnd!
+                try { $item.Proc.Kill() } catch {}
+                try { $item.Proc.WaitForExit(2000) | Out-Null } catch {}
+            } else {
+                $out = ""
+                try { $out = (($item.OutTask.GetAwaiter().GetResult()) + " " + ($item.ErrTask.GetAwaiter().GetResult())).Trim() } catch {}
+                if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') {
+                    $softOk = $true
+                }
+            }
+            try { $item.Proc.Dispose() } catch {}
+
+            if ($softOk) {
                 $ok++
             } else {
-                # Fallback hard reset HANYA jika soft reset gagal (VMware Tools belum respon)
-                $psi2 = New-Object System.Diagnostics.ProcessStartInfo
-                $psi2.FileName = $VmrunExe
-                $psi2.Arguments = "-T ws reset `"$($item.Vmx)`" hard"
-                $psi2.UseShellExecute = $false
-                $psi2.CreateNoWindow = $true
-                $p2 = [System.Diagnostics.Process]::Start($psi2)
-                $p2.WaitForExit(15000) | Out-Null
-                if ($p2.ExitCode -eq 0) { $ok++ } else { $fail++; Write-Host "    [WARN] Reset gagal: $($item.Name)" -ForegroundColor Yellow }
+                Start-Sleep -Milliseconds 400
+                if (Invoke-VmrunResetHardSafe -VmrunExe $VmrunExe -VmxPath $item.Vmx -TimeoutMs 15000) {
+                    $ok++
+                } else {
+                    $fail++
+                    Write-Host "    [WARN] Reset gagal (soft+2x hard): $($item.Name)" -ForegroundColor Yellow
+                }
             }
+        }
+        Write-Host ("      Progres reset: {0}/{1} VM (ok={2}, gagal={3})" -f ($endIdx + 1), $total, $ok, $fail) -ForegroundColor DarkGray
+        if ($endIdx -lt ($total - 1)) {
+            Start-Sleep -Milliseconds 700
         }
     }
     return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
@@ -133,7 +189,7 @@ if ($vms.Count -eq 0) {
 }
 
 Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host " AUTO INSTALL SEMUA VM v2.0 (VAULT BACKUP ANTI-HILANG + FIX TIMER PONGS)" -ForegroundColor Cyan
+Write-Host " AUTO INSTALL SEMUA VM v2.1 (ANTI-HANG DEADLOCK + VAULT BACKUP + FIX TIMER PONGS)" -ForegroundColor Cyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host "Total VM aktif : $($vms.Count) VM"
 Write-Host "Script asli    : $realMacro ($origSize bytes — aman di Permanent Vault!)"
@@ -210,6 +266,6 @@ Write-Host "      [OK] Restart tahap 2: $($r2.Ok)/$($vms.Count) VM (gagal=$($r2.
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host " SELESAI v2.0! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
+Write-Host " SELESAI v2.1! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
 Write-Host " dan _Single X-Code AIO.mcr asli ($origSize B) terverifikasi 100% utuh!" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green

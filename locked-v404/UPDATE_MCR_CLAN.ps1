@@ -77,23 +77,49 @@ function Reset-VmsParallel {
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $procs += [PSCustomObject]@{ Proc = $p; Vmx = $vmx; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
+            $tOut = $p.StandardOutput.ReadToEndAsync()
+            $tErr = $p.StandardError.ReadToEndAsync()
+            $procs += [PSCustomObject]@{ Proc = $p; OutTask = $tOut; ErrTask = $tErr; Vmx = $vmx; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
         }
         foreach ($item in $procs) {
-            $item.Proc.WaitForExit(20000) | Out-Null
-            $out = ($item.Proc.StandardOutput.ReadToEnd() + $item.Proc.StandardError.ReadToEnd()).Trim()
-            if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') {
+            $softOk = $false
+            $exited = $item.Proc.WaitForExit(18000)
+            if (-not $exited) {
+                try { $item.Proc.Kill() } catch {}
+                try { $item.Proc.WaitForExit(2000) | Out-Null } catch {}
+            } else {
+                $out = ""
+                try { $out = (($item.OutTask.GetAwaiter().GetResult()) + " " + ($item.ErrTask.GetAwaiter().GetResult())).Trim() } catch {}
+                if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') { $softOk = $true }
+            }
+            try { $item.Proc.Dispose() } catch {}
+            if ($softOk) {
                 $ok++
                 Write-Output "  [RESTART OK] $($item.Name) (soft)"
             } else {
+                Start-Sleep -Milliseconds 400
                 $psi2 = New-Object System.Diagnostics.ProcessStartInfo
                 $psi2.FileName = $VmrunExe
                 $psi2.Arguments = "-T ws reset `"$($item.Vmx)`" hard"
                 $psi2.UseShellExecute = $false
                 $psi2.CreateNoWindow = $true
+                $psi2.RedirectStandardOutput = $true
+                $psi2.RedirectStandardError = $true
                 $p2 = [System.Diagnostics.Process]::Start($psi2)
-                $p2.WaitForExit(15000) | Out-Null
-                if ($p2.ExitCode -eq 0) {
+                $tOut2 = $p2.StandardOutput.ReadToEndAsync()
+                $tErr2 = $p2.StandardError.ReadToEndAsync()
+                $ex2 = $p2.WaitForExit(15000)
+                $hardOk = $false
+                if (-not $ex2) {
+                    try { $p2.Kill() } catch {}
+                    try { $p2.WaitForExit(2000) | Out-Null } catch {}
+                } else {
+                    $o2 = ""
+                    try { $o2 = (($tOut2.GetAwaiter().GetResult()) + " " + ($tErr2.GetAwaiter().GetResult())).Trim() } catch {}
+                    if ($p2.ExitCode -eq 0 -and $o2 -notmatch 'Error:') { $hardOk = $true }
+                }
+                try { $p2.Dispose() } catch {}
+                if ($hardOk) {
                     $ok++
                     Write-Output "  [RESTART OK] $($item.Name) (hard fallback)"
                 } else {
