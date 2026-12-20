@@ -330,7 +330,8 @@ $helpers = @(
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1");                  Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
-    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  }
+    @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  },
+    @{ Names = @("FORCE_STOP_CLEAN_VMS.ps1");       Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9dac367d72021a36b145c0cca09207254899d82e/locked-v404/FORCE_STOP_CLEAN_VMS.ps1"; Dest = (Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"); Online = $true }
 )
 foreach ($h in $helpers) {
     if ($h.Online) {
@@ -339,7 +340,34 @@ foreach ($h in $helpers) {
         $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
     }
 }
-Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 tersimpan lokal." -ForegroundColor Green
+Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 + Force Stop & Clear VM tersimpan lokal." -ForegroundColor Green
+
+# Buat tombol klik langsung di Host (Documents\VMwareBot & Desktop): MATIKAN_SEMUA_VM_BERSIH.bat (tanpa harus MT!)
+try {
+    $forceStopPs1 = Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"
+    $stopBatBody = @"
+@echo off
+title MATIKAN SEMUA VM PAKSA + CLEAR LOCK/BUSY (ANTI ERROR)
+net session >nul 2>&1
+if %errorLevel% neq 0 (
+    powershell -NoProfile -Command "Start-Process '%~f0' -Verb RunAs"
+    exit /b
+)
+echo ====================================================================
+echo   MATIKAN PAKSA SEMUA VM + CLEAR LOCK / BUSY / PAUSE (TANPA MT)
+echo ====================================================================
+powershell -NoProfile -ExecutionPolicy Bypass -File "$forceStopPs1" -NoShortcut
+echo.
+pause
+"@
+    $utf8NoBomBat = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $BOT_ROOT "MATIKAN_SEMUA_VM_BERSIH.bat"), $stopBatBody, $utf8NoBomBat)
+    $deskDir = [Environment]::GetFolderPath("Desktop")
+    if ($deskDir -and (Test-Path -LiteralPath $deskDir)) {
+        [System.IO.File]::WriteAllText((Join-Path $deskDir "MATIKAN_SEMUA_VM_BERSIH.bat"), $stopBatBody, $utf8NoBomBat)
+    }
+    Write-Host "  [OK] Tombol Host 'MATIKAN_SEMUA_VM_BERSIH.bat' terpasang di Desktop & Documents\VMwareBot." -ForegroundColor Green
+} catch {}
 
 # === [3/6] Hentikan Host/Watchdog lama & Pasang Binary Baru (0% sentuh VM) ===
 Write-Host "[3/6] Memasang binary terbaru ke Documents\VMwareBot (0% restart VM)..." -ForegroundColor Yellow
