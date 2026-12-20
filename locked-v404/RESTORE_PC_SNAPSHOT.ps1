@@ -127,6 +127,7 @@ if (-not [string]::IsNullOrWhiteSpace($RoomsFilter)) {
 }
 
 # 2. Opsional: Restore Master Script _Single X-Code AIO.mcr + Nama Clan dari backup (persis metode LABEL : 7_ofcLn)
+$pendingMcrBytes = $null
 if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan))) {
     Write-Output "[2/5] Memasang Master Script _Single X-Code AIO.mcr dengan Clan='$effectiveClan'..."
     try {
@@ -164,7 +165,8 @@ if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan
                         [System.IO.File]::WriteAllBytes($vaultMcr, $mcrBytes)
                     } catch {}
                 } else {
-                    Write-Output "      [WARN] Gagal menimpa _Single X-Code AIO.mcr (sedang dikunci)."
+                    $pendingMcrBytes = $mcrBytes
+                    Write-Output "      [INFO] _Single X-Code AIO.mcr sedang dikunci VM -> otomatis ditimpa tepat setelah semua VM dimatikan!"
                 }
             } else {
                 Write-Output "      [WARN] Blok LABEL : 7_ofcLn tidak ditemukan pada master .mcr."
@@ -517,13 +519,43 @@ if ($RestartVms -eq 1) {
                 $psi2.Arguments = "-T ws stop `"$($sj.Vmx)`" hard"
                 $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
                 $p2 = [System.Diagnostics.Process]::Start($psi2)
-                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) { $stpOk++ } else { $stpFail++ }
+                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) {
+                    $stpOk++
+                } else {
+                    # Anti-Busy fail-safe: force-kill PID & clear .lck/.vmss untuk VM yang nyangkut!
+                    $fkOk = $false
+                    try {
+                        foreach ($pp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+                            if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($sj.Vmx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                                Stop-Process -Id ([int]$pp.ProcessId) -Force -EA SilentlyContinue
+                                & taskkill.exe /F /PID ([int]$pp.ProcessId) 2>&1 | Out-Null
+                                $fkOk = $true
+                            }
+                        }
+                        $vd = Split-Path -Parent $sj.Vmx
+                        if ($vd -and (Test-Path -LiteralPath $vd)) {
+                            foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                                Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                            }
+                        }
+                    } catch {}
+                    if ($fkOk) { $stpOk++ } else { $stpFail++ }
+                }
                 try { $p2.Dispose() } catch {}
             }
         }
         Write-Output ("      [SHUTDOWN] Progres matikan VM: {0}/{1} mati (gagal={2})" -f $stpOk, $vmxTargets.Count, $stpFail)
     }
     Start-Sleep -Seconds 4
+
+    # Jika Master .mcr tadi sempat dikunci VM, sekarang 0 VM nyala -> timpa langsung 100% bebas lock!
+    if ($null -ne $pendingMcrBytes) {
+        $realMcrRetry = Join-Path $docsDir "_Single X-Code AIO.mcr"
+        if (Replace-FileAntiLock $realMcrRetry $pendingMcrBytes) {
+            Write-Output "      [OK] Master .mcr + Clan '$effectiveClan' berhasil ditimpa pasca-shutdown (0% lock)!"
+            try { [System.IO.File]::WriteAllBytes((Join-Path $hostDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"), $pendingMcrBytes) } catch {}
+        }
+    }
 
     # Phase B: Staged wave start (nogui, preserves Small Thumbnails!)
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)

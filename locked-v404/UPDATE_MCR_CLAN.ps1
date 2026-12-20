@@ -95,6 +95,27 @@ function Detect-StagedWaveConfig {
     return [PSCustomObject]@{ ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)"; WaveSize = 9; WaveDelaySec = 35; StaggerMs = 2500 }
 }
 
+function Force-KillAndCleanSingleVmx([string]$VmxPath) {
+    $killed = $false
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+            if ([string]$p.CommandLine -and ([string]$p.CommandLine).IndexOf($VmxPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                try { Stop-Process -Id ([int]$p.ProcessId) -Force -EA SilentlyContinue } catch {}
+                try { & taskkill.exe /F /PID ([int]$p.ProcessId) 2>&1 | Out-Null } catch {}
+                $killed = $true
+            }
+        }
+        Start-Sleep -Milliseconds 1200
+        $vDir = Split-Path -Parent $VmxPath
+        if ($vDir -and (Test-Path -LiteralPath $vDir)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -EA SilentlyContinue } catch {}
+            }
+        }
+    } catch {}
+    return $killed
+}
+
 function Stop-VmsAllSafe {
     param([string]$VmrunExe, [string[]]$VmxList)
     $ok = 0; $fail = 0
@@ -134,8 +155,14 @@ function Stop-VmsAllSafe {
                 $out2 = if ($ex2) { try { (($o2t.GetAwaiter().GetResult()) + " " + ($e2t.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
                 $ec2 = if ($ex2) { $p2.ExitCode } else { -99 }
                 try { $p2.Dispose() } catch {}
-                if (($ec2 -eq 0 -and $out2 -notmatch 'Error:') -or $out2 -match 'not running|is not powered on') { $ok++ }
-                else { $fail++; Write-Output "      [WARN] Stop gagal: $($item.Name)" }
+                if (($ec2 -eq 0 -and $out2 -notmatch 'Error:') -or $out2 -match 'not running|is not powered on') {
+                    $ok++
+                } elseif (Force-KillAndCleanSingleVmx $item.Vmx) {
+                    $ok++
+                    Write-Output "      [ANTI-BUSY FIX] $($item.Name) sempat 'is busy' -> force-kill PID & clear .lck/.vmss sukses!"
+                } else {
+                    $fail++; Write-Output "      [WARN] Stop gagal: $($item.Name)"
+                }
             }
         }
         Write-Output "      [SHUTDOWN] Progres matikan VM: $ok/$($VmxList.Count) mati (gagal=$fail)"
