@@ -237,7 +237,9 @@ foreach ($d in @(
 $exclPaths = @(
     $BOT_ROOT,
     (Join-Path $DOCS_DIR "Virtual Machines"),
+    (Join-Path $DOCS_DIR "Virtual Machine"),
     "D:\Virtual Machines",
+    "D:\Virtual Machine",
     "C:\Program Files (x86)\VMware\VMware Workstation",
     "C:\Program Files\VMware\VMware Workstation"
 )
@@ -372,12 +374,26 @@ if ((Test-Path $ALT_WD) -and ((Get-LocalSha $ALT_WD) -ne $WD_SHA)) {
 # === [4/6] Buat / Perbarui config.ini (Host & VM) ===
 Write-Host "[4/6] Menulis konfigurasi Host & VM (Live Hub Permanen: pb.kasirdygi.xyz)..." -ForegroundColor Yellow
 
-# Deteksi folder Virtual Machines otomatis untuk PC Baru
-$scanFolder = "D:\Virtual Machines"
-if (-not (Test-Path $scanFolder)) {
-    $docVm = Join-Path $DOCS_DIR "Virtual Machines"
-    if (Test-Path $docVm) { $scanFolder = $docVm }
+# Deteksi folder Virtual Machines otomatis untuk PC Baru (dukung plural & singular 'Virtual Machine')
+$vmFolderCandidates = @(
+    (Join-Path $DOCS_DIR "Virtual Machines"),
+    (Join-Path $DOCS_DIR "Virtual Machine"),
+    "D:\Virtual Machines",
+    "D:\Virtual Machine"
+)
+$scanFolder = ""
+foreach ($cand in $vmFolderCandidates) {
+    if (Test-Path -LiteralPath $cand) {
+        $hasVmx = Get-ChildItem -LiteralPath $cand -Recurse -Depth 2 -Filter "*.vmx" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($hasVmx) { $scanFolder = $cand; break }
+    }
 }
+if (-not $scanFolder) {
+    foreach ($cand in $vmFolderCandidates) {
+        if (Test-Path -LiteralPath $cand) { $scanFolder = $cand; break }
+    }
+}
+if (-not $scanFolder) { $scanFolder = "D:\Virtual Machines" }
 $vmrunDetected = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
 if (-not (Test-Path $vmrunDetected) -and (Test-Path "C:\Program Files\VMware\VMware Workstation\vmrun.exe")) {
     $vmrunDetected = "C:\Program Files\VMware\VMware Workstation\vmrun.exe"
