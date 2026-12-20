@@ -59,10 +59,10 @@ $roots = @(
 $orphanLcks = @()
 $liveLcks = 0
 foreach ($r in $roots) {
-    $lcks = @(Get-ChildItem -LiteralPath $r -Recurse -Depth 2 -Filter "*.lck" -EA SilentlyContinue)
+    # ONLY inspect top-level *.lck directories inside VM folders (NEVER recurse into M*.lck inside live VM lock folders!)
+    $lcks = @(Get-ChildItem -LiteralPath $r -Directory -Recurse -Depth 2 -Filter "*.lck" -EA SilentlyContinue)
     foreach ($lk in $lcks) {
-        $parentDir = $lk.DirectoryName
-        if ($lk.PSIsContainer) { $parentDir = Split-Path -Parent $lk.FullName }
+        $parentDir = Split-Path -Parent $lk.FullName
         if ($runningDirs.Contains($parentDir)) {
             $liveLcks++
         } else {
