@@ -22,6 +22,7 @@ param(
     [int]$HubTelemetrySec = 10,
     [switch]$OpenVm,
     [switch]$InstallVms,
+    [switch]$FullAuto,
     [switch]$SkipAutoBoot,
     [switch]$NoInteractive,
     [string]$Folders = "",
@@ -253,7 +254,7 @@ foreach ($ep in $exclPaths) {
 Write-Host "  [OK] Folder siap & Defender Exclusion terpasang." -ForegroundColor Green
 
 # === [2/6] Unduh / Verifikasi SHA256 ke Staging Folder SEBELUM matikan proses lama ===
-Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.15 + Watchdog v4.1.10 + VM v3.9.11)..." -ForegroundColor Yellow
+Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.20 + Watchdog v4.1.10 + VM v3.9.11)..." -ForegroundColor Yellow
 $stageDir = Join-Path $BOT_ROOT ("_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
@@ -266,10 +267,10 @@ $stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
 $stVm   = Join-Path $stageDir "VMQueueAgent.exe"
 
 if ($needHost) {
-    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4118.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
-    Write-Host "  [OK] HostSheetBridge v4.1.18 ($r, SHA256 valid)" -ForegroundColor Green
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4120.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    Write-Host "  [OK] HostSheetBridge v4.1.20 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
-    Write-Host "  [OK] HostSheetBridge sudah v4.1.18" -ForegroundColor Green
+    Write-Host "  [OK] HostSheetBridge sudah v4.1.20" -ForegroundColor Green
 }
 
 # Pasang Sensor Suhu CPU/VGA (LibreHardwareMonitorLib v0.9.6 + Microsoft-signed PawnIO 2.2.0)
@@ -379,7 +380,11 @@ $vmFolderCandidates = @(
     (Join-Path $DOCS_DIR "Virtual Machines"),
     (Join-Path $DOCS_DIR "Virtual Machine"),
     "D:\Virtual Machines",
-    "D:\Virtual Machine"
+    "D:\Virtual Machine",
+    "C:\Virtual Machines",
+    "E:\Virtual Machines",
+    "D:\VM",
+    "E:\VM"
 )
 $scanFolder = ""
 foreach ($cand in $vmFolderCandidates) {
@@ -489,7 +494,7 @@ if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWh
             $cType = ([string]$pollResp.cmd.type).Trim().ToUpperInvariant()
             if ($cType -eq "FORCE_UPDATE_NOW") {
                 $drainedForce++
-                Write-Host "  [ANTI-DOWNGRADE] Membuang perintah sisa FORCE_UPDATE_NOW (#$drainedForce) untuk '$PcName' agar Host v4.1.15 tidak ter-downgrade!" -ForegroundColor Yellow
+                Write-Host "  [ANTI-DOWNGRADE] Membuang perintah sisa FORCE_UPDATE_NOW (#$drainedForce) untuk '$PcName' agar Host v4.1.20 tidak ter-downgrade!" -ForegroundColor Yellow
             } else {
                 $requeuedCmds += $pollResp.cmd
                 break
@@ -503,7 +508,7 @@ if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWh
         } catch {}
     }
     if ($drainedForce -gt 0) {
-        Write-Host "  [OK] $drainedForce perintah sisa FORCE_UPDATE_NOW dibersihkan -> Host v4.1.15 100% aman!" -ForegroundColor Green
+        Write-Host "  [OK] $drainedForce perintah sisa FORCE_UPDATE_NOW dibersihkan -> Host v4.1.20 100% aman!" -ForegroundColor Green
     }
 }
 
@@ -639,24 +644,35 @@ Start-Sleep -Seconds 5
 
 Write-Host ""
 Write-Host "============================================================================" -ForegroundColor Green
-Write-Host "  [SELESAI!] PC '$PcName' SUDAH TERPASANG LENGKAP & LIVE DI pb.kasirdygi.xyz!" -ForegroundColor Green
-Write-Host "  - HostSheetBridge v4.1.15 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl" -ForegroundColor Green
+Write-Host "  [SELESAI HOST!] PC '$PcName' SUDAH TERPASANG LENGKAP & LIVE DI pb.kasirdygi.xyz!" -ForegroundColor Green
+Write-Host "  - HostSheetBridge v4.1.20 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl (+SSD 100% & Suhu)" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : PID=$(if($wp){$wp.Id}else{'NONE'}) (Auto-Return Small Thumbnails)" -ForegroundColor Green
 Write-Host "  - VMQueueAgent    v3.9.11 : Siap di $VM_EXE" -ForegroundColor Green
-Write-Host "  - Open VM v8.5 & AutoBoot : $(if($SkipAutoBoot){'Skip AutoBoot'}else{'AKTIF (Hanya saat Reboot CPU < 2m / MT PB / Perintah Owner)'})" -ForegroundColor Green
+Write-Host "  - Open VM v8.7 & AutoBoot : $(if($SkipAutoBoot){'Skip AutoBoot'}else{'AKTIF (Hanya saat Reboot CPU < 2m / MT PB / Perintah Owner)'})" -ForegroundColor Green
 Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
-# === [6/6] Langkah Lanjutan All-in-One: Open VM v8.5 -> Otomatis Install VMQueueAgent v3.9.11 ke Semua VM ===
+# === [6/6] Langkah Lanjutan All-in-One: Auto Open VM jika Mati -> Install VMQueueAgent v3.9.11 -> Verifikasi & Bersih ===
 $doOpenVm = [bool]$OpenVm
 $doInstallVms = [bool]$InstallVms
 
-if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
+if ($FullAuto) {
+    $doInstallVms = $true
+    if ($vmCnt -lt 6) {
+        $doOpenVm = $true
+    }
+} elseif ($doInstallVms -and $vmCnt -eq 0) {
+    # Jika minta -InstallVms tapi VM masih mati (0 VM), otomatis nyalakan dulu via Open VM v8.7!
+    Write-Host "  [AUTO-START VM] Terdeteksi 0 VM menyala -> otomatis jalankan Open VM v8.7 dulu sebelum install VM..." -ForegroundColor Cyan
+    $doOpenVm = $true
+}
+
+if (-not $NoInteractive -and -not $FullAuto -and -not $doOpenVm -and -not $doInstallVms) {
     Write-Host ""
     if ($vmCnt -eq 0) {
         Write-Host "[LANGKAH LANJUTAN - 0 VM MENYALA] Pilih aksi:" -ForegroundColor Yellow
-        Write-Host "  [1] ALL-IN-ONE (Rekomendasi PC Baru): Open VM v8.5 -> otomatis Install VMQueueAgent v3.9.11 ke semua VM!" -ForegroundColor Green
-        Write-Host "  [2] Open VM v8.5 SAJA (tanpa install ulang VMQueueAgent di dalam VM)" -ForegroundColor Cyan
+        Write-Host "  [1] ALL-IN-ONE (Rekomendasi PC Baru): Open VM v8.7 -> otomatis Install VMQueueAgent v3.9.11 ke semua VM!" -ForegroundColor Green
+        Write-Host "  [2] Open VM v8.7 SAJA (tanpa install ulang VMQueueAgent di dalam VM)" -ForegroundColor Cyan
         Write-Host "  [N] Selesai dulu (Host + Watchdog + Live Hub sudah aktif)" -ForegroundColor DarkGray
         $ans1 = (Read-Host "Ketik pilihan (1 / 2 / N)").Trim()
         if ($ans1 -match '^(1|[Yy])$') {
@@ -673,11 +689,10 @@ if (-not $NoInteractive -and -not $doOpenVm -and -not $doInstallVms) {
 
 if ($doOpenVm) {
     Write-Host ""
-    Write-Host "[6A/6] Menjalankan OPEN VM v8.5 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
-    $openArgs = @{ TriggerReason = "OWNER" }
+    Write-Host "[6A/6] Menjalankan OPEN VM v8.7 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
+    $openArgs = @{ TriggerReason = "OWNER"; NoPrompt = $true }
     if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
     if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
-    if ($vmCnt -eq 0) { $openArgs["NoPrompt"] = $true }
     & (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") @openArgs
     $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
 
@@ -692,13 +707,53 @@ if ($doOpenVm) {
 }
 
 if ($doInstallVms) {
+    $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
     if ($vmCnt -le 0) {
-        Write-Host "[SKIP INSTALL VM] Tidak ada VM menyala (0 VM). Nyalakan VM dulu lalu klik 2_KLIK_INSTALL_SEMUA_VM.bat." -ForegroundColor Yellow
+        Write-Host "[SKIP INSTALL VM] Tidak ada VM menyala (0 VM). Pastikan VM sudah ada di VMware Workstation (My Computer), lalu jalankan ulang." -ForegroundColor Yellow
     } else {
         Write-Host ""
         Write-Host "[6B/6] Memasang VMQueueAgent v3.9.11 ke seluruh $vmCnt VM yang menyala (auto backup & restore macro asli)..." -ForegroundColor Cyan
         & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
     }
 }
+
+# === [CLEANUP & VERIFIKASI BERSIH AKHIR] ===
+Write-Host ""
+Write-Host "[CLEANUP] Memeriksa kebersihan akhir & memastikan Host + Watchdog + Macro asli 100% utuh..." -ForegroundColor Cyan
+foreach ($sd in @(Get-ChildItem -LiteralPath $BOT_ROOT -Directory -Filter "_stage_*" -ErrorAction SilentlyContinue)) { Safe-DeleteDir $sd.FullName }
+Safe-DeleteDir (Join-Path $BOT_ROOT "_tmp_dl")
+
+# Pastikan Documents\_Single X-Code AIO.mcr adalah script asli (>= 50 KB), bukan file installer sementara!
+$realMacroChk = Join-Path $DOCS_DIR "_Single X-Code AIO.mcr"
+$vaultMacroChk = Join-Path $HOST_DIR "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
+if ((Test-Path -LiteralPath $vaultMacroChk) -and ((Get-Item -LiteralPath $vaultMacroChk).Length -ge 50000)) {
+    $curLen = if (Test-Path -LiteralPath $realMacroChk) { (Get-Item -LiteralPath $realMacroChk).Length } else { 0 }
+    if ($curLen -lt 50000) {
+        try {
+            Copy-Item -LiteralPath $vaultMacroChk -Destination $realMacroChk -Force
+            Write-Host "  [AUTO-FIX] _Single X-Code AIO.mcr asli dipulihkan dari Vault!" -ForegroundColor Green
+        } catch {}
+    }
+}
+
+if (-not (Get-Process -Name HostSheetBridge -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath $HOST_EXE -ArgumentList "--noupdate" -WorkingDirectory $HOST_DIR
+    Start-Sleep -Seconds 2
+}
+if (-not (Get-Process -Name VMwareWatchdog -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath $WD_EXE -WorkingDirectory $WD_DIR
+    Start-Sleep -Seconds 1
+}
+
+$hpEnd = Get-Process -Name HostSheetBridge -ErrorAction SilentlyContinue | Select-Object -First 1
+$wpEnd = Get-Process -Name VMwareWatchdog  -ErrorAction SilentlyContinue | Select-Object -First 1
+$vmEnd = @(Get-Process -Name vmware-vmx    -ErrorAction SilentlyContinue).Count
+
+Write-Host "============================================================================" -ForegroundColor Green
+Write-Host "  [ALL-IN-ONE SELESAI & BERSIH!] PC '$PcName' SIAP OPERASI!" -ForegroundColor Green
+Write-Host "  - HostSheetBridge v4.1.20 : $(if($hpEnd){'HIDUP (PID='+$hpEnd.Id+')'}else{'OFF'}) -> Live di pb.kasirdygi.xyz" -ForegroundColor Green
+Write-Host "  - VMwareWatchdog  v4.1.10 : $(if($wpEnd){'HIDUP (PID='+$wpEnd.Id+')'}else{'OFF'})" -ForegroundColor Green
+Write-Host "  - VM Menyala Sekarang     : $vmEnd VM" -ForegroundColor Green
+Write-Host "============================================================================" -ForegroundColor Green
 
 
