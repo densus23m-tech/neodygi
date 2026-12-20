@@ -24,7 +24,7 @@ if (-not $isAdmin) {
     exit 1
 }
 
-$BASE_INSTALLER_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/7e222b07790109bc4117ca4b2511ec44d2982e3d/locked-v404/INSTALL_PC_BARU_V4115.ps1"
+$BASE_INSTALLER_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ed1de7411f67886a53220b72a736402261a74443/locked-v404/INSTALL_PC_BARU_V4115.ps1"
 
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  ALL-IN-ONE KHUSUS PC BC 30 (Host v4.1.20 + VM Agent + ZLauncher + 1 Kode) " -ForegroundColor Cyan
