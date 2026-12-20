@@ -476,41 +476,89 @@ for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
     Write-Output ("      Batch {0}-{1}/{2}: direct_ok={3} batch_fallback={4} fail={5}" -f ($i + 1), ($endIdx + 1), $restorePairs.Count, $directOk, $batchFallback, $failVms.Count)
 }
 
-# 5. Restart lembut (4 VM/gelombang, jeda 5 detik agar SSD tidak lonjak 100%)
+# 5. METODE ANTI-SSD 100%: Matikan semua VM target dulu -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
 if ($RestartVms -eq 1) {
-    Write-Output "[5/5] Me-restart lembut $($restorePairs.Count) VM target (4 VM/gelombang, jeda 5 detik)..."
-    $rstOk = 0; $rstFail = 0
-    $vmxTargets = @($restorePairs | ForEach-Object { $_.LocalVm.VmxPath })
-    for ($i = 0; $i -lt $vmxTargets.Count; $i += 4) {
-        $endIdx = [Math]::Min($i + 3, $vmxTargets.Count - 1)
+    $vmxTargets = @($restorePairs | Sort-Object TargetRoomIdx, { $_.LocalVm.VmNum } | ForEach-Object { $_.LocalVm.VmxPath })
+    $isMasmed = $false
+    foreach ($rp in $restorePairs) {
+        if (([string]$rp.BackupVm.kode) -match '(?i)\bmasmed\b' -or ([string]$rp.LocalVm.VmxPath) -match '(?i)masmed') {
+            $isMasmed = $true; break
+        }
+    }
+    $waveSize = if ($isMasmed) { 6 } else { 9 }
+    $waveDelaySec = if ($isMasmed) { 30 } else { 35 }
+    $modeLbl = if ($isMasmed) { "MASMED (6 VM/gelombang)" } else { "NORMAL (1 Room = 9 VM/gelombang)" }
+
+    Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($vmxTargets.Count) VM target dulu -> Nyalakan bertahap ($modeLbl)..."
+    # Phase A: Stop all target VMs (8 parallel)
+    $stpOk = 0; $stpFail = 0
+    for ($i = 0; $i -lt $vmxTargets.Count; $i += 8) {
+        $endIdx = [Math]::Min($i + 7, $vmxTargets.Count - 1)
         $bVmx = @($vmxTargets[$i..$endIdx])
-        $rJobs = @()
+        $sJobs = @()
         foreach ($vx in $bVmx) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $vmrun
-            $psi.Arguments = "-T ws reset `"$vx`" soft"
+            $psi.Arguments = "-T ws stop `"$vx`" soft"
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $pr = [System.Diagnostics.Process]::Start($psi)
-            $rJobs += [PSCustomObject]@{ Vmx = $vx; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+            $sJobs += [PSCustomObject]@{ Vmx = $vx; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
         }
-        foreach ($rj in $rJobs) {
-            $ex = $rj.Proc.WaitForExit(16000)
-            if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
-            $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
-            try { $rj.Proc.Dispose() } catch {}
-            if ($ec -eq 0) { $rstOk++ }
+        foreach ($sj in $sJobs) {
+            $ex = $sj.Proc.WaitForExit(16000)
+            if (-not $ex) { try { $sj.Proc.Kill() } catch {} }
+            $out = if ($ex) { try { (($sj.Out.GetAwaiter().GetResult()) + " " + ($sj.Err.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+            $ec = if ($ex) { $sj.Proc.ExitCode } else { -99 }
+            try { $sj.Proc.Dispose() } catch {}
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'not running|is not powered on') { $stpOk++ }
             else {
                 $psi2 = New-Object System.Diagnostics.ProcessStartInfo
                 $psi2.FileName = $vmrun
-                $psi2.Arguments = "-T ws reset `"$($rj.Vmx)`" hard"
+                $psi2.Arguments = "-T ws stop `"$($sj.Vmx)`" hard"
                 $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
                 $p2 = [System.Diagnostics.Process]::Start($psi2)
-                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) { $rstOk++ } else { $rstFail++ }
+                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) { $stpOk++ } else { $stpFail++ }
                 try { $p2.Dispose() } catch {}
             }
         }
-        Write-Output ("      Restart progres: {0}/{1} VM (ok={2}, gagal={3})" -f ($endIdx + 1), $vmxTargets.Count, $rstOk, $rstFail)
-        if ($endIdx -lt ($vmxTargets.Count - 1)) { Start-Sleep -Seconds 5 }
+        Write-Output ("      [SHUTDOWN] Progres matikan VM: {0}/{1} mati (gagal={2})" -f $stpOk, $vmxTargets.Count, $stpFail)
+    }
+    Start-Sleep -Seconds 4
+
+    # Phase B: Staged wave start (nogui, preserves Small Thumbnails!)
+    $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
+    $stOk = 0; $stFail = 0
+    for ($w = 0; $w -lt $totalWaves; $w++) {
+        $startIdx = $w * $waveSize
+        $endIdx = [Math]::Min($startIdx + $waveSize - 1, $vmxTargets.Count - 1)
+        $wave = @($vmxTargets[$startIdx..$endIdx])
+        $waveNum = $w + 1
+        Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1))..."
+        foreach ($vx in $wave) {
+            $started = $false
+            for ($try = 1; $try -le 2; $try++) {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $vmrun
+                $psi.Arguments = "-T ws start `"$vx`" nogui"
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+                $ex = $p.WaitForExit(20000)
+                if (-not $ex) { try { $p.Kill() } catch {} }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+                $ec = if ($ex) { $p.ExitCode } else { -99 }
+                try { $p.Dispose() } catch {}
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') { $started = $true; break }
+                if ($try -eq 1) { Start-Sleep -Milliseconds 2500 }
+            }
+            if ($started) { $stOk++ } else { $stFail++ }
+            Start-Sleep -Milliseconds 2500
+        }
+        Write-Output "      [GELOMBANG $waveNum/$totalWaves SELESAI] Total menyala: $stOk/$($vmxTargets.Count) VM (gagal=$stFail)"
+        if ($waveNum -lt $totalWaves) {
+            Write-Output "      [JEDA ANTI-SSD] Menunggu ${waveDelaySec} detik sebelum Gelombang $($waveNum + 1)..."
+            for ($rem = $waveDelaySec; $rem -gt 0; $rem -= 10) { Start-Sleep -Seconds ([Math]::Min(10, $rem)) }
+        }
     }
 } else {
     Write-Output "[5/5] Restart VM dilewati (sesuai pilihan)."

@@ -188,70 +188,129 @@ function Replace-MacroFileSafe {
     return $false
 }
 
-function Reset-VmsParallel {
-    param(
-        [string]$VmrunExe,
-        [string[]]$VmxList,
-        [scriptblock]$OnBatchDone = $null
-    )
+function Get-VmxSortOrder([string]$vp) {
+    $bn = [System.IO.Path]::GetFileNameWithoutExtension($vp)
+    $parent = Split-Path -Leaf (Split-Path -Parent $vp)
+    $disp = $bn
+    try {
+        foreach ($ln in [System.IO.File]::ReadAllLines($vp, [System.Text.Encoding]::Default)) {
+            if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') { $disp = $Matches[1]; break }
+        }
+    } catch {}
+    if ($disp -match '(?:VMP?\s*|R\d+S)(\d+)') { return [int]$Matches[1] }
+    if ($bn -match '(\d+)') { return [int]$Matches[1] }
+    if ($parent -match '(\d+)') { return [int]$Matches[1] }
+    return 9999
+}
+
+function Detect-StagedWaveConfig {
+    param([string[]]$VmxList, [string]$PongsDirPath = "")
+    $isMasmed = $false
+    foreach ($vp in $VmxList) {
+        if ($vp -match '(?i)masmed') { $isMasmed = $true; break }
+    }
+    if (-not $isMasmed -and $PongsDirPath -and (Test-Path -LiteralPath $PongsDirPath)) {
+        foreach ($pf in @(Get-ChildItem -LiteralPath $PongsDirPath -Filter "*.pong" -EA SilentlyContinue | Select-Object -First 12)) {
+            try {
+                if ([System.IO.File]::ReadAllText($pf.FullName) -match '(?i)\bmasmed\b') { $isMasmed = $true; break }
+            } catch {}
+        }
+    }
+    if ($isMasmed) {
+        return [PSCustomObject]@{ ModeLabel = "MASMED (6 VM/gelombang)"; WaveSize = 6; WaveDelaySec = 30; StaggerMs = 2500 }
+    }
+    return [PSCustomObject]@{ ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)"; WaveSize = 9; WaveDelaySec = 35; StaggerMs = 2500 }
+}
+
+function Stop-VmsAllSafe {
+    param([string]$VmrunExe, [string[]]$VmxList)
     $ok = 0; $fail = 0
     $total = $VmxList.Count
-    for ($i = 0; $i -lt $total; $i += 4) {
-        $endIdx = [Math]::Min($i + 3, $total - 1)
+    if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
+    Write-Host "      [ANTI-SSD 1/2] Mematikan semua $total VM dulu agar SSD 0% & .mcr bebas lock..." -ForegroundColor Cyan
+    for ($i = 0; $i -lt $total; $i += 8) {
+        $endIdx = [Math]::Min($i + 7, $total - 1)
         $batch = @($VmxList[$i..$endIdx])
         $procs = @()
         foreach ($vmx in $batch) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $VmrunExe
-            $psi.Arguments = "-T ws reset `"$vmx`" soft"
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
+            $psi.Arguments = "-T ws stop `"$vmx`" soft"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $tOut = $p.StandardOutput.ReadToEndAsync()
-            $tErr = $p.StandardError.ReadToEndAsync()
-            $procs += [PSCustomObject]@{
-                Proc = $p
-                OutTask = $tOut
-                ErrTask = $tErr
-                Vmx = $vmx
-                Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
-            }
+            $procs += [PSCustomObject]@{ Proc = $p; OutTask = $p.StandardOutput.ReadToEndAsync(); ErrTask = $p.StandardError.ReadToEndAsync(); Vmx = $vmx; Name = [System.IO.Path]::GetFileNameWithoutExtension($vmx) }
         }
         foreach ($item in $procs) {
-            $softOk = $false
-            $exited = $item.Proc.WaitForExit(18000)
-            if (-not $exited) {
-                try { $item.Proc.Kill() } catch {}
-                try { $item.Proc.WaitForExit(2000) | Out-Null } catch {}
-            } else {
-                $out = ""
-                try { $out = (($item.OutTask.GetAwaiter().GetResult()) + " " + ($item.ErrTask.GetAwaiter().GetResult())).Trim() } catch {}
-                if ($item.Proc.ExitCode -eq 0 -and $out -notmatch 'Error:') {
-                    $softOk = $true
-                }
-            }
+            $ex = $item.Proc.WaitForExit(16000)
+            if (-not $ex) { try { $item.Proc.Kill() } catch {} }
+            $out = if ($ex) { try { (($item.OutTask.GetAwaiter().GetResult()) + " " + ($item.ErrTask.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+            $ec = if ($ex) { $item.Proc.ExitCode } else { -99 }
             try { $item.Proc.Dispose() } catch {}
-
-            if ($softOk) {
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'not running|is not powered on') {
                 $ok++
             } else {
-                Start-Sleep -Milliseconds 400
-                if (Invoke-VmrunResetHardSafe -VmrunExe $VmrunExe -VmxPath $item.Vmx -TimeoutMs 15000) {
-                    $ok++
-                } else {
-                    $fail++
-                    Write-Host "    [WARN] Reset gagal (soft+2x hard): $($item.Name)" -ForegroundColor Yellow
-                }
+                $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+                $psi2.FileName = $VmrunExe
+                $psi2.Arguments = "-T ws stop `"$($item.Vmx)`" hard"
+                $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
+                $psi2.RedirectStandardOutput = $true; $psi2.RedirectStandardError = $true
+                $p2 = [System.Diagnostics.Process]::Start($psi2)
+                $o2t = $p2.StandardOutput.ReadToEndAsync(); $e2t = $p2.StandardError.ReadToEndAsync()
+                $ex2 = $p2.WaitForExit(15000)
+                if (-not $ex2) { try { $p2.Kill() } catch {} }
+                $out2 = if ($ex2) { try { (($o2t.GetAwaiter().GetResult()) + " " + ($e2t.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+                $ec2 = if ($ex2) { $p2.ExitCode } else { -99 }
+                try { $p2.Dispose() } catch {}
+                if (($ec2 -eq 0 -and $out2 -notmatch 'Error:') -or $out2 -match 'not running|is not powered on') { $ok++ }
+                else { $fail++; Write-Host "    [WARN] Stop gagal: $($item.Name)" -ForegroundColor Yellow }
             }
         }
-        Write-Host ("      Progres reset: {0}/{1} VM (ok={2}, gagal={3})" -f ($endIdx + 1), $total, $ok, $fail) -ForegroundColor DarkGray
-        if ($OnBatchDone) {
-            try { & $OnBatchDone } catch {}
+        Write-Host ("      Progres matikan VM: {0}/{1} mati (gagal={2})" -f $ok, $total, $fail) -ForegroundColor DarkGray
+    }
+    Start-Sleep -Seconds 4
+    return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
+}
+
+function Start-VmsStagedAntiSsd {
+    param([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize = 9, [int]$WaveDelaySec = 35, [int]$StaggerMs = 2500, [string]$ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)")
+    $sorted = @($VmxList | Sort-Object { Get-VmxSortOrder $_ }, { $_ })
+    $total = $sorted.Count
+    if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
+    $totalWaves = [int][Math]::Ceiling($total / [double]$WaveSize)
+    Write-Host "      [ANTI-SSD 2/2] Menyalakan $total VM bertahap ($ModeLabel | $totalWaves gelombang | jeda=${WaveDelaySec}s, nogui)..." -ForegroundColor Cyan
+    $ok = 0; $fail = 0
+    for ($w = 0; $w -lt $totalWaves; $w++) {
+        $startIdx = $w * $WaveSize
+        $endIdx = [Math]::Min($startIdx + $WaveSize - 1, $total - 1)
+        $wave = @($sorted[$startIdx..$endIdx])
+        $waveNum = $w + 1
+        Write-Host "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1))..." -ForegroundColor Yellow
+        foreach ($vmx in $wave) {
+            $started = $false
+            for ($try = 1; $try -le 2; $try++) {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $VmrunExe
+                $psi.Arguments = "-T ws start `"$vmx`" nogui"
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+                $ex = $p.WaitForExit(20000)
+                if (-not $ex) { try { $p.Kill() } catch {} }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+                $ec = if ($ex) { $p.ExitCode } else { -99 }
+                try { $p.Dispose() } catch {}
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') { $started = $true; break }
+                if ($try -eq 1) { Start-Sleep -Milliseconds 2500 }
+            }
+            if ($started) { $ok++ } else { $fail++; Write-Host "    [WARN] Start gagal: $([System.IO.Path]::GetFileNameWithoutExtension($vmx))" -ForegroundColor Yellow }
+            Start-Sleep -Milliseconds $StaggerMs
         }
-        if ($endIdx -lt ($total - 1)) {
-            Start-Sleep -Milliseconds 700
+        Write-Host ("      [GELOMBANG {0}/{1} SELESAI] Total menyala: {2}/{3} VM (gagal={4})" -f $waveNum, $totalWaves, $ok, $total, $fail) -ForegroundColor Green
+        if ($waveNum -lt $totalWaves) {
+            Write-Host "      [JEDA ANTI-SSD] Menunggu ${WaveDelaySec} detik sebelum Gelombang $($waveNum + 1)..." -ForegroundColor DarkGray
+            for ($rem = $WaveDelaySec; $rem -gt 0; $rem -= 10) { Start-Sleep -Seconds ([Math]::Min(10, $rem)) }
         }
     }
     return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
@@ -386,59 +445,49 @@ if ($primaryShare -ne "Documents") {
 Write-Host "Script asli     : $realMacro ($origSize bytes — aman di Permanent Vault!)"
 Write-Host ""
 
+$waveCfg = Detect-StagedWaveConfig -VmxList $vms -PongsDirPath $pongsDir
+Write-Host "Mode Anti-SSD   : Matikan semua VM dulu -> Nyalakan bertahap $($waveCfg.ModeLabel)" -ForegroundColor Green
+Write-Host ""
+
 $swapped = $false
 try {
-    # 1. Backup script asli (pakai ReadWrite share agar tidak pernah gagal dibaca!) -> taruh installer dinamis sementara
-    Write-Host "[1/5] Backup script asli ($origSize bytes) -> memasang installer dinamis sementara..." -ForegroundColor Yellow
+    # 1. Backup script asli -> MATIKAN SEMUA VM DULU (0% HGFS lock + 0% beban SSD!) -> pasang installer sementara!
+    Write-Host "[1/5] Backup script asli ($origSize bytes) & matikan $($vms.Count) VM dulu agar bebas lock & hemat SSD..." -ForegroundColor Yellow
     $origBytes = Read-AllBytesShared $realMacro
     [System.IO.File]::WriteAllBytes($bakMacro, $origBytes)
     if (-not (Test-IsRealGbMacro $bakMacro)) {
         throw "Verifikasi backup gagal! Membatalkan swap agar script asli 100% aman."
     }
 
-    $swapDone = Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 6 -RetryDelayMs 800
+    $stp1 = Stop-VmsAllSafe -VmrunExe $vmrun -VmxList $vms
+    Write-Host "      [OK] Shutdown tahap 1: $($stp1.Ok)/$($vms.Count) VM mati (gagal=$($stp1.Fail))" -ForegroundColor Green
+
+    $swapDone = Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 10 -RetryDelayMs 600
     if ($swapDone) {
         $swapped = $true
-        Write-Host "      [OK] Backup aman di $bakMacro & installer sementara terpasang!" -ForegroundColor Green
+        Write-Host "      [OK] Backup aman di $bakMacro & installer sementara terpasang (0% file lock)!" -ForegroundColor Green
     } else {
-        Write-Host "      [INFO] File _Single X-Code AIO.mcr sedang dipegang VM aktif -> langsung reset VM agar kunci lepas & auto-swap seketika!" -ForegroundColor Yellow
+        throw "Gagal menimpa _Single X-Code AIO.mcr setelah semua VM dimatikan."
     }
 
-    # 2. Restart semua VM serentak (4 paralel); jika tadi terkunci HGFS, auto-swap seketika setelah batch reset melepaskan kunci!
-    Write-Host "[2/5] Me-restart $($vms.Count) VM serentak untuk mulai install otomatis..." -ForegroundColor Yellow
-    $r1 = Reset-VmsParallel -VmrunExe $vmrun -VmxList $vms -OnBatchDone {
-        if (-not $script:swapped) {
-            if (Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 2 -RetryDelayMs 250) {
-                $script:swapped = $true
-                Write-Host "      [OK] Kunci HGFS terlepas di tengah reset -> installer sementara langsung terpasang!" -ForegroundColor Green
-            }
-        }
-    }
-    if (-not $swapped) {
-        if (Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 12 -RetryDelayMs 800) {
-            $swapped = $true
-            Write-Host "      [OK] Installer sementara terpasang pasca-reset tahap 1!" -ForegroundColor Green
-        } else {
-            throw "Gagal menimpa _Single X-Code AIO.mcr (masih dikunci proses lain setelah semua VM di-reset)."
-        }
-    }
-    Write-Host "      [OK] Restart tahap 1: $($r1.Ok)/$($vms.Count) VM (gagal=$($r1.Fail))" -ForegroundColor Green
-
-    Start-Sleep -Seconds 3
+    # 2. Nyalakan semua VM bertahap per Room/6 VM untuk menjalankan install otomatis!
     $waitStartTime = Get-Date
+    Write-Host "[2/5] Menyalakan $($vms.Count) VM bertahap ($($waveCfg.ModeLabel)) untuk install VMQueueAgent v3.9.11..." -ForegroundColor Yellow
+    $r1 = Start-VmsStagedAntiSsd -VmrunExe $vmrun -VmxList $vms -WaveSize $waveCfg.WaveSize -WaveDelaySec 20 -StaggerMs 2000 -ModeLabel $waveCfg.ModeLabel
+    Write-Host "      [OK] Start tahap 1: $($r1.Ok)/$($vms.Count) VM (gagal=$($r1.Fail))" -ForegroundColor Green
 
-    # 3. Tunggu semua VM selesai boot + menjalankan 1_KLIK_INSTALL_VM.bat
-    Write-Host "[3/5] Menunggu semua VM selesai boot & install (min 35s, maks $WaitInstallSec detik)..." -ForegroundColor Yellow
+    # 3. Tunggu gelombang terakhir selesai boot + menjalankan 1_KLIK_INSTALL_VM.bat
+    Write-Host "[3/5] Menunggu seluruh $($vms.Count) VM selesai boot & install (min 30s, maks $WaitInstallSec detik pasca gelombang terakhir)..." -ForegroundColor Yellow
     for ($s = 1; $s -le $WaitInstallSec; $s++) {
         Start-Sleep -Seconds 1
         $doneCount = 0
         if (Test-Path -LiteralPath $pongsDir) {
             $doneCount = @(Get-ChildItem -LiteralPath $pongsDir -Filter "*.pong" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $waitStartTime }).Count
         }
-        if ($s % 5 -eq 0 -or ($s -ge 35 -and $doneCount -ge $vms.Count)) {
-            Write-Host "      Detik ke-$s/$WaitInstallSec : $doneCount/$($vms.Count) VM sudah lapor pasca-restart..."
+        if ($s % 5 -eq 0 -or ($s -ge 30 -and $doneCount -ge $vms.Count)) {
+            Write-Host "      Detik ke-$s/$WaitInstallSec : $doneCount/$($vms.Count) VM sudah lapor pasca-install..."
         }
-        if ($doneCount -ge $vms.Count -and $s -ge 35) {
+        if ($doneCount -ge $vms.Count -and $s -ge 30) {
             Write-Host "      [OK] Semua $($vms.Count) VM terkonfirmasi selesai install!" -ForegroundColor Green
             Start-Sleep -Seconds 4
             break
@@ -446,12 +495,15 @@ try {
     }
 }
 finally {
-    # 4. WAJIB kembalikan script asli _Single X-Code AIO.mcr 100% utuh (pakai Anti-Lock Swap hingga 20x retry!)
+    # 4. MATIKAN SEMUA VM DULU -> WAJIB kembalikan script asli _Single X-Code AIO.mcr 100% utuh (0% HGFS lock!)
     if ($swapped) {
-        Write-Host "[4/5] Mengembalikan _Single X-Code AIO.mcr ASLI (100% utuh)..." -ForegroundColor Yellow
+        Write-Host "[4/5] Mematikan semua VM dulu (Anti-SSD) -> mengembalikan _Single X-Code AIO.mcr ASLI (100% utuh)..." -ForegroundColor Yellow
+        $stp2 = Stop-VmsAllSafe -VmrunExe $vmrun -VmxList $vms
+        Write-Host "      [OK] Shutdown tahap 2: $($stp2.Ok)/$($vms.Count) VM mati (gagal=$($stp2.Fail))" -ForegroundColor Green
+
         $restoreSrc = if (Test-IsRealGbMacro $bakMacro) { $bakMacro } elseif (Test-IsRealGbMacro $vaultMacro) { $vaultMacro } else { "" }
         if ($restoreSrc) {
-            $restOk = Replace-MacroFileSafe -SourcePath $restoreSrc -TargetPath $realMacro -MaxRetries 20 -RetryDelayMs 1000
+            $restOk = Replace-MacroFileSafe -SourcePath $restoreSrc -TargetPath $realMacro -MaxRetries 20 -RetryDelayMs 800
             if ($restOk -and (Test-IsRealGbMacro $realMacro)) {
                 Safe-DeleteFile $bakMacro
                 $restoredSize = (Get-Item -LiteralPath $realMacro).Length
@@ -463,24 +515,23 @@ finally {
             Write-Host "      [ERROR] Backup asli tidak ditemukan saat restore!" -ForegroundColor Red
         }
     }
-    # Bersihkan sisa file .old_* sementara jika ada
     try {
         Get-ChildItem -LiteralPath (Split-Path -Parent $realMacro) -Filter "_Single X-Code AIO.mcr.old_*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
     } catch {}
 }
 
 if (-not (Test-IsRealGbMacro $realMacro)) {
-    Write-Host "[STOP AMAN] _Single X-Code AIO.mcr belum kembali ke ukuran asli -> batalkan Restart tahap 2!" -ForegroundColor Red
+    Write-Host "[STOP AMAN] _Single X-Code AIO.mcr belum kembali ke ukuran asli -> batalkan penyalaan tahap 2!" -ForegroundColor Red
     exit 1
 }
 
-# 5. Restart semua VM 1x lagi supaya seluruh VM langsung GB dengan script asli + VMQueueAgent v3.9.11
-Write-Host "[5/5] Me-restart $($vms.Count) VM serentak untuk mulai GB normal..." -ForegroundColor Yellow
-$r2 = Reset-VmsParallel -VmrunExe $vmrun -VmxList $vms
-Write-Host "      [OK] Restart tahap 2: $($r2.Ok)/$($vms.Count) VM (gagal=$($r2.Fail))" -ForegroundColor Green
+# 5. Nyalakan semua VM bertahap per Room (9 VM) / Masmed (6 VM) supaya langsung GB mulus tanpa SSD 100%!
+Write-Host "[5/5] Menyalakan $($vms.Count) VM bertahap ($($waveCfg.ModeLabel)) untuk mulai GB normal..." -ForegroundColor Yellow
+$r2 = Start-VmsStagedAntiSsd -VmrunExe $vmrun -VmxList $vms -WaveSize $waveCfg.WaveSize -WaveDelaySec $waveCfg.WaveDelaySec -StaggerMs $waveCfg.StaggerMs -ModeLabel $waveCfg.ModeLabel
+Write-Host "      [OK] Penyalaan tahap 2 selesai: $($r2.Ok)/$($vms.Count) VM (gagal=$($r2.Fail))" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host " SELESAI v2.3! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
+Write-Host " SELESAI v2.4 (Anti-SSD 100%)! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
 Write-Host " Shared Folder: $primaryShare | _Single X-Code AIO.mcr asli ($origSize B) 100% utuh!" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
