@@ -455,6 +455,18 @@ try {
                     if (Test-IsTbVm $v) { $matchedTbs += $v } else { $matchedJobs += $v }
                 }
             }
+            # Jika Room 1..4 belum punya 1 pun VM TB (mis. PC baru clone 1 kode semua spt PC BC 30),
+            # otomatis promosikan slot ke-9 room tsb (VM 9 / 18 / 27 / 36) menjadi TB1 bila kodeTb diisi!
+            if ($matchedTbs.Count -eq 0 -and $matchedJobs.Count -ge 2 -and (-not [string]::IsNullOrWhiteSpace($kodeTb))) {
+                $slot9Vm = $matchedJobs | Where-Object { $_.VmNum -eq $maxV } | Select-Object -First 1
+                if (-not $slot9Vm) {
+                    $slot9Vm = ($matchedJobs | Sort-Object VmNum, BaseName | Select-Object -Last 1)
+                }
+                if ($slot9Vm) {
+                    $matchedTbs = @($slot9Vm)
+                    $matchedJobs = @($matchedJobs | Where-Object { $_.VmxPath -ne $slot9Vm.VmxPath })
+                }
+            }
         } else {
             $cTagLow = (($rtRaw.ToLowerInvariant() -replace '\bpw\s+([a-z0-9]+)', 'pw$1') -replace '\s+', '-')
             $cTagSp  = ($cTagLow -replace '-', ' ')
