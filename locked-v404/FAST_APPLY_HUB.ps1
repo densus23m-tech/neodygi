@@ -351,7 +351,7 @@ try {
             } catch {}
         }
     }
-    $pongsDirLocal = Join-Path $queueDir "pongs"
+    $pongsDirLocal = Join-Path $qDir "pongs"
     if (Test-Path -LiteralPath $pongsDirLocal) {
         foreach ($pf in (Get-ChildItem -LiteralPath $pongsDirLocal -Filter "*.pong" -EA SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
             try {
