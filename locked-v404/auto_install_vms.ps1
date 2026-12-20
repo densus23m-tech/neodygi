@@ -124,8 +124,76 @@ function Invoke-VmrunResetHardSafe([string]$VmrunExe, [string]$VmxPath, [int]$Ti
     return $false
 }
 
+function Read-AllBytesShared([string]$FilePath) {
+    $fs = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $buf = New-Object byte[] $fs.Length
+        $off = 0
+        while ($off -lt $buf.Length) {
+            $n = $fs.Read($buf, $off, $buf.Length - $off)
+            if ($n -le 0) { break }
+            $off += $n
+        }
+        return $buf
+    } finally {
+        $fs.Close()
+    }
+}
+
+function Replace-MacroFileSafe {
+    param(
+        [string]$SourcePath,
+        [string]$TargetPath,
+        [int]$MaxRetries = 8,
+        [int]$RetryDelayMs = 800
+    )
+    $bytes = Read-AllBytesShared $SourcePath
+    for ($try = 1; $try -le $MaxRetries; $try++) {
+        # Cara 1: FileStream Write dengan FileShare.ReadWrite (tembus saat VMware HGFS membuka dengan ReadWrite)
+        try {
+            $fs = New-Object System.IO.FileStream($TargetPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try {
+                $fs.SetLength(0)
+                $fs.Write($bytes, 0, $bytes.Length)
+                $fs.Flush($true)
+            } finally { $fs.Close() }
+            return $true
+        } catch {}
+
+        # Cara 2: Atomic rename-aside + WriteAllBytes (tembus saat VMware HGFS membuka dengan FILE_SHARE_DELETE!)
+        $aside = $TargetPath + ".old_" + (Get-Date -Format "HHmmssfff")
+        try {
+            if (Test-Path -LiteralPath $TargetPath) {
+                [System.IO.File]::Move($TargetPath, $aside)
+            }
+            [System.IO.File]::WriteAllBytes($TargetPath, $bytes)
+            try { if (Test-Path -LiteralPath $aside) { [System.IO.File]::Delete($aside) } } catch {}
+            return $true
+        } catch {
+            try {
+                if ((Test-Path -LiteralPath $aside) -and (-not (Test-Path -LiteralPath $TargetPath))) {
+                    [System.IO.File]::Move($aside, $TargetPath)
+                }
+            } catch {}
+        }
+
+        # Cara 3: Copy-Item standar
+        try {
+            Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force -ErrorAction Stop
+            return $true
+        } catch {}
+
+        if ($try -lt $MaxRetries) { Start-Sleep -Milliseconds $RetryDelayMs }
+    }
+    return $false
+}
+
 function Reset-VmsParallel {
-    param([string]$VmrunExe, [string[]]$VmxList)
+    param(
+        [string]$VmrunExe,
+        [string[]]$VmxList,
+        [scriptblock]$OnBatchDone = $null
+    )
     $ok = 0; $fail = 0
     $total = $VmxList.Count
     for ($i = 0; $i -lt $total; $i += 4) {
@@ -179,6 +247,9 @@ function Reset-VmsParallel {
             }
         }
         Write-Host ("      Progres reset: {0}/{1} VM (ok={2}, gagal={3})" -f ($endIdx + 1), $total, $ok, $fail) -ForegroundColor DarkGray
+        if ($OnBatchDone) {
+            try { & $OnBatchDone } catch {}
+        }
         if ($endIdx -lt ($total - 1)) {
             Start-Sleep -Milliseconds 700
         }
@@ -201,10 +272,10 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
     Write-Host "[PERINGATAN - DETEKSI SISA INSTALLER] _Single X-Code AIO.mcr bukan script GB asli!" -ForegroundColor Yellow
     if (Test-IsRealGbMacro $bakMacro) {
         Write-Host "  [AUTO-RECOVER] Memulihkan script asli dari $bakMacro..." -ForegroundColor Green
-        Copy-Item -LiteralPath $bakMacro -Destination $realMacro -Force
+        $null = Replace-MacroFileSafe -SourcePath $bakMacro -TargetPath $realMacro -MaxRetries 12 -RetryDelayMs 800
     } elseif (Test-IsRealGbMacro $vaultMacro) {
         Write-Host "  [AUTO-RECOVER] Memulihkan script asli dari Permanent Vault $vaultMacro..." -ForegroundColor Green
-        Copy-Item -LiteralPath $vaultMacro -Destination $realMacro -Force
+        $null = Replace-MacroFileSafe -SourcePath $vaultMacro -TargetPath $realMacro -MaxRetries 12 -RetryDelayMs 800
     } else {
         $desk = [Environment]::GetFolderPath("Desktop")
         $bestDesk = Get-ChildItem -Path $desk -Filter "_Single X-Code AIO*.mcr" -ErrorAction SilentlyContinue |
@@ -213,7 +284,7 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
             Select-Object -First 1
         if ($bestDesk -and (Test-IsRealGbMacro $bestDesk.FullName)) {
             Write-Host "  [AUTO-RECOVER] Memulihkan script asli terbaru dari Desktop: $($bestDesk.Name) ($($bestDesk.Length) B)..." -ForegroundColor Green
-            Copy-Item -LiteralPath $bestDesk.FullName -Destination $realMacro -Force
+            $null = Replace-MacroFileSafe -SourcePath $bestDesk.FullName -TargetPath $realMacro -MaxRetries 12 -RetryDelayMs 800
         } else {
             Write-Host "[STOP AMAN!] _Single X-Code AIO.mcr bukan script asli dan tidak ditemukan backup!" -ForegroundColor Red
             Write-Host "             Salin dulu file _Single X-Code AIO.mcr asli (~500 KB) ke $docsDir lalu ulangi!" -ForegroundColor Yellow
@@ -223,7 +294,7 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
 }
 
 New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
-Copy-Item -LiteralPath $realMacro -Destination $vaultMacro -Force
+[System.IO.File]::WriteAllBytes($vaultMacro, (Read-AllBytesShared $realMacro))
 $origSize = (Get-Item -LiteralPath $realMacro).Length
 
 # Kumpulkan seluruh VM yang sedang menyala (vmrun list + WMI fallback)
@@ -305,7 +376,7 @@ if ($primaryShare -and ($primaryShare -ne "Documents")) {
 }
 
 Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host " AUTO INSTALL SEMUA VM v2.2 (AUTO-DETECT SHARED FOLDER + ANTI-HANG + VAULT)" -ForegroundColor Cyan
+Write-Host " AUTO INSTALL SEMUA VM v2.3 (SHARED FOLDER + ANTI-LOCK SWAP + VAULT)" -ForegroundColor Cyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host "Total VM aktif  : $($vms.Count) VM"
 Write-Host "Shared Folder   : $($guestSubpaths -join ' | ') (Utama: $primaryShare)" -ForegroundColor Yellow
@@ -317,19 +388,40 @@ Write-Host ""
 
 $swapped = $false
 try {
-    # 1. Backup script asli -> taruh installer dinamis sementara
+    # 1. Backup script asli (pakai ReadWrite share agar tidak pernah gagal dibaca!) -> taruh installer dinamis sementara
     Write-Host "[1/5] Backup script asli ($origSize bytes) -> memasang installer dinamis sementara..." -ForegroundColor Yellow
-    Copy-Item -LiteralPath $realMacro -Destination $bakMacro -Force
+    $origBytes = Read-AllBytesShared $realMacro
+    [System.IO.File]::WriteAllBytes($bakMacro, $origBytes)
     if (-not (Test-IsRealGbMacro $bakMacro)) {
         throw "Verifikasi backup gagal! Membatalkan swap agar script asli 100% aman."
     }
-    Copy-Item -LiteralPath $instMacro -Destination $realMacro -Force
-    $swapped = $true
-    Write-Host "      [OK] Backup aman di $bakMacro & Permanent Vault $vaultMacro" -ForegroundColor Green
 
-    # 2. Restart semua VM serentak (4 paralel, soft reset) agar semua VM langsung jalankan installer
+    $swapDone = Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 6 -RetryDelayMs 800
+    if ($swapDone) {
+        $swapped = $true
+        Write-Host "      [OK] Backup aman di $bakMacro & installer sementara terpasang!" -ForegroundColor Green
+    } else {
+        Write-Host "      [INFO] File _Single X-Code AIO.mcr sedang dipegang VM aktif -> langsung reset VM agar kunci lepas & auto-swap seketika!" -ForegroundColor Yellow
+    }
+
+    # 2. Restart semua VM serentak (4 paralel); jika tadi terkunci HGFS, auto-swap seketika setelah batch reset melepaskan kunci!
     Write-Host "[2/5] Me-restart $($vms.Count) VM serentak untuk mulai install otomatis..." -ForegroundColor Yellow
-    $r1 = Reset-VmsParallel -VmrunExe $vmrun -VmxList $vms
+    $r1 = Reset-VmsParallel -VmrunExe $vmrun -VmxList $vms -OnBatchDone {
+        if (-not $script:swapped) {
+            if (Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 2 -RetryDelayMs 250) {
+                $script:swapped = $true
+                Write-Host "      [OK] Kunci HGFS terlepas di tengah reset -> installer sementara langsung terpasang!" -ForegroundColor Green
+            }
+        }
+    }
+    if (-not $swapped) {
+        if (Replace-MacroFileSafe -SourcePath $instMacro -TargetPath $realMacro -MaxRetries 12 -RetryDelayMs 800) {
+            $swapped = $true
+            Write-Host "      [OK] Installer sementara terpasang pasca-reset tahap 1!" -ForegroundColor Green
+        } else {
+            throw "Gagal menimpa _Single X-Code AIO.mcr (masih dikunci proses lain setelah semua VM di-reset)."
+        }
+    }
     Write-Host "      [OK] Restart tahap 1: $($r1.Ok)/$($vms.Count) VM (gagal=$($r1.Fail))" -ForegroundColor Green
 
     Start-Sleep -Seconds 3
@@ -354,13 +446,13 @@ try {
     }
 }
 finally {
-    # 4. WAJIB kembalikan script asli _Single X-Code AIO.mcr 100% utuh
+    # 4. WAJIB kembalikan script asli _Single X-Code AIO.mcr 100% utuh (pakai Anti-Lock Swap hingga 20x retry!)
     if ($swapped) {
         Write-Host "[4/5] Mengembalikan _Single X-Code AIO.mcr ASLI (100% utuh)..." -ForegroundColor Yellow
         $restoreSrc = if (Test-IsRealGbMacro $bakMacro) { $bakMacro } elseif (Test-IsRealGbMacro $vaultMacro) { $vaultMacro } else { "" }
         if ($restoreSrc) {
-            Copy-Item -LiteralPath $restoreSrc -Destination $realMacro -Force
-            if (Test-IsRealGbMacro $realMacro) {
+            $restOk = Replace-MacroFileSafe -SourcePath $restoreSrc -TargetPath $realMacro -MaxRetries 20 -RetryDelayMs 1000
+            if ($restOk -and (Test-IsRealGbMacro $realMacro)) {
                 Safe-DeleteFile $bakMacro
                 $restoredSize = (Get-Item -LiteralPath $realMacro).Length
                 Write-Host "      [OK] Script asli terverifikasi kembali 100% utuh ($restoredSize bytes)!" -ForegroundColor Green
@@ -371,6 +463,10 @@ finally {
             Write-Host "      [ERROR] Backup asli tidak ditemukan saat restore!" -ForegroundColor Red
         }
     }
+    # Bersihkan sisa file .old_* sementara jika ada
+    try {
+        Get-ChildItem -LiteralPath (Split-Path -Parent $realMacro) -Filter "_Single X-Code AIO.mcr.old_*" -EA SilentlyContinue | Remove-Item -Force -EA SilentlyContinue
+    } catch {}
 }
 
 if (-not (Test-IsRealGbMacro $realMacro)) {
@@ -385,6 +481,6 @@ Write-Host "      [OK] Restart tahap 2: $($r2.Ok)/$($vms.Count) VM (gagal=$($r2.
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host " SELESAI v2.2! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
+Write-Host " SELESAI v2.3! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
 Write-Host " Shared Folder: $primaryShare | _Single X-Code AIO.mcr asli ($origSize B) 100% utuh!" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
