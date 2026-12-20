@@ -112,13 +112,24 @@ Next
 ts.Close
 '@
         [System.IO.File]::WriteAllText($vbsHost, $vbsBody, [System.Text.Encoding]::Default)
+        function Run-VmrunRaw([string]$exe, [string]$argStr) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exe
+            $psi.Arguments = $argStr
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $pr = [System.Diagnostics.Process]::Start($psi)
+            $null = $pr.WaitForExit(14000)
+            if (-not $pr.HasExited) { try { $pr.Kill() } catch {} }
+            try { $pr.Dispose() } catch {}
+        }
         Write-Output "--- SAMPLE DALAM VM (LIVE GB, 0 RESTART) ---"
         foreach ($vx in $vmxList) {
             $bn = [System.IO.Path]::GetFileNameWithoutExtension($vx)
             $dstOut = Join-Path $tmpDir ("out_" + ($bn -replace '[^a-zA-Z0-9]','_') + ".txt")
-            & $vmrun -T ws -gu Administrator -gp "" copyFileFromHostToGuest $vx $vbsHost "C:\Windows\Temp\_vm_bench.vbs" 2>&1 | Out-Null
-            & $vmrun -T ws -gu Administrator -gp "" runProgramInGuest $vx "C:\Windows\System32\cscript.exe" //nologo "C:\Windows\Temp\_vm_bench.vbs" 2>&1 | Out-Null
-            & $vmrun -T ws -gu Administrator -gp "" copyFileFromGuestToHost $vx "C:\Windows\Temp\_vm_bench.txt" $dstOut 2>&1 | Out-Null
+            Run-VmrunRaw $vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vx`" `"$vbsHost`" `"C:\Windows\Temp\_vm_bench.vbs`"")
+            Run-VmrunRaw $vmrun ("-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vx`" `"C:\Windows\System32\cscript.exe`" //nologo `"C:\Windows\Temp\_vm_bench.vbs`"")
+            Run-VmrunRaw $vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vx`" `"C:\Windows\Temp\_vm_bench.txt`" `"$dstOut`"")
             if (Test-Path -LiteralPath $dstOut) {
                 Write-Output "  [VM: $bn]"
                 foreach ($ln in [System.IO.File]::ReadAllLines($dstOut)) {
