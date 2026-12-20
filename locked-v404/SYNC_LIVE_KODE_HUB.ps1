@@ -1,16 +1,45 @@
 ﻿<#
 .SYNOPSIS
-    SYNC_LIVE_KODE_HUB.ps1 — Ultra-fast Zero-VM-Restart Live C:\ Code Scanner
+    SYNC_LIVE_KODE_HUB.ps1 v2 — Ultra-fast Zero-VM-Restart Live C:\ Code Scanner
     Reads the ACTUAL current C:\ code filename directly inside every running VM (capturing manual edits!),
+    resolves QueueDir from active HostSheetBridge\config.ini (fallback MyDocuments\VMwareBot\queue\pongs),
     refreshes local queue\pongs\*.pong so HostSheetBridge & FAST_APPLY_HUB stay 100% in sync,
+    logs clear diagnostics if guest access/Tools/VMQueueAgent is missing,
     and outputs LIVE_KODE_JSON:[...] for instant Live Hub Dashboard refresh.
 #>
 $ErrorActionPreference = "Continue"
 
-$docsDir  = [Environment]::GetFolderPath("MyDocuments")
-$rootDir  = Join-Path $docsDir "VMwareBot"
-$pongsDir = Join-Path $rootDir "queue\pongs"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# Resolve HostDir & QueueDir accurately (from running HostSheetBridge.exe + config.ini, fallback MyDocuments)
+$hostDir = ""
+try {
+    $hp = Get-Process -Name "HostSheetBridge" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hp -and $hp.MainModule -and $hp.MainModule.FileName) {
+        $hostDir = Split-Path -Parent $hp.MainModule.FileName
+    }
+} catch {}
+$docsDir = [Environment]::GetFolderPath("MyDocuments")
+$rootDir = if ($hostDir) { Split-Path -Parent $hostDir } else { Join-Path $docsDir "VMwareBot" }
+$queueDir = Join-Path $rootDir "queue"
+
+if ($hostDir) {
+    $cfgFile = Join-Path $hostDir "config.ini"
+    if (Test-Path -LiteralPath $cfgFile) {
+        try {
+            foreach ($ln in [System.IO.File]::ReadAllLines($cfgFile)) {
+                if ($ln -match '^\s*QueueDir\s*=\s*(.+)$') {
+                    $qv = $Matches[1].Trim()
+                    if ($qv -and $qv -ne "auto" -and (Test-Path -LiteralPath $qv)) {
+                        $queueDir = $qv
+                    }
+                    break
+                }
+            }
+        } catch {}
+    }
+}
+$pongsDir = Join-Path $queueDir "pongs"
 
 function Resolve-Vmrun {
     foreach ($c in @(
@@ -32,7 +61,7 @@ function Is-CandidateCodeName([string]$name) {
     }
     $ext = [System.IO.Path]::GetExtension($name).ToLowerInvariant()
     if ($ext -in @(".sys",".dll",".exe",".ini",".log",".bat",".vbs",".msi",".bin",".tmp")) { return $false }
-    return ($up -match 'JOB|TB|LIMIT|BUNDIR|GLASSMODE|TRAINING|PUBLIC|PUBLIK|BEGINNER|EXPERT|MASMED|TUTOR|ABSEN|IVOS')
+    return ($up -match 'JOB|TB|LIMIT|BUNDIR|GLASS|TRAINING|PUBLIC|PUBLIK|BEGINNER|EXPERT|MASMED|TUTOR|ABSEN|IVOS|CLAN|PLAYTIME|LOGIN|BP')
 }
 
 function Extract-RoomKey([string]$code) {
@@ -77,11 +106,19 @@ if (-not $vmrun) {
     exit 1
 }
 
-# 1. Read existing local .pong files (for fallback if a VM's VMware Tools is temporarily busy)
+# 1. Read existing local .pong files (also check fallback MyDocuments\VMwareBot\queue\pongs)
+$pongDirsToScan = @($pongsDir)
+$altPongs = Join-Path $docsDir "VMwareBot\queue\pongs"
+if ($altPongs -ne $pongsDir) { $pongDirsToScan += $altPongs }
+
 $pongByMac = @{}
 $pongByName = @{}
-if (Test-Path -LiteralPath $pongsDir) {
-    foreach ($pf in (Get-ChildItem -LiteralPath $pongsDir -Filter "*.pong" -EA SilentlyContinue)) {
+$totalPongFiles = 0
+foreach ($pd in $pongDirsToScan) {
+    if (-not (Test-Path -LiteralPath $pd)) { continue }
+    $files = @(Get-ChildItem -LiteralPath $pd -Filter "*.pong" -EA SilentlyContinue)
+    $totalPongFiles += $files.Count
+    foreach ($pf in $files) {
         try {
             $kv = @{}
             foreach ($line in [System.IO.File]::ReadAllLines($pf.FullName)) {
@@ -97,13 +134,13 @@ if (Test-Path -LiteralPath $pongsDir) {
                 Room     = [string]$kv["ROOM"]
                 CodeFile = [string]$kv["CODEFILE"]
             }
-            if ($rec.Mac) { $pongByMac[$rec.Mac] = $rec }
-            if ($rec.VmName) { $pongByName[$rec.VmName.ToUpperInvariant()] = $rec }
+            if ($rec.Mac -and -not $pongByMac.ContainsKey($rec.Mac)) { $pongByMac[$rec.Mac] = $rec }
+            if ($rec.VmName -and -not $pongByName.ContainsKey($rec.VmName.ToUpperInvariant())) { $pongByName[$rec.VmName.ToUpperInvariant()] = $rec }
         } catch {}
     }
 }
 
-# 2. List all currently running VMs via vmrun -T ws list
+# 2. List all currently running VMs via vmrun -T ws list + WMI fallback
 $psiList = New-Object System.Diagnostics.ProcessStartInfo
 $psiList.FileName = $vmrun
 $psiList.Arguments = "-T ws list"
@@ -119,21 +156,36 @@ $listTxt = ""
 try { $listTxt = $tOutL.GetAwaiter().GetResult() } catch {}
 try { $pList.Dispose() } catch {}
 
-$vms = @()
+$vmxSet = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+$vmxList = New-Object System.Collections.Generic.List[string]
 foreach ($raw in ($listTxt -split "\r?\n")) {
     $vp = $raw.Trim()
-    if ($vp -notmatch '\.vmx$') { continue }
+    if ($vp -match '\.vmx$' -and (Test-Path -LiteralPath $vp)) {
+        if ($vmxSet.Add($vp)) { $vmxList.Add($vp) }
+    }
+}
+try {
+    $wmiVms = Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue
+    foreach ($wp in $wmiVms) {
+        $cl = [string]$wp.CommandLine
+        if ($cl -match '"([^"]+\.vmx)"' -or $cl -match '([^\s"]+\.vmx)') {
+            $vp = $Matches[1]
+            if ((Test-Path -LiteralPath $vp) -and $vmxSet.Add($vp)) { $vmxList.Add($vp) }
+        }
+    }
+} catch {}
+
+$vms = @()
+foreach ($vp in $vmxList) {
     $base = [System.IO.Path]::GetFileNameWithoutExtension($vp)
     $disp = $base
     $mac = ""
     try {
-        if (Test-Path -LiteralPath $vp) {
-            foreach ($ln in [System.IO.File]::ReadAllLines($vp)) {
-                if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') {
-                    $disp = Clean-DisplayName $Matches[1]
-                } elseif (-not $mac -and $ln -match '^\s*ethernet0\.(?:generatedAddress|address)\s*=\s*"([0-9A-Fa-f:\-]{12,17})"') {
-                    $mac = ($Matches[1] -replace '[:\-]', '').ToUpperInvariant()
-                }
+        foreach ($ln in [System.IO.File]::ReadAllLines($vp)) {
+            if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') {
+                $disp = Clean-DisplayName $Matches[1]
+            } elseif (-not $mac -and $ln -match '^\s*ethernet0\.(?:generatedAddress|address)\s*=\s*"([0-9A-Fa-f:\-]{12,17})"') {
+                $mac = ($Matches[1] -replace '[:\-]', '').ToUpperInvariant()
             }
         }
     } catch {}
@@ -144,14 +196,17 @@ foreach ($raw in ($listTxt -split "\r?\n")) {
         Mac         = $mac
         CodeFile    = ""
         LiveRead    = $false
+        DiagMsg     = ""
     }
 }
 
-Write-Output "=== TARIK KODE C:\ LIVE ($($vms.Count) VM MENYALA, 0 VM DIRESTART) ==="
+Write-Output "=== TARIK KODE C:\ LIVE v2 ($($vms.Count) VM MENYALA, 0 VM DIRESTART | pongs=$totalPongFiles di $pongsDir) ==="
 
 # 3. Scan C:\ directly inside ALL running VMs in parallel batches of 6 (ReadToEndAsync + 10s Kill anti-deadlock!)
 $liveOk = 0
 $fallbackOk = 0
+$sampleErrors = New-Object System.Collections.Generic.List[string]
+
 for ($i = 0; $i -lt $vms.Count; $i += 6) {
     $endIdx = [Math]::Min($i + 5, $vms.Count - 1)
     $batch = @($vms[$i..$endIdx])
@@ -177,20 +232,37 @@ for ($i = 0; $i -lt $vms.Count; $i += 6) {
         if (-not $ex) {
             try { $it.Proc.Kill() } catch {}
             try { $it.Proc.WaitForExit(1500) | Out-Null } catch {}
+            $it.Vm.DiagMsg = "vmrun timeout 10s"
         } else {
             $out = ""
+            $err = ""
             try { $out = $it.OutTask.GetAwaiter().GetResult() } catch {}
+            try { $err = $it.ErrTask.GetAwaiter().GetResult() } catch {}
+            $combined = (($out + "`n" + $err).Trim())
             if ($out -and $out -notmatch 'Error:') {
+                $entries = @()
                 foreach ($line in ($out -split "\r?\n")) {
                     $t = $line.Trim()
-                    if ($t -and -not $t.StartsWith("Directory list:") -and (Is-CandidateCodeName $t)) {
+                    if (-not $t -or $t.StartsWith("Directory list:")) { continue }
+                    $entries += $t
+                    if (Is-CandidateCodeName $t) {
                         $it.Vm.CodeFile = $t
                         $it.Vm.LiveRead = $true
                         $liveOk++
                         break
                     }
                 }
+                if (-not $it.Vm.LiveRead) {
+                    $it.Vm.DiagMsg = "C:\ terbaca ($($entries.Count) item) tapi tdk ada file kode cocok: " + (($entries | Select-Object -First 8) -join ", ")
+                }
+            } else {
+                $oneLine = ($combined -replace '\r?\n', ' ').Trim()
+                if ($oneLine.Length -gt 160) { $oneLine = $oneLine.Substring(0, 160) }
+                $it.Vm.DiagMsg = if ($oneLine) { $oneLine } else { "Exit=$($it.Proc.ExitCode) output kosong" }
             }
+        }
+        if (-not $it.Vm.LiveRead -and $it.Vm.DiagMsg -and $sampleErrors.Count -lt 3) {
+            $sampleErrors.Add("$($it.Vm.DisplayName): $($it.Vm.DiagMsg)")
         }
         try { $it.Proc.Dispose() } catch {}
     }
@@ -246,6 +318,12 @@ foreach ($v in $vms) {
 }
 
 Write-Output "[OK] Tarik selesai: $($rows.Count) VM ($liveOk baca langsung C:\, $fallbackOk fallback .pong) -> .pong lokal diperbarui!"
+if ($liveOk -eq 0 -and $sampleErrors.Count -gt 0) {
+    Write-Output "[DIAG] Sampel penyebab C:\ belum terbaca:"
+    foreach ($se in $sampleErrors) {
+        Write-Output "  - $se"
+    }
+}
 $json = ConvertTo-Json -InputObject @($rows) -Depth 4 -Compress
 Write-Output ("LIVE_KODE_JSON:" + $json)
 exit 0
