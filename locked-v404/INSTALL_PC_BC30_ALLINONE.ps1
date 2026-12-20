@@ -50,7 +50,7 @@ $botRoot   = Join-Path $docsDir "VMwareBot"
 $hostDir   = Join-Path $botRoot "Host"
 $batPath   = Join-Path $botRoot "1_KLIK_INSTALL_VM.bat"
 $batBackup = Join-Path $botRoot "1_KLIK_INSTALL_VM.bat.bc30_orig"
-$vmHookPs1 = Join-Path $botRoot "bc30_vm_setup.ps1"
+$vmHookVbs = Join-Path $botRoot "bc30_vm_setup.vbs"
 $autoVmPs1 = Join-Path $hostDir "auto_install_vms.ps1"
 
 if (-not (Test-Path -LiteralPath $batPath) -or -not (Test-Path -LiteralPath $autoVmPs1)) {
@@ -68,123 +68,108 @@ if ($vmCount -eq 0) {
     exit 1
 }
 
-# [2/3] Siapkan skrip khusus dalam-VM (100% kompatibel Windows 7 PowerShell 2.0 s/d Windows 11!)
+# [2/3] Siapkan skrip VBScript native dalam-VM (100% jalan di Windows 7 Lite tanpa PowerShell!)
 Write-Host ""
-Write-Host "[TAHAP 2/3] Menyiapkan modul khusus PC BC 30 untuk $vmCount VM (Shortcut ZLauncher + Sisakan 1 Kode)..." -ForegroundColor Yellow
+Write-Host "[TAHAP 2/3] Menyiapkan modul VBScript native PC BC 30 untuk $vmCount VM (Shortcut ZLauncher + Sisakan 1 Kode)..." -ForegroundColor Yellow
 
 $vmScriptContent = @'
-$ErrorActionPreference = "Continue"
-$logDir = "C:\VMQueueAgent"
-if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
-$logFile = Join-Path $logDir "bc30_fix.log"
-$logs = New-Object System.Collections.ArrayList
-$null = $logs.Add("=== BC30 VM FIX (" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + ") ===")
+On Error Resume Next
+Dim fso, sh, logLines, logPath
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh = CreateObject("WScript.Shell")
+If Not fso.FolderExists("C:\VMQueueAgent") Then fso.CreateFolder("C:\VMQueueAgent")
+logPath = "C:\VMQueueAgent\bc30_fix_vbs.log"
+logLines = "=== BC30 VBS FIX " & Now & " ===" & vbCrLf
 
-# 1. Buat Shortcut Z-Launcher -> Desktop VM (ZLauncher.lnk sesuai baris 14882 _Single X-Code AIO.mcr!)
-try {
-    $zTarget = ""
-    $zDir = "C:\Zepetto\Z-Launcher(ID)"
-    $cands = @(
-        "C:\Zepetto\Z-Launcher(ID)\ZLauncher.exe",
-        "C:\Zepetto\Z-Launcher(ID)\Z-Launcher.exe",
-        "C:\Zepetto\Z-Launcher(ID)\Z-Launcher(ID).exe",
-        "C:\Zepetto\PointBlank\PBLauncher.exe"
-    )
-    foreach ($c in $cands) {
-        if ([System.IO.File]::Exists($c)) { $zTarget = $c; break }
-    }
-    if (-not $zTarget -and [System.IO.Directory]::Exists($zDir)) {
-        $exes = [System.IO.Directory]::GetFiles($zDir, "*.exe")
-        foreach ($e in $exes) {
-            if ($e -match 'launcher') { $zTarget = $e; break }
-        }
-        if (-not $zTarget -and $exes.Length -gt 0) { $zTarget = $exes[0] }
-    }
+Dim targetExe, cands, c, fld, fl, subf
+targetExe = ""
+cands = Array( _
+  "C:\Zepetto\Z-Launcher(ID)\ZLauncher.exe", _
+  "C:\Zepetto\Z-Launcher(ID)\Z-Launcher.exe", _
+  "C:\Zepetto\Z-Launcher(ID)\Z-Launcher(ID).exe", _
+  "C:\Zepetto\Z-Launcher(ID)\PBLauncher.exe", _
+  "C:\Zepetto\PointBlank\PBLauncher.exe" _
+)
+For Each c In cands
+  If fso.FileExists(c) Then targetExe = c : Exit For
+Next
+If targetExe = "" And fso.FolderExists("C:\Zepetto\Z-Launcher(ID)") Then
+  Set fld = fso.GetFolder("C:\Zepetto\Z-Launcher(ID)")
+  For Each fl In fld.Files
+    If LCase(fso.GetExtensionName(fl.Name)) = "exe" Then
+      If InStr(1, LCase(fl.Name), "launcher") > 0 Then targetExe = fl.Path : Exit For
+      If targetExe = "" Then targetExe = fl.Path
+    End If
+  Next
+End If
+If targetExe <> "" Then
+  Dim workDir, deskList, dp, lnkPath, sc, userDesk
+  workDir = fso.GetParentFolderName(targetExe)
+  userDesk = sh.SpecialFolders("Desktop")
+  deskList = Array("C:\Users\Administrator\Desktop", userDesk)
+  For Each dp In deskList
+    If dp <> "" And fso.FolderExists(dp) Then
+      lnkPath = dp & "\ZLauncher.lnk"
+      Set sc = sh.CreateShortcut(lnkPath)
+      sc.TargetPath = targetExe
+      sc.WorkingDirectory = workDir
+      sc.IconLocation = targetExe & ",0"
+      sc.Description = "Z-Launcher Point Blank"
+      sc.Save
+      logLines = logLines & "SHORTCUT_OK=" & lnkPath & " -> " & targetExe & vbCrLf
+    End If
+  Next
+End If
 
-    if ($zTarget) {
-        $workDir = [System.IO.Path]::GetDirectoryName($zTarget)
-        $wsh = New-Object -ComObject WScript.Shell
-        $deskPaths = New-Object System.Collections.ArrayList
-        $userDesk = [Environment]::GetFolderPath("Desktop")
-        if ($userDesk -and [System.IO.Directory]::Exists($userDesk)) { $null = $deskPaths.Add($userDesk) }
-        $admDesk = "C:\Users\Administrator\Desktop"
-        if ([System.IO.Directory]::Exists($admDesk) -and ($deskPaths -notcontains $admDesk)) { $null = $deskPaths.Add($admDesk) }
-
-        foreach ($dp in $deskPaths) {
-            $lnkPath = Join-Path $dp "ZLauncher.lnk"
-            $sc = $wsh.CreateShortcut($lnkPath)
-            $sc.TargetPath = $zTarget
-            $sc.WorkingDirectory = $workDir
-            $sc.IconLocation = ($zTarget + ",0")
-            $sc.Description = "Z-Launcher Point Blank"
-            $sc.Save()
-            $null = $logs.Add("SHORTCUT_OK: " + $lnkPath + " -> " + $zTarget)
-        }
-    } else {
-        $null = $logs.Add("SHORTCUT_WARN: File exe tidak ditemukan di C:\Zepetto\Z-Launcher(ID)")
-    }
-} catch {
-    $null = $logs.Add("SHORTCUT_ERR: " + $_.Exception.Message)
-}
-
-# 2. Sisakan 1 file kode saja di root C:\, hapus file kode duplikat sisanya (100% aman dari file sistem!)
-try {
-    $blockedNames = @("bootmgr","bootnxt","pagefile.sys","hiberfil.sys","swapfile.sys","ntldr","ntdetect.com","io.sys","msdos.sys","autoexec.bat","config.sys","bootsect.bak","idpw.txt")
-    $blockedExts  = @(".exe",".dll",".sys",".bat",".cmd",".ps1",".vbs",".lnk",".ini",".cfg",".mcr",".log",".zip",".rar",".7z",".bak",".dat",".bin",".tmp",".msi",".com",".ocx",".inf",".cat",".cab")
-    $kodeRx = '(?i)(^|\s)(bundir|masmed|absen\d*|playtime|ffa2?|tutor|bpr|ivos|gb)(\s|$)|(?i)\bpw\d{2,}\b|(?i)\bjp\d+\b|(?i)\b(uxp|upn|joinn|tb1|tb2)\b'
-
-    $kodeFiles = New-Object System.Collections.ArrayList
-    foreach ($fp in [System.IO.Directory]::GetFiles("C:\")) {
-        $fi = New-Object System.IO.FileInfo($fp)
-        $nm = $fi.Name
-        $low = $nm.ToLowerInvariant()
-        $ext = $fi.Extension.ToLowerInvariant()
-
-        if (($fi.Attributes -band [System.IO.FileAttributes]::Hidden) -or ($fi.Attributes -band [System.IO.FileAttributes]::System)) { continue }
-        if ($blockedNames -contains $low) { continue }
-        if ($ext -and ($blockedExts -contains $ext)) { continue }
-        if ($fi.Length -gt 65536) { continue }
-        if ($nm -match $kodeRx) {
-            $null = $kodeFiles.Add($fi)
-        }
-    }
-
-    if ($kodeFiles.Count -gt 1) {
-        # Pilih 1 file kode paling rapi (terbaru / urut abjad pertama jika timestamp sama)
-        $sorted = @($kodeFiles | Sort-Object @{ Expression = { $_.LastWriteTime }; Descending = $true }, @{ Expression = { $_.Name }; Ascending = $true })
-        $keep = $sorted[0]
-        $null = $logs.Add("KODE_KEEP (1/" + $sorted.Count + "): " + $keep.Name)
-        for ($i = 1; $i -lt $sorted.Count; $i++) {
-            try {
-                [System.IO.File]::Delete($sorted[$i].FullName)
-                $null = $logs.Add("KODE_DELETED: " + $sorted[$i].Name)
-            } catch {
-                $null = $logs.Add("KODE_DEL_ERR: " + $sorted[$i].Name + " -> " + $_.Exception.Message)
-            }
-        }
-    } elseif ($kodeFiles.Count -eq 1) {
-        $null = $logs.Add("KODE_ALREADY_1: " + $kodeFiles[0].Name)
-    } else {
-        $null = $logs.Add("KODE_FOUND: 0")
-    }
-} catch {
-    $null = $logs.Add("KODE_ERR: " + $_.Exception.Message)
-}
-
-try { [System.IO.File]::WriteAllLines($logFile, [string[]]$logs.ToArray([string])) } catch {}
+Dim rx, rootFld, kList(), kCount, f, nm, lowNm, ext, skip, i, j, tmp
+Set rx = New RegExp
+rx.IgnoreCase = True
+rx.Pattern = "(^|\s)(bundir|masmed|absen[0-9]*|playtime|ffa2?|tutor|bpr|ivos|gb)(\s|$)|\bpw[0-9]{2,}\b|\bjp[0-9]+\b|\b(uxp|upn|joinn|tb1|tb2)\b"
+kCount = 0
+Set rootFld = fso.GetFolder("C:\")
+For Each f In rootFld.Files
+  skip = False
+  If (f.Attributes And 6) <> 0 Then skip = True
+  nm = f.Name : lowNm = LCase(nm) : ext = LCase(fso.GetExtensionName(nm))
+  If f.Size > 65536 Then skip = True
+  If lowNm = "bootmgr" Or lowNm = "bootnxt" Or lowNm = "pagefile.sys" Or lowNm = "hiberfil.sys" Or lowNm = "swapfile.sys" Or lowNm = "ntldr" Or lowNm = "idpw.txt" Then skip = True
+  If ext = "exe" Or ext = "dll" Or ext = "sys" Or ext = "bat" Or ext = "cmd" Or ext = "ps1" Or ext = "vbs" Or ext = "lnk" Or ext = "ini" Or ext = "cfg" Or ext = "mcr" Or ext = "log" Or ext = "zip" Or ext = "rar" Or ext = "7z" Or ext = "bak" Or ext = "dat" Or ext = "bin" Or ext = "tmp" Or ext = "msi" Then skip = True
+  If Not skip Then
+    If rx.Test(nm) Then
+      ReDim Preserve kList(kCount)
+      kList(kCount) = f.Path
+      kCount = kCount + 1
+    End If
+  End If
+Next
+If kCount > 1 Then
+  For i = 0 To kCount - 2
+    For j = i + 1 To kCount - 1
+      If LCase(kList(i)) > LCase(kList(j)) Then tmp = kList(i) : kList(i) = kList(j) : kList(j) = tmp
+    Next
+  Next
+  logLines = logLines & "KODE_KEEP=" & fso.GetFileName(kList(0)) & " (total=" & kCount & ")" & vbCrLf
+  For i = 1 To kCount - 1
+    fso.DeleteFile kList(i), True
+    logLines = logLines & "KODE_DEL=" & fso.GetFileName(kList(i)) & vbCrLf
+  Next
+End If
+Dim ts
+Set ts = fso.CreateTextFile(logPath, True)
+ts.Write logLines
+ts.Close
 '@
 
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($vmHookPs1, $vmScriptContent, $utf8NoBom)
+[System.IO.File]::WriteAllText($vmHookVbs, $vmScriptContent, [System.Text.Encoding]::Default)
 
-# Suntikkan sementara pemanggilan bc30_vm_setup.ps1 (copy lokal ke C:\VMQueueAgent dulu agar 100% bebas prompt UNC Windows 7!)
+# Suntikkan sementara pemanggilan bc30_vm_setup.vbs (native cscript.exe -> 100% jalan di Win7 Lite!)
 Copy-Item -LiteralPath $batPath -Destination $batBackup -Force
 $origBat = [System.IO.File]::ReadAllText($batPath, [System.Text.Encoding]::Default)
 $hookBlock = @(
     ":: BC30_HOOK_START",
-    'if exist "%~dp0bc30_vm_setup.ps1" copy /y "%~dp0bc30_vm_setup.ps1" "%DST_VM%\bc30_vm_setup.ps1" >nul 2>&1',
-    'if exist "%DST_VM%\bc30_vm_setup.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%DST_VM%\bc30_vm_setup.ps1" >nul 2>&1',
-    'del /f /q "%DST_VM%\bc30_vm_setup.ps1" >nul 2>&1',
+    'if exist "%~dp0bc30_vm_setup.vbs" copy /y "%~dp0bc30_vm_setup.vbs" "%DST_VM%\bc30_vm_setup.vbs" >nul 2>&1',
+    'if exist "%DST_VM%\bc30_vm_setup.vbs" cscript //nologo "%DST_VM%\bc30_vm_setup.vbs" >nul 2>&1',
+    'del /f /q "%DST_VM%\bc30_vm_setup.vbs" >nul 2>&1',
     ":: BC30_HOOK_END"
 ) -join "`r`n"
 if ($origBat -match 'echo installed_v395') {
@@ -214,7 +199,7 @@ finally {
         }
     }
     if (Test-Path -LiteralPath $batBackup) { Remove-Item -LiteralPath $batBackup -Force -EA SilentlyContinue }
-    if (Test-Path -LiteralPath $vmHookPs1) { Remove-Item -LiteralPath $vmHookPs1 -Force -EA SilentlyContinue }
+    if (Test-Path -LiteralPath $vmHookVbs) { Remove-Item -LiteralPath $vmHookVbs -Force -EA SilentlyContinue }
 }
 
 Write-Host ""
