@@ -52,7 +52,7 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa8077
 $VM_SHA    = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMQueueAgent_v3911.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/731b80e38f0f0929f499b5c1f52576b1a25e7122/locked-v404/TEST_OPEN_VM_V8.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/236b2eb75da8bd50553062afae1cbb53c72bf221/locked-v404/TEST_OPEN_VM_V8.ps1"
 $PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a7d8a796b064496237e0a5959d423b8d333d8b37/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
 $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
