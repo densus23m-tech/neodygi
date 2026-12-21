@@ -1809,14 +1809,19 @@ public static class VmHybridOpenerV8
             };
             using (Process p = Process.Start(psi))
             {
-                string so = p.StandardOutput.ReadToEnd();
-                string se = p.StandardError.ReadToEnd();
+                var tOut = p.StandardOutput.ReadToEndAsync();
+                var tErr = p.StandardError.ReadToEndAsync();
                 if (!p.WaitForExit(timeoutMs))
                 {
                     try { p.Kill(); } catch { }
+                    try { p.WaitForExit(3000); } catch { }
                     combinedOut = "TIMEOUT " + (timeoutMs / 1000) + "s";
                     return -99;
                 }
+                string so = "";
+                string se = "";
+                try { if (tOut.Wait(2000)) so = tOut.Result ?? ""; } catch { }
+                try { if (tErr.Wait(2000)) se = tErr.Result ?? ""; } catch { }
                 combinedOut = (so + " " + se).Trim();
                 return p.ExitCode;
             }
