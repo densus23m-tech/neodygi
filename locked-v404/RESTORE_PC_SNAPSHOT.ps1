@@ -17,6 +17,7 @@ param(
     [int]$RestoreKode = 1,
     [int]$RestoreMcrClan = 1,
     [int]$RestartVms = 1,
+    [int]$RenameVms = 1,
     [string]$ClanOverride = "",
     [string]$ClanOverrideB64 = "",
     [string]$HubHttpUrl = "",
@@ -44,6 +45,125 @@ function Resolve-Vmrun {
 function Clean-DispName([string]$s) {
     if ([string]::IsNullOrWhiteSpace($s)) { return "" }
     return ($s -replace '\|7C', '|' -replace '\s{2,}', ' ').Trim()
+}
+
+function Get-PrimaryIdFromBackupVm([object]$bv) {
+    $rawId = ""
+    if ($bv -and $bv.accounts -and @($bv.accounts).Count -gt 0) {
+        foreach ($ac in @($bv.accounts)) {
+            $cand = ([string]$ac.id).Trim()
+            if ($cand) { $rawId = $cand; break }
+        }
+    }
+    if (-not $rawId -and $bv -and (-not [string]::IsNullOrWhiteSpace([string]$bv.idpwRaw))) {
+        foreach ($ln in (([string]$bv.idpwRaw) -split "\r?\n")) {
+            $t = $ln.Trim()
+            if (-not $t -or $t.StartsWith("#") -or $t.StartsWith(";")) { continue }
+            $tok = ($t -split '[\t\|:;,\s]+')[0].Trim()
+            if ($tok) { $rawId = $tok; break }
+        }
+    }
+    if (-not $rawId) { return "" }
+    $safe = ($rawId -replace '[^A-Za-z0-9_\-\.]', '').Trim()
+    if (-not $safe) { return "" }
+    return $safe.ToUpperInvariant()
+}
+
+function Build-RestoredVmDisplayName([object]$pair) {
+    $primaryId = Get-PrimaryIdFromBackupVm $pair.BackupVm
+    if (-not $primaryId) { return "" }
+    if ($pair.IsTb) {
+        return "VM TB $primaryId"
+    }
+    $slotNum = (($pair.TargetRoomIdx - 1) * 9) + [int]$pair.SlotInRoom
+    return "VM $slotNum $primaryId"
+}
+
+function Update-VmxDisplayName([string]$VmxPath, [string]$NewName) {
+    if (-not $VmxPath -or -not $NewName -or -not (Test-Path -LiteralPath $VmxPath)) { return $false }
+    try {
+        $raw = [System.IO.File]::ReadAllText($VmxPath, [System.Text.Encoding]::Default)
+        $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $lines = New-Object 'System.Collections.Generic.List[string]'
+        $replaced = $false
+        foreach ($ln in ($raw -split "\r?\n")) {
+            if ($ln -match '^\s*displayName\s*=') {
+                if (-not $replaced) {
+                    $lines.Add("displayName = `"$NewName`"")
+                    $replaced = $true
+                }
+            } else {
+                $lines.Add($ln)
+            }
+        }
+        if (-not $replaced) { $lines.Add("displayName = `"$NewName`"") }
+        $outText = ($lines.ToArray() -join $nl)
+        if (-not $outText.EndsWith($nl)) { $outText += $nl }
+        [System.IO.File]::WriteAllText($VmxPath, $outText, [System.Text.Encoding]::Default)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Update-VmwareInventoryDisplayNames([hashtable]$RenameByVmxNorm) {
+    if (-not $RenameByVmxNorm -or $RenameByVmxNorm.Count -eq 0) { return 0 }
+    $invPath = Join-Path $env:APPDATA "VMware\inventory.vmls"
+    if (-not (Test-Path -LiteralPath $invPath)) { return 0 }
+    try {
+        $raw = [System.IO.File]::ReadAllText($invPath, [System.Text.Encoding]::Default)
+        $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $arr = @($raw -split "\r?\n")
+        $idxToName = @{}
+        foreach ($ln in $arr) {
+            if ($ln -match '^\s*(vmlist\d+)\.config\s*=\s*"([^"]+)"') {
+                $k = $Matches[1]
+                $cfgRaw = $Matches[2].Trim() -replace '\\\\', '\'
+                $norm = try { [System.IO.Path]::GetFullPath($cfgRaw).ToLowerInvariant() } catch { $cfgRaw.ToLowerInvariant() }
+                if ($RenameByVmxNorm.ContainsKey($norm)) {
+                    $idxToName[$k] = $RenameByVmxNorm[$norm]
+                }
+            }
+        }
+        if ($idxToName.Count -eq 0) { return 0 }
+        $seenDisp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $outLines = New-Object 'System.Collections.Generic.List[string]'
+        $updated = 0
+        foreach ($ln in $arr) {
+            if ($ln -match '^\s*(vmlist\d+)\.DisplayName\s*=') {
+                $k = $Matches[1]
+                if ($idxToName.ContainsKey($k)) {
+                    $outLines.Add("$k.DisplayName = `"$($idxToName[$k])`"")
+                    $null = $seenDisp.Add($k)
+                    $updated++
+                    continue
+                }
+            }
+            $outLines.Add($ln)
+        }
+        foreach ($k in $idxToName.Keys) {
+            if (-not $seenDisp.Contains($k)) {
+                $outLines.Add("$k.DisplayName = `"$($idxToName[$k])`"")
+                $updated++
+            }
+        }
+        $outText = ($outLines.ToArray() -join $nl)
+        if (-not $outText.EndsWith($nl)) { $outText += $nl }
+        [System.IO.File]::WriteAllText($invPath, $outText, [System.Text.Encoding]::Default)
+        return $updated
+    } catch {
+        return 0
+    }
+}
+
+function Resolve-VmwareGuiExe {
+    foreach ($c in @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmware.exe"
+    )) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    return ""
 }
 
 function Replace-FileAntiLock([string]$TargetPath, [byte[]]$Bytes) {
@@ -93,8 +213,8 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.0 ($env:COMPUTERNAME <- $BackupId)"
-Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
+Write-Output "  RESTORE SNAPSHOT PC v1.2 ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
 
 # 1. Unduh payload backup resmi dari PB Command Center Server
@@ -131,7 +251,7 @@ $pendingMcrBytes = $null
 if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan))) {
     Write-Output "[2/5] Memasang Master Script _Single X-Code AIO.mcr dengan Clan='$effectiveClan'..."
     try {
-        $tmpMcr = Join-Path $env:TEMP ("mcr_restore_" + (Get-Date -Format "HHmmss") + ".mcr")
+        $tmpMcr = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("mcr_restore_" + (Get-Date -Format "HHmmss") + ".mcr")
         $wc = New-Object System.Net.WebClient
         try {
             $wc.DownloadFile("$HubHttpUrl/api/agent/mcr-master?token=$encTok", $tmpMcr)
@@ -172,7 +292,7 @@ if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan
                 Write-Output "      [WARN] Blok LABEL : 7_ofcLn tidak ditemukan pada master .mcr."
             }
         }
-        Remove-Item -LiteralPath $tmpMcr -Force -EA SilentlyContinue
+        try { if ([System.IO.File]::Exists($tmpMcr)) { [System.IO.File]::Delete($tmpMcr) } } catch {}
     } catch {
         Write-Output "      [WARN] Lewati update Master .mcr: $($_.Exception.Message)"
     }
@@ -206,7 +326,9 @@ foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -
             } catch {}
             $parentDir = Split-Path -Leaf (Split-Path -Parent $vp)
             $vmNum = 9999
-            if ($disp -match '(?:VMP?\s*|R\d+S)(\d+)') { $vmNum = [int]$Matches[1] }
+            if ($disp -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
+            elseif ($disp -match '(?i)\bVMP?\s*(\d+)') { $vmNum = [int]$Matches[1] }
+            elseif ($base -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
             elseif ($base -match '(\d+)') { $vmNum = [int]$Matches[1] }
             elseif ($parentDir -match '(\d+)') { $vmNum = [int]$Matches[1] }
             $liveVms += [PSCustomObject]@{
@@ -296,10 +418,10 @@ foreach ($br in $bakRoomNums) {
     }
 
     for ($ji = 0; $ji -lt [Math]::Min($bakJobs.Count, $locJobs.Count); $ji++) {
-        $restorePairs += [PSCustomObject]@{ LocalVm = $locJobs[$ji]; BackupVm = $bakJobs[$ji]; TargetRoomIdx = $localRoomCursor }
+        $restorePairs += [PSCustomObject]@{ LocalVm = $locJobs[$ji]; BackupVm = $bakJobs[$ji]; TargetRoomIdx = $localRoomCursor; SlotInRoom = ($ji + 1); IsTb = $false }
     }
     for ($ti = 0; $ti -lt [Math]::Min($bakTbs.Count, $locTbs.Count); $ti++) {
-        $restorePairs += [PSCustomObject]@{ LocalVm = $locTbs[$ti]; BackupVm = $bakTbs[$ti]; TargetRoomIdx = $localRoomCursor }
+        $restorePairs += [PSCustomObject]@{ LocalVm = $locTbs[$ti]; BackupVm = $bakTbs[$ti]; TargetRoomIdx = $localRoomCursor; SlotInRoom = 9; IsTb = $true }
     }
     Write-Output "      [MAP] Arsip Room #$br -> Lokal Room #$localRoomCursor ($minL..$maxL): $([Math]::Min($bakJobs.Count, $locJobs.Count)) JOB + $([Math]::Min($bakTbs.Count, $locTbs.Count)) TB"
 }
@@ -311,7 +433,7 @@ if ($restorePairs.Count -eq 0) {
 
 # 4. Tulis ID/PW + Kode C:\ ke setiap VM target (Native VBScript via vmrun, 6 paralel + fallback .batch!)
 Write-Output "[4/5] Menulis ID/PW & Kode C:\ ke $($restorePairs.Count) VM target (6 paralel)..."
-$tmpWork = Join-Path $env:TEMP ("pb_restore_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
+$tmpWork = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_restore_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
 New-Item -ItemType Directory -Path $tmpWork -Force | Out-Null
 $hostVbs = Join-Path $tmpWork "pb_restore_vm.vbs"
 $vbsRestore = @'
@@ -413,9 +535,11 @@ for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
 
     # Step A: Copy VBS + idpw file to guest
     $copyJobs = @()
+    $chunkIdx = 0
     foreach ($pair in $chunk) {
+        $chunkIdx++
         $lv = $pair.LocalVm; $bv = $pair.BackupVm
-        $idpwLocal = Join-Path $tmpWork ("idpw_" + $lv.VmNum + ".txt")
+        $idpwLocal = Join-Path $tmpWork ("idpw_r" + $pair.TargetRoomIdx + "_s" + $pair.SlotInRoom + "_" + $chunkIdx + ".txt")
         $hasIdpwToWrite = ($RestoreIdpw -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.idpwRaw)))
         if ($hasIdpwToWrite) {
             [System.IO.File]::WriteAllText($idpwLocal, ([string]$bv.idpwRaw + "`r`n"), $utf8NoBom)
@@ -593,6 +717,56 @@ if ($RestartVms -eq 1) {
         }
     }
 
+    # Phase A2: Rename nama VM (.vmx displayName + inventory.vmls) sesuai ID masing-masing (VM 1 <ID>, VM TB <ID>) saat semua VM mati (0% lock!)
+    if ($RenameVms -eq 1) {
+        $renameList = @()
+        $renameByNorm = @{}
+        foreach ($rp in $restorePairs) {
+            $newNm = Build-RestoredVmDisplayName $rp
+            if ($newNm) {
+                $vp = [string]$rp.LocalVm.VmxPath
+                $norm = try { [System.IO.Path]::GetFullPath($vp).ToLowerInvariant() } catch { $vp.ToLowerInvariant() }
+                $renameList += [PSCustomObject]@{ VmxPath = $vp; OldName = $rp.LocalVm.DisplayName; NewName = $newNm }
+                $renameByNorm[$norm] = $newNm
+            }
+        }
+        if ($renameList.Count -gt 0) {
+            $stillAliveVmx = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+            $guiProcs = @(Get-Process -Name "vmware" -EA SilentlyContinue)
+            $reopenGui = $false
+            if ($stillAliveVmx -eq 0 -and $guiProcs.Count -gt 0) {
+                # Tutup sementara vmware.exe saat 0 VM menyala agar inventory.vmls tidak ditimpa balik oleh cache RAM vmware.exe!
+                foreach ($gp in $guiProcs) { try { $null = $gp.CloseMainWindow() } catch {} }
+                Start-Sleep -Seconds 2
+                foreach ($gp in @(Get-Process -Name "vmware", "vmware-tray" -EA SilentlyContinue)) {
+                    try { Stop-Process -Id $gp.Id -Force -EA SilentlyContinue } catch {}
+                }
+                Start-Sleep -Milliseconds 1200
+                $reopenGui = $true
+            }
+            $renOk = 0; $renFail = 0; $samples = @()
+            foreach ($ri in $renameList) {
+                if (Update-VmxDisplayName -VmxPath $ri.VmxPath -NewName $ri.NewName) {
+                    $renOk++
+                    if ($samples.Count -lt 4) { $samples += $ri.NewName }
+                } else {
+                    $renFail++
+                }
+            }
+            $invUpd = Update-VmwareInventoryDisplayNames -RenameByVmxNorm $renameByNorm
+            Write-Output ("      [RENAME VM] Nama VM diperbarui sesuai ID: {0}/{1} .vmx sukses (gagal={2}, inventory={3}) | Contoh: {4}" -f $renOk, $renameList.Count, $renFail, $invUpd, ($samples -join ", "))
+            if ($reopenGui) {
+                $vmwGui = Resolve-VmwareGuiExe
+                if ($vmwGui) {
+                    try {
+                        Start-Process -FilePath $vmwGui | Out-Null
+                        Start-Sleep -Seconds 4
+                    } catch {}
+                }
+            }
+        }
+    }
+
     # Phase B: Staged wave start (nogui, preserves Small Thumbnails!)
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
     $stOk = 0; $stFail = 0
@@ -629,10 +803,10 @@ if ($RestartVms -eq 1) {
         }
     }
 } else {
-    Write-Output "[5/5] Restart VM dilewati (sesuai pilihan)."
+    Write-Output "[5/5] Restart VM dilewati (sesuai pilihan — rename displayName butuh VM mati/restart agar tidak ditimpa balik oleh VMware)."
 }
 
-try { Remove-Item -LiteralPath $tmpWork -Recurse -Force -EA SilentlyContinue } catch {}
+try { if ([System.IO.Directory]::Exists($tmpWork)) { [System.IO.Directory]::Delete($tmpWork, $true) } } catch {}
 
 Write-Output "======================================================================"
 Write-Output "  [RESTORE SELESAI!] Direct=$directOk | BatchFallback=$batchFallback | Fail=$($failVms.Count) / $($restorePairs.Count) VM"

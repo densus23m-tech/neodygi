@@ -3,6 +3,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
 $docsDir    = [Environment]::GetFolderPath("MyDocuments")
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -16,9 +17,16 @@ $bakMacro   = Join-Path $docsDir "_Single X-Code AIO.mcr.BACKUP_INSTALL"
 $vaultMacro = Join-Path $scriptDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
 $instMacro  = Join-Path $rootDir "Install_VMwareBot.mcr"
 $batInstall = Join-Path $rootDir "1_KLIK_INSTALL_VM.bat"
-$vmCfgPath  = Join-Path $rootDir "VM\config.ini"
+$vmDir      = Join-Path $rootDir "VM"
+$vmExePath  = Join-Path $vmDir "VMQueueAgent.exe"
+$vmAutoBat  = Join-Path $vmDir "install_autostart.bat"
+$vmCfgPath  = Join-Path $vmDir "config.ini"
 $pongsDir   = Join-Path $rootDir "queue\pongs"
 $utf8NoBom  = New-Object System.Text.UTF8Encoding($false)
+
+$VM_AGENT_SHA = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
+$HELPER_BASE  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
+$VM_AGENT_URL = "$HELPER_BASE/VMQueueAgent_v3911.exe"
 
 function Safe-DeleteFile([string]$p) {
     try { if ($p -and [System.IO.File]::Exists($p)) { [System.IO.File]::Delete($p) } } catch {}
@@ -348,9 +356,122 @@ if (-not $vmrun) {
     Write-Host "[ERROR] vmrun.exe tidak ditemukan!" -ForegroundColor Red
     exit 1
 }
-if (-not (Test-Path -LiteralPath $batInstall)) {
-    Write-Host "[ERROR] File $batInstall tidak ditemukan!" -ForegroundColor Red
+
+# Kumpulkan seluruh VM yang sedang menyala lebih awal (agar bisa auto-deteksi Documents Shared Folder jika running sebagai Administrator!)
+$vmxSet = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+$vms = @()
+$listOut = & $vmrun -T ws list 2>&1
+foreach ($line in $listOut) {
+    $t = ($line.ToString()).Trim()
+    if ($t -match '\.vmx$' -and (Test-Path -LiteralPath $t) -and $vmxSet.Add($t)) { $vms += $t }
+}
+try {
+    $wmiVms = Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue
+    foreach ($wp in $wmiVms) {
+        $cl = [string]$wp.CommandLine
+        if ($cl -match '"([^"]+\.vmx)"' -or $cl -match '([^\s"]+\.vmx)') {
+            $vp = $Matches[1]
+            if ((Test-Path -LiteralPath $vp) -and $vmxSet.Add($vp)) { $vms += $vp }
+        }
+    }
+} catch {}
+
+if ($vms.Count -eq 0) {
+    Write-Host "[ERROR] Tidak ada VM yang sedang menyala (0 VM). Nyalakan VM dulu lalu jalankan lagi." -ForegroundColor Red
     exit 1
+}
+
+# Jika Documents user aktif (mis. Administrator) tidak punya _Single X-Code AIO.mcr, cek hostPath Shared Folder dari .vmx!
+if (-not (Test-IsRealGbMacro $realMacro)) {
+    foreach ($vp in @($vms | Select-Object -First 6)) {
+        if (-not (Test-Path -LiteralPath $vp)) { continue }
+        try {
+            foreach ($ln in [System.IO.File]::ReadAllLines($vp)) {
+                if ($ln -match '^\s*sharedFolder\d+\.hostPath\s*=\s*"([^"]+)"') {
+                    $hp = $Matches[1].Trim().TrimEnd('\')
+                    foreach ($candDoc in @($hp, (Join-Path $hp "Documents"))) {
+                        if ($candDoc -and (Test-Path -LiteralPath $candDoc) -and (Test-IsRealGbMacro (Join-Path $candDoc "_Single X-Code AIO.mcr"))) {
+                            Write-Host "[AUTO-DOCS] Shared Folder VM mengarah ke $candDoc -> memakai folder tersebut!" -ForegroundColor Cyan
+                            $docsDir    = $candDoc
+                            $rootDir    = Join-Path $docsDir "VMwareBot"
+                            $scriptDir  = Join-Path $rootDir "Host"
+                            $realMacro  = Join-Path $docsDir "_Single X-Code AIO.mcr"
+                            $bakMacro   = Join-Path $docsDir "_Single X-Code AIO.mcr.BACKUP_INSTALL"
+                            $vaultMacro = Join-Path $scriptDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
+                            $instMacro  = Join-Path $rootDir "Install_VMwareBot.mcr"
+                            $batInstall = Join-Path $rootDir "1_KLIK_INSTALL_VM.bat"
+                            $vmDir      = Join-Path $rootDir "VM"
+                            $vmExePath  = Join-Path $vmDir "VMQueueAgent.exe"
+                            $vmAutoBat  = Join-Path $vmDir "install_autostart.bat"
+                            $vmCfgPath  = Join-Path $vmDir "config.ini"
+                            $pongsDir   = Join-Path $rootDir "queue\pongs"
+                            break
+                        }
+                    }
+                    if (Test-IsRealGbMacro $realMacro) { break }
+                }
+            }
+        } catch {}
+        if (Test-IsRealGbMacro $realMacro) { break }
+    }
+}
+
+# === AUTO-BOOTSTRAP STANDALONE (100% jalan mandiri walau folder VMwareBot belum ada di Host!) ===
+foreach ($d in @($rootDir, $scriptDir, $vmDir, $pongsDir)) {
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+}
+$needVmExe = $true
+if (Test-Path -LiteralPath $vmExePath) {
+    try {
+        $curSha = (Get-FileHash -LiteralPath $vmExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($curSha -eq $VM_AGENT_SHA) { $needVmExe = $false }
+    } catch {}
+}
+if ($needVmExe) {
+    Write-Host "[BOOTSTRAP] Mengunduh VMQueueAgent v3.9.11 ke $vmExePath..." -ForegroundColor Cyan
+    $tmpVmDl = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_vmq_" + [System.IO.Path]::GetRandomFileName() + ".exe")
+    try {
+        Invoke-WebRequest -Uri $VM_AGENT_URL -OutFile $tmpVmDl -UseBasicParsing -TimeoutSec 60
+        $gotSha = (Get-FileHash -LiteralPath $tmpVmDl -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($gotSha -ne $VM_AGENT_SHA) { throw "SHA256 VMQueueAgent tidak cocok ($gotSha)" }
+        [System.IO.File]::Copy($tmpVmDl, $vmExePath, $true)
+        Write-Host "  [OK] VMQueueAgent v3.9.11 siap (SHA256 valid)." -ForegroundColor Green
+    } finally {
+        Safe-DeleteFile $tmpVmDl
+    }
+}
+if (-not (Test-Path -LiteralPath $batInstall)) {
+    Write-Host "[BOOTSTRAP] Mengunduh 1_KLIK_INSTALL_VM.bat..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri "$HELPER_BASE/1_KLIK_INSTALL_VM.bat" -OutFile $batInstall -UseBasicParsing -TimeoutSec 30
+    Write-Host "  [OK] 1_KLIK_INSTALL_VM.bat tersimpan di $batInstall" -ForegroundColor Green
+}
+if (-not (Test-Path -LiteralPath $vmAutoBat)) {
+    Write-Host "[BOOTSTRAP] Mengunduh VM\install_autostart.bat..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri "$HELPER_BASE/install_autostart.bat" -OutFile $vmAutoBat -UseBasicParsing -TimeoutSec 30
+    Write-Host "  [OK] install_autostart.bat tersimpan di $vmAutoBat" -ForegroundColor Green
+}
+if (-not (Test-Path -LiteralPath $vmCfgPath)) {
+    $defaultVmCfg = @"
+[General]
+IdpwPath=C:\ID\idpw.txt
+QuickChangePath=C:\ID\QuickChange.txt
+QueueDir=auto
+PopupTitle=Message
+BatchSize=3
+PollIntervalMs=2000
+ResponsePollMs=1000
+ResponseTimeoutMs=60000
+ErrorRetryMs=15000
+EmptyStockRetryMs=60000
+DelayAfterOkBeforeResumeMs=1200
+ResumeKey=F3
+FocusMacroBeforeResume=true
+MacroWindowTitle=Macro Recorder
+ArchiveLastIdpw=true
+CleanQuickChange=true
+"@
+    [System.IO.File]::WriteAllText($vmCfgPath, $defaultVmCfg, $utf8NoBom)
+    Write-Host "  [OK] VM\config.ini dibuat otomatis." -ForegroundColor Green
 }
 
 # === ANTI-CORRUPTION GUARD v2.2 (100% ANTI TIMPA SCRIPT ASLI!) ===
@@ -382,30 +503,6 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
 New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
 [System.IO.File]::WriteAllBytes($vaultMacro, (Read-AllBytesShared $realMacro))
 $origSize = (Get-Item -LiteralPath $realMacro).Length
-
-# Kumpulkan seluruh VM yang sedang menyala (vmrun list + WMI fallback)
-$vmxSet = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
-$vms = @()
-$listOut = & $vmrun -T ws list 2>&1
-foreach ($line in $listOut) {
-    $t = ($line.ToString()).Trim()
-    if ($t -match '\.vmx$' -and (Test-Path -LiteralPath $t) -and $vmxSet.Add($t)) { $vms += $t }
-}
-try {
-    $wmiVms = Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue
-    foreach ($wp in $wmiVms) {
-        $cl = [string]$wp.CommandLine
-        if ($cl -match '"([^"]+\.vmx)"' -or $cl -match '([^\s"]+\.vmx)') {
-            $vp = $Matches[1]
-            if ((Test-Path -LiteralPath $vp) -and $vmxSet.Add($vp)) { $vms += $vp }
-        }
-    }
-} catch {}
-
-if ($vms.Count -eq 0) {
-    Write-Host "[ERROR] Tidak ada VM yang sedang menyala (0 VM)." -ForegroundColor Red
-    exit 1
-}
 
 # === AUTO-DETECT SHARED FOLDER GUEST NAME (FIX Documents-2 / Share / C\Users\...\Documents!) ===
 $guestSubpaths = Detect-GuestShareSubpaths -VmxList $vms -HostDocsDir $docsDir
