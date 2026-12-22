@@ -203,6 +203,128 @@ function Force-KillAndCleanSingleVmx([string]$VmxPath) {
     return $killed
 }
 
+function Apply-DirectKodeCleanupParallel {
+    param([string]$VmrunExe, [object[]]$Items)
+    $ok = 0; $fail = 0
+    if (-not $Items -or $Items.Count -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
+    $tmpRoot = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_fast_kode_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
+    New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+    $hostVbs = Join-Path $tmpRoot "pb_apply_kode.vbs"
+    $vbsSrc = @'
+On Error Resume Next
+Dim fso, rx, args, kodeName, rootFld, f, nm, lowNm, ext, skip, tsOut
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set args = WScript.Arguments
+kodeName = ""
+If args.Count >= 1 Then kodeName = Trim(args(0))
+If kodeName = "" Then WScript.Quit 2
+
+kodeName = Replace(kodeName, "/", " ")
+kodeName = Replace(kodeName, "\", " ")
+kodeName = Replace(kodeName, ":", " ")
+kodeName = Replace(kodeName, "*", " ")
+kodeName = Replace(kodeName, "?", " ")
+kodeName = Replace(kodeName, """", "")
+kodeName = Replace(kodeName, "<", " ")
+kodeName = Replace(kodeName, ">", " ")
+kodeName = Replace(kodeName, "|", " ")
+Do While InStr(kodeName, "  ") > 0
+  kodeName = Replace(kodeName, "  ", " ")
+Loop
+kodeName = Trim(kodeName)
+
+Set rx = New RegExp
+rx.IgnoreCase = True
+rx.Pattern = "(^|\s)(bundir|masmed|absen[0-9]*|playtime|ffa2?|tutor|bpr|ivos|gb|job|tb[0-9]*|public|publik|training|beginner|clan|vip|expert|glass|lbp|kode|code)(\s|$)|\bpw[0-9]{2,}\b|\bjp[0-9]+\b|\b(uxp|upn|joinn|dly[0-9]+|32r|mx[0-9]+|scb|inv|ops)\b"
+
+Dim delList(), delCnt, di
+delCnt = 0
+Set rootFld = fso.GetFolder("C:\")
+For Each f In rootFld.Files
+  skip = False
+  If (f.Attributes And 6) <> 0 Then skip = True
+  nm = f.Name : lowNm = LCase(nm) : ext = LCase(fso.GetExtensionName(nm))
+  If f.Size > 65536 Then skip = True
+  If lowNm = "bootmgr" Or lowNm = "bootnxt" Or lowNm = "bootsect.bak" Or lowNm = "pagefile.sys" Or lowNm = "hiberfil.sys" Or lowNm = "swapfile.sys" Or lowNm = "ntldr" Or lowNm = "idpw.txt" Or lowNm = "autoexec.bat" Or lowNm = "config.sys" Or lowNm = "io.sys" Or lowNm = "msdos.sys" Then skip = True
+  If ext = "exe" Or ext = "dll" Or ext = "sys" Or ext = "bat" Or ext = "cmd" Or ext = "ps1" Or ext = "vbs" Or ext = "lnk" Or ext = "ini" Or ext = "cfg" Or ext = "mcr" Or ext = "log" Or ext = "zip" Or ext = "rar" Or ext = "7z" Or ext = "bak" Or ext = "dat" Or ext = "bin" Or ext = "tmp" Or ext = "msi" Then skip = True
+  If Not skip Then
+    If rx.Test(nm) Or ext = "" Then
+      ReDim Preserve delList(delCnt)
+      delList(delCnt) = f.Path
+      delCnt = delCnt + 1
+    End If
+  End If
+Next
+
+For di = 0 To delCnt - 1
+  If fso.FileExists(delList(di)) Then
+    Set f = fso.GetFile(delList(di))
+    If (f.Attributes And 1) <> 0 Then f.Attributes = f.Attributes - 1
+    fso.DeleteFile delList(di), True
+  End If
+Next
+
+Set tsOut = fso.CreateTextFile("C:\" & kodeName, True)
+tsOut.WriteLine kodeName
+tsOut.Close
+'@
+    [System.IO.File]::WriteAllText($hostVbs, $vbsSrc, [System.Text.Encoding]::Default)
+
+    try {
+        for ($i = 0; $i -lt $Items.Count; $i += 6) {
+            $endIdx = [Math]::Min($i + 5, $Items.Count - 1)
+            $chunk = @($Items[$i..$endIdx])
+            $cJobs = @()
+            foreach ($it in $chunk) {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $VmrunExe
+                $psi.Arguments = "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($it.VmxPath)`" `"$hostVbs`" `"C:\Windows\Temp\_pb_apply_kode.vbs`""
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $pr = [System.Diagnostics.Process]::Start($psi)
+                $cJobs += [PSCustomObject]@{ Item = $it; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+            }
+            $copied = @()
+            foreach ($cj in $cJobs) {
+                $ex = $cj.Proc.WaitForExit(14000)
+                if (-not $ex) { try { $cj.Proc.Kill() } catch {} }
+                $ec = if ($ex) { $cj.Proc.ExitCode } else { -99 }
+                try { $cj.Proc.Dispose() } catch {}
+                if ($ec -eq 0) { $copied += $cj.Item } else { $fail++ }
+            }
+
+            $rJobs = @()
+            foreach ($it in $copied) {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $VmrunExe
+                $psi.Arguments = "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($it.VmxPath)`" `"C:\Windows\System32\cscript.exe`" //nologo `"C:\Windows\Temp\_pb_apply_kode.vbs`" `"$($it.NewCode)`""
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $pr = [System.Diagnostics.Process]::Start($psi)
+                $rJobs += [PSCustomObject]@{ Item = $it; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+            }
+            foreach ($rj in $rJobs) {
+                $ex = $rj.Proc.WaitForExit(14000)
+                if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
+                $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
+                try { $rj.Proc.Dispose() } catch {}
+                if ($ec -eq 0) {
+                    $ok++
+                    # Jika mode murni GANTI_KODE (tanpa ganti ID), kode C:\ sudah 100% beres -> hapus .batch agar tidak nunggu VMQueueAgent!
+                    if (-not $rj.Item.NeedBatchForId -and $rj.Item.BatchPath) {
+                        try { if ([System.IO.File]::Exists($rj.Item.BatchPath)) { [System.IO.File]::Delete($rj.Item.BatchPath) } } catch {}
+                    }
+                } else {
+                    $fail++
+                }
+            }
+        }
+    } finally {
+        try { if ([System.IO.Directory]::Exists($tmpRoot)) { [System.IO.Directory]::Delete($tmpRoot, $true) } } catch {}
+    }
+    return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
+}
+
 function Stop-VmsAllSafe {
     param([string]$VmrunExe, [string[]]$VmxList)
     $ok = 0; $fail = 0
@@ -527,7 +649,7 @@ try {
     $needsDynamicMatch = $false
     foreach ($rm in $roomsList) {
         $rt = ([string]$rm.roomTarget).Trim().ToUpperInvariant()
-        if ($rt -and $rt -notin @("ALL","SEMUA","*") -and $rt -notmatch '^ROOM\s*[1-4]$') {
+        if ($rt -and $rt -notin @("ALL","SEMUA","*") -and $rt -notmatch '^ROOM\s*[1-4](?:\b|\s|\()') {
             $needsDynamicMatch = $true
         }
     }
@@ -540,6 +662,7 @@ try {
     # 3. Cocokkan tiap room & tulis file .batch ke queue\batch_cmds
     Write-Output "[3/5] Menyusun & menulis file .batch ke queue\batch_cmds..."
     $writtenFiles = @()
+    $directKodeItems = New-Object 'System.Collections.Generic.List[object]'
     $targetRunningVmx = New-Object 'System.Collections.Generic.List[string]'
     $targetDeadVmx    = New-Object 'System.Collections.Generic.List[string]'
     $addedVmxSet      = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -571,14 +694,25 @@ try {
                 if (-not $v.IsRunning) { continue }
                 if (Test-IsTbVm $v) { $matchedTbs += $v } else { $matchedJobs += $v }
             }
-        } elseif ($rtUp -match '^ROOM\s*([1-4])$') {
+        } elseif ($rtUp -match '^ROOM\s*([1-4])(?:\b|\s|\()') {
             $rIdx = [int]$Matches[1]
             $minV = ($rIdx - 1) * 9 + 1
             $maxV = $rIdx * 9
+            $unnumberedTbs = @($catalog | Where-Object { (Test-IsTbVm $_) -and ($_.VmNum -lt 1 -or $_.VmNum -gt 45) -and ($_.DisplayName -notmatch '(?i)R[1-4]S\d+') } | Sort-Object VmxPath)
             foreach ($v in $catalog) {
-                if ($v.VmNum -ge $minV -and $v.VmNum -le $maxV) {
+                $vmRoom = 0
+                if ($v.DisplayName -match '(?i)\b(?:PC\d+)?R([1-4])S\d+\b') {
+                    $vmRoom = [int]$Matches[1]
+                } elseif ($v.VmNum -ge 1 -and $v.VmNum -le 45) {
+                    $vmRoom = [int][Math]::Ceiling($v.VmNum / 9.0)
+                }
+                if ($vmRoom -eq $rIdx) {
                     if (Test-IsTbVm $v) { $matchedTbs += $v } else { $matchedJobs += $v }
                 }
+            }
+            # Pasangkan VM bernama "TB" tanpa nomor (VmNum=9999) berdasarkan urutan folder/VmxPath ke Room $rIdx!
+            if ($matchedTbs.Count -eq 0 -and $unnumberedTbs.Count -ge $rIdx) {
+                $matchedTbs = @($unnumberedTbs[$rIdx - 1])
             }
             # Jika Room 1..4 belum punya 1 pun VM TB (mis. PC baru clone 1 kode semua spt PC BC 30),
             # otomatis promosikan slot ke-9 room tsb (VM 9 / 18 / 27 / 36) menjadi TB1 bila kodeTb diisi!
@@ -686,6 +820,9 @@ try {
             $fPath = Join-Path $batchDir $fName
             [System.IO.File]::WriteAllText($fPath, $sb.ToString(), $utf8NoBom)
             $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $jv.BaseName; Role = "JOB"; Room = $rtRaw }
+            if ($hasCdWork -and $jv.IsRunning) {
+                $directKodeItems.Add([PSCustomObject]@{ VmxPath = $jv.VmxPath; BaseName = $jv.BaseName; NewCode = $kodeJob; BatchPath = $fPath; NeedBatchForId = $hasIdWork })
+            }
 
             if ($addedVmxSet.Add($jv.VmxPath)) {
                 if ($jv.IsRunning) { $targetRunningVmx.Add($jv.VmxPath) } else { $targetDeadVmx.Add($jv.VmxPath) }
@@ -718,6 +855,9 @@ try {
             $fPath = Join-Path $batchDir $fName
             [System.IO.File]::WriteAllText($fPath, $sb.ToString(), $utf8NoBom)
             $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $tv.BaseName; Role = "TB"; Room = $rtRaw }
+            if ($hasTbCd -and $tv.IsRunning) {
+                $directKodeItems.Add([PSCustomObject]@{ VmxPath = $tv.VmxPath; BaseName = $tv.BaseName; NewCode = $kodeTb; BatchPath = $fPath; NeedBatchForId = $hasTbId })
+            }
 
             if ($addedVmxSet.Add($tv.VmxPath)) {
                 if ($tv.IsRunning) { $targetRunningVmx.Add($tv.VmxPath) } else { $targetDeadVmx.Add($tv.VmxPath) }
@@ -729,6 +869,15 @@ try {
         throw "Tidak ada VM yang cocok dengan room target pada PC ini! (Cek apakah snapshot/kode VM sesuai room target)."
     }
     Write-Output "      [OK] $($writtenFiles.Count) file .batch ditulis ($($targetRunningVmx.Count) VM nyala, $($targetDeadVmx.Count) VM mati)."
+
+    # 3B. Direct C:\ Kode Enforcer via Native VBScript (6 paralel):
+    #     - Jika C:\ belum ada file kode (0 file) -> langsung dibuatkan 1 file kode baru!
+    #     - Jika C:\ ada >1 file kode lama/duplikat -> hapus semua & sisakan tepat 1 kode baru!
+    if ($directKodeItems.Count -gt 0) {
+        Write-Output "[3B/5] Menulis & merapikan langsung file kode C:\ pada $($directKodeItems.Count) VM nyala (0 file -> buat baru, >1 file -> sisakan 1)..."
+        $dkRes = Apply-DirectKodeCleanupParallel -VmrunExe $vmrun -Items $directKodeItems.ToArray()
+        Write-Output "      [OK] Direct C:\ Kode selesai: $($dkRes.Ok)/$($directKodeItems.Count) VM langsung rapi tepat 1 kode (fallback .batch=$($dkRes.Fail))"
+    }
 
     # 4. METODE ANTI-SSD 100%: Matikan semua VM target dulu -> Timpa .mcr jika diminta -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
     $allTargetVmx = New-Object 'System.Collections.Generic.List[string]'
