@@ -58,11 +58,56 @@ $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa8077
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
 
-# Normalisasi URL Hub ke wss://.../ws/agent
+# Normalisasi URL Hub ke wss://.../ws/agent & simpan juga versi https:// untuk API
+$HubBaseHttp = $HubWsUrl.Trim().TrimEnd('/')
+if ($HubBaseHttp -match '^wss://') { $HubBaseHttp = $HubBaseHttp -replace '^wss://', 'https://' }
+elseif ($HubBaseHttp -match '^ws://') { $HubBaseHttp = $HubBaseHttp -replace '^ws://', 'http://' }
+$HubBaseHttp = ($HubBaseHttp -replace '/ws/agent.*$', '').TrimEnd('/')
+$HUB_SECRET_DEF = "50f189b187faec6ad5981c2f7f3bcd86"
+
 $HubWsUrl = $HubWsUrl.Trim().TrimEnd('/')
 if ($HubWsUrl -match '^https://') { $HubWsUrl = $HubWsUrl -replace '^https://', 'wss://' }
 elseif ($HubWsUrl -match '^http://') { $HubWsUrl = $HubWsUrl -replace '^http://', 'ws://' }
 if ($HubWsUrl -notmatch '/ws/agent(\?|$)') { $HubWsUrl = "$HubWsUrl/ws/agent" }
+
+function Get-LocalHwFingerprint {
+    $clean = {
+        param([string]$v, [bool]$isMac = $false)
+        if ([string]::IsNullOrWhiteSpace($v)) { return "" }
+        $s = $v.Trim()
+        if ($isMac) {
+            $m = ($s -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+            if ($m.Length -ne 12 -or $m -match '^0{12}$|^F{12}$') { return "" }
+            return $m
+        }
+        $s = ($s -replace '\s+', ' ').Trim().ToUpperInvariant()
+        if ($s.Length -lt 4) { return "" }
+        if ($s -match '^(NONE|N/A|NULL|UNKNOWN|DEFAULT(\s+STRING)?)$|TO\s+BE\s+FILLED|NOT\s+SPECIFIED|SYSTEM\s+SERIAL|BASE\s+BOARD|O\.?E\.?M\.?|^0+([-:]0+)*$|^F+([-:]F+)*$|^123456789|^00020003-0004-0005-0006-000700080009$') { return "" }
+        return $s
+    }
+    $uuid = ""; $mobo = ""; $mac = ""; $ssd = ""
+    try { $c = Get-CimInstance Win32_ComputerSystemProduct -EA SilentlyContinue | Select-Object -First 1; if ($c) { $uuid = & $clean ([string]$c.UUID) $false } } catch {}
+    try { $b = Get-CimInstance Win32_BaseBoard -EA SilentlyContinue | Select-Object -First 1; if ($b) { $mobo = & $clean ([string]$b.SerialNumber) $false } } catch {}
+    try {
+        $nics = @(Get-CimInstance Win32_NetworkAdapter -Filter "PhysicalAdapter=True" -EA SilentlyContinue |
+            Where-Object { $_.MACAddress -and ([string]$_.Name) -notmatch '(?i)VMware|Virtual|Hyper-V|TAP|VPN|Bluetooth|Loopback|WAN Miniport|Pseudo|WireGuard|Tailscale|ZeroTier' -and ([string]$_.PNPDeviceID) -notmatch '(?i)^(ROOT|SWD|BTH)\\' } |
+            Sort-Object @{ Expression = { if ([string]$_.PNPDeviceID -match '^PCI\\') { 0 } else { 1 } } }, DeviceID)
+        foreach ($n in $nics) { $cand = & $clean ([string]$n.MACAddress) $true; if ($cand) { $mac = $cand; break } }
+    } catch {}
+    try {
+        $disks = @(Get-CimInstance Win32_DiskDrive -EA SilentlyContinue |
+            Where-Object { ([string]$_.InterfaceType) -notmatch '(?i)USB' -and ([string]$_.PNPDeviceID) -notmatch '(?i)^USBSTOR' -and ([string]$_.MediaType) -notmatch '(?i)Removable' } |
+            Sort-Object Index)
+        foreach ($d in $disks) { $cand = & $clean ([string]$d.SerialNumber) $false; if ($cand) { $ssd = $cand; break } }
+    } catch {}
+    $seed = "$uuid|$mobo|$mac|$ssd"
+    $hash = ""
+    if ($seed.Replace("|", "").Length -ge 6) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = ([BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($seed))) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+    }
+    return [PSCustomObject]@{ biosUuid = $uuid; moboSerial = $mobo; lanMac = $mac; ssdSerial = $ssd; fpHash = $hash }
+}
 
 $SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
@@ -107,9 +152,31 @@ try {
 } catch {}
 Write-Host ""
 
+$localHwFp = Get-LocalHwFingerprint
 if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
     $defName = $env:COMPUTERNAME
-    if ($NoInteractive) {
+    $matchedOldName = ""
+    # Auto-Detect identitas PC lama via Sidik Jari Hardware Permanen (anti-duplikat pasca instal ulang Windows!)
+    if ($localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
+        try {
+            $lkBody = @{
+                action     = "lookup"
+                biosUuid   = $localHwFp.biosUuid
+                moboSerial = $localHwFp.moboSerial
+                lanMac     = $localHwFp.lanMac
+                ssdSerial  = $localHwFp.ssdSerial
+                fpHash     = $localHwFp.fpHash
+            } | ConvertTo-Json -Compress
+            $lkResp = Invoke-RestMethod -Uri "$HubBaseHttp/api/agent/identify" -Method Post -Headers @{ "x-hub-secret" = $HUB_SECRET_DEF } -ContentType "application/json; charset=utf-8" -Body $lkBody -TimeoutSec 10
+            if ($lkResp -and $lkResp.ok -and $lkResp.matched -and $lkResp.pcName) {
+                $matchedOldName = ([string]$lkResp.pcName).Trim()
+                Write-Host "  [AUTO-IDENTITY] Sidik jari hardware dikenali sebagai '$matchedOldName' (via $($lkResp.matchedBy))!" -ForegroundColor Green
+                Write-Host "                  Identitas lama otomatis dipakai kembali agar TIDAK numpuk/ganda di Dashboard." -ForegroundColor Cyan
+            }
+        } catch {}
+    }
+    if ($matchedOldName) { $defName = $matchedOldName }
+    if ($NoInteractive -or $FullAuto) {
         $PcName = $defName
     } else {
         $inp = Read-Host "Masukkan Nama PC (sesuai daftar armada / Google Sheet, ENTER untuk pakai '$defName')"
@@ -501,6 +568,25 @@ AutoCheckPbUpdateMinutes=0
     }
 }
 if ([string]::IsNullOrWhiteSpace($PcName)) { $PcName = $env:COMPUTERNAME }
+
+# Daftarkan Sidik Jari Hardware Permanen ("KTP Fisik PC") ke Hub agar tahan instal ulang 100%!
+if ($localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
+    try {
+        $regBody = @{
+            action     = "register"
+            pcName     = $PcName
+            biosUuid   = $localHwFp.biosUuid
+            moboSerial = $localHwFp.moboSerial
+            lanMac     = $localHwFp.lanMac
+            ssdSerial  = $localHwFp.ssdSerial
+            fpHash     = $localHwFp.fpHash
+        } | ConvertTo-Json -Compress
+        $regResp = Invoke-RestMethod -Uri "$HubBaseHttp/api/agent/identify" -Method Post -Headers @{ "x-hub-secret" = $HUB_SECRET_DEF } -ContentType "application/json; charset=utf-8" -Body $regBody -TimeoutSec 10
+        if ($regResp -and $regResp.ok) {
+            Write-Host "  [KTP FISIK]  : Sidik jari hardware '$PcName' terekam di Hub (MAC=$($localHwFp.lanMac) | anti-duplikat pasca instal ulang)." -ForegroundColor Green
+        }
+    } catch {}
+}
 
 # Baca WebAppUrl & SecretToken dari config.ini lalu bersihkan antrean sisa FORCE_UPDATE_NOW (Anti-Downgrade!)
 $webAppUrl = ""; $secretToken = ""
