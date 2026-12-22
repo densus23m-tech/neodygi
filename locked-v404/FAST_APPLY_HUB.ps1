@@ -382,6 +382,29 @@ function Stop-VmsAllSafe {
     return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
 }
 
+function Test-VmxIsAlive([string]$VmxPath) {
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+            if ([string]$p.CommandLine -and ([string]$p.CommandLine).IndexOf($VmxPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return $true
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Clear-DeadVmxLocksOnly([string]$VmxPath) {
+    if (Test-VmxIsAlive $VmxPath) { return }
+    try {
+        $vDir = Split-Path -Parent $VmxPath
+        if ($vDir -and (Test-Path -LiteralPath $vDir)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -EA SilentlyContinue } catch {}
+            }
+        }
+    } catch {}
+}
+
 function Start-VmsStagedAntiSsd {
     param(
         [string]$VmrunExe,
@@ -389,14 +412,16 @@ function Start-VmsStagedAntiSsd {
         [int]$WaveSize = 9,
         [int]$WaveDelaySec = 35,
         [int]$StaggerMs = 2500,
-        [string]$ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)"
+        [string]$ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)",
+        [int]$StartTimeoutMs = 45000
     )
     $sorted = @($VmxList | Sort-Object { Get-VmxSortOrder $_ }, { $_ })
     $total = $sorted.Count
     if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
     $totalWaves = [int][Math]::Ceiling($total / [double]$WaveSize)
-    Write-Output "      [ANTI-SSD 2/2] Menyalakan $total VM bertahap ($ModeLabel | $totalWaves gelombang | jeda antar gelombang=${WaveDelaySec}s, nogui)..."
+    Write-Output "      [ANTI-SSD 2/2] Menyalakan $total VM bertahap ($ModeLabel | $totalWaves gelombang | jeda=${WaveDelaySec}s | timeout=$([int]($StartTimeoutMs/1000))s, nogui)..."
     $ok = 0; $fail = 0
+    $failedList = New-Object 'System.Collections.Generic.List[object]'
     for ($w = 0; $w -lt $totalWaves; $w++) {
         $startIdx = $w * $WaveSize
         $endIdx = [Math]::Min($startIdx + $WaveSize - 1, $total - 1)
@@ -404,8 +429,9 @@ function Start-VmsStagedAntiSsd {
         $waveNum = $w + 1
         Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1))..."
         foreach ($vmx in $wave) {
-            $started = $false
+            $started = $false; $lastErr = ""
             for ($try = 1; $try -le 2; $try++) {
+                if (Test-VmxIsAlive $vmx) { $started = $true; break }
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $VmrunExe
                 $psi.Arguments = "-T ws start `"$vmx`" nogui"
@@ -413,18 +439,29 @@ function Start-VmsStagedAntiSsd {
                 $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-                $ex = $p.WaitForExit(20000)
+                $ex = $p.WaitForExit($StartTimeoutMs)
                 if (-not $ex) { try { $p.Kill() } catch {} }
-                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($StartTimeoutMs/1000))s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') {
                     $started = $true; break
                 }
-                if ($try -eq 1) { Start-Sleep -Milliseconds 2500 }
+                Start-Sleep -Milliseconds 1200
+                if (Test-VmxIsAlive $vmx) { $started = $true; break }
+                $lastErr = ($out -replace '\r?\n', ' ').Trim()
+                if ($try -eq 1) { Start-Sleep -Milliseconds 4000 }
             }
-            if ($started) { $ok++ } else { $fail++; Write-Output "      [WARN] Start gagal: $([System.IO.Path]::GetFileNameWithoutExtension($vmx))" }
-            Start-Sleep -Milliseconds $StaggerMs
+            if ($started) {
+                $ok++
+            } else {
+                $fail++
+                $nm = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
+                $failedList.Add([PSCustomObject]@{ Vmx = $vmx; Name = $nm; Err = $lastErr })
+                Write-Output "      [WARN] Start tunda/gagal sementara: $nm ($lastErr)"
+            }
+            $effStagger = if ($ok -ge 24) { $StaggerMs + 1500 } else { $StaggerMs }
+            Start-Sleep -Milliseconds $effStagger
         }
         Write-Output "      [GELOMBANG $waveNum/$totalWaves SELESAI] Total menyala: $ok/$total VM (gagal=$fail)"
         if ($waveNum -lt $totalWaves) {
@@ -433,6 +470,45 @@ function Start-VmsStagedAntiSsd {
                 $step = [Math]::Min(10, $rem)
                 Start-Sleep -Seconds $step
             }
+        }
+    }
+
+    if ($failedList.Count -gt 0) {
+        $pending = @($failedList)
+        for ($round = 1; $round -le 2 -and $pending.Count -gt 0; $round++) {
+            Write-Output "      [RETRY SWEEP #$round] Menunggu 18 detik agar RAM/VMAuthd reda -> menyalakan ulang $($pending.Count) VM..."
+            Start-Sleep -Seconds 18
+            $stillFail = @()
+            foreach ($fi in $pending) {
+                if (Test-VmxIsAlive $fi.Vmx) {
+                    $ok++; $fail = [Math]::Max(0, $fail - 1)
+                    Write-Output "      [OK RETRY] $($fi.Name) sudah menyala!"
+                    continue
+                }
+                Clear-DeadVmxLocksOnly $fi.Vmx
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $VmrunExe
+                $psi.Arguments = "-T ws start `"$($fi.Vmx)`" nogui"
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+                $ex = $p.WaitForExit($StartTimeoutMs)
+                if (-not $ex) { try { $p.Kill() } catch {} }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($StartTimeoutMs/1000))s" }
+                $ec = if ($ex) { $p.ExitCode } else { -99 }
+                try { $p.Dispose() } catch {}
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (Test-VmxIsAlive $fi.Vmx)) {
+                    $ok++; $fail = [Math]::Max(0, $fail - 1)
+                    Write-Output "      [OK RETRY] $($fi.Name) berhasil menyala ($ok/$total VM)!"
+                } else {
+                    $errClean = ($out -replace '\r?\n', ' ').Trim()
+                    $stillFail += [PSCustomObject]@{ Vmx = $fi.Vmx; Name = $fi.Name; Err = $errClean }
+                    Write-Output "      [WARN RETRY #$round] $($fi.Name) masih gagal: $errClean"
+                }
+                Start-Sleep -Seconds 5
+            }
+            $pending = $stillFail
         }
     }
     return [PSCustomObject]@{ Ok = $ok; Fail = $fail }

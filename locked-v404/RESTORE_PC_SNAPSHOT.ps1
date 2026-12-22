@@ -767,39 +767,104 @@ if ($RestartVms -eq 1) {
         }
     }
 
-    # Phase B: Staged wave start (nogui, preserves Small Thumbnails!)
+    # Phase B: Staged wave start (nogui, preserves Small Thumbnails, 45s timeout + auto-sweep retry!)
+    $testAlive = {
+        param([string]$VmxPath)
+        try {
+            foreach ($pr0 in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+                if ([string]$pr0.CommandLine -and ([string]$pr0.CommandLine).IndexOf($VmxPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+            }
+        } catch {}
+        return $false
+    }
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
     $stOk = 0; $stFail = 0
+    $failedStart = New-Object 'System.Collections.Generic.List[object]'
     for ($w = 0; $w -lt $totalWaves; $w++) {
         $startIdx = $w * $waveSize
         $endIdx = [Math]::Min($startIdx + $waveSize - 1, $vmxTargets.Count - 1)
         $wave = @($vmxTargets[$startIdx..$endIdx])
         $waveNum = $w + 1
-        Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1))..."
+        Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1), timeout 45s)..."
         foreach ($vx in $wave) {
-            $started = $false
+            $started = $false; $lastErr = ""
             for ($try = 1; $try -le 2; $try++) {
+                if (& $testAlive $vx) { $started = $true; break }
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $vmrun
                 $psi.Arguments = "-T ws start `"$vx`" nogui"
                 $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-                $ex = $p.WaitForExit(20000)
+                $ex = $p.WaitForExit(45000)
                 if (-not $ex) { try { $p.Kill() } catch {} }
-                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') { $started = $true; break }
-                if ($try -eq 1) { Start-Sleep -Milliseconds 2500 }
+                Start-Sleep -Milliseconds 1200
+                if (& $testAlive $vx) { $started = $true; break }
+                $lastErr = ($out -replace '\r?\n', ' ').Trim()
+                if ($try -eq 1) { Start-Sleep -Milliseconds 4000 }
             }
-            if ($started) { $stOk++ } else { $stFail++ }
-            Start-Sleep -Milliseconds 2500
+            if ($started) {
+                $stOk++
+            } else {
+                $stFail++
+                $nm = [System.IO.Path]::GetFileNameWithoutExtension($vx)
+                $failedStart.Add([PSCustomObject]@{ Vmx = $vx; Name = $nm; Err = $lastErr })
+                Write-Output "      [WARN] Start tunda/gagal sementara: $nm ($lastErr)"
+            }
+            Start-Sleep -Milliseconds $(if ($stOk -ge 24) { 4000 } else { 2500 })
         }
         Write-Output "      [GELOMBANG $waveNum/$totalWaves SELESAI] Total menyala: $stOk/$($vmxTargets.Count) VM (gagal=$stFail)"
         if ($waveNum -lt $totalWaves) {
             Write-Output "      [JEDA ANTI-SSD] Menunggu ${waveDelaySec} detik sebelum Gelombang $($waveNum + 1)..."
             for ($rem = $waveDelaySec; $rem -gt 0; $rem -= 10) { Start-Sleep -Seconds ([Math]::Min(10, $rem)) }
+        }
+    }
+    if ($failedStart.Count -gt 0) {
+        $pending = @($failedStart)
+        for ($round = 1; $round -le 2 -and $pending.Count -gt 0; $round++) {
+            Write-Output "      [RETRY SWEEP #$round] Menunggu 18 detik agar RAM/VMAuthd reda -> menyalakan ulang $($pending.Count) VM..."
+            Start-Sleep -Seconds 18
+            $stillFail = @()
+            foreach ($fi in $pending) {
+                if (& $testAlive $fi.Vmx) {
+                    $stOk++; $stFail = [Math]::Max(0, $stFail - 1)
+                    Write-Output "      [OK RETRY] $($fi.Name) sudah menyala!"
+                    continue
+                }
+                try {
+                    $vd = Split-Path -Parent $fi.Vmx
+                    if ($vd -and (Test-Path -LiteralPath $vd)) {
+                        foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                            Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                        }
+                    }
+                } catch {}
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $vmrun
+                $psi.Arguments = "-T ws start `"$($fi.Vmx)`" nogui"
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+                $ex = $p.WaitForExit(45000)
+                if (-not $ex) { try { $p.Kill() } catch {} }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
+                $ec = if ($ex) { $p.ExitCode } else { -99 }
+                try { $p.Dispose() } catch {}
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $fi.Vmx)) {
+                    $stOk++; $stFail = [Math]::Max(0, $stFail - 1)
+                    Write-Output "      [OK RETRY] $($fi.Name) berhasil menyala ($stOk/$($vmxTargets.Count) VM)!"
+                } else {
+                    $errClean = ($out -replace '\r?\n', ' ').Trim()
+                    $stillFail += [PSCustomObject]@{ Vmx = $fi.Vmx; Name = $fi.Name; Err = $errClean }
+                    Write-Output "      [WARN RETRY #$round] $($fi.Name) masih gagal: $errClean"
+                }
+                Start-Sleep -Seconds 5
+            }
+            $pending = $stillFail
         }
     }
 } else {
