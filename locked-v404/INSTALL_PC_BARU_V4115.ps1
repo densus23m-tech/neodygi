@@ -398,7 +398,8 @@ $helpers = @(
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
     @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  },
-    @{ Names = @("FORCE_STOP_CLEAN_VMS.ps1");       Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9dac367d72021a36b145c0cca09207254899d82e/locked-v404/FORCE_STOP_CLEAN_VMS.ps1"; Dest = (Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"); Online = $true }
+    @{ Names = @("FORCE_STOP_CLEAN_VMS.ps1");       Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9dac367d72021a36b145c0cca09207254899d82e/locked-v404/FORCE_STOP_CLEAN_VMS.ps1"; Dest = (Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"); Online = $true },
+    @{ Names = @("BACKUP_PC_SNAPSHOT.ps1");         Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ebf434e737a052851a0bb6b4a1648b74b509420a/locked-v404/BACKUP_PC_SNAPSHOT.ps1";  Dest = (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1");   Online = $true }
 )
 foreach ($h in $helpers) {
     if ($h.Online) {
@@ -407,9 +408,24 @@ foreach ($h in $helpers) {
         $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
     }
 }
-Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 + Force Stop & Clear VM tersimpan lokal." -ForegroundColor Green
+Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 + Force Stop + Backup Hybrid v2.0 tersimpan lokal." -ForegroundColor Green
 
-# Buat tombol klik langsung di Host (Documents\VMwareBot & Desktop): MATIKAN_SEMUA_VM_BERSIH.bat (tanpa harus MT!)
+# Kumpulkan folder Desktop yang terlihat oleh operator (termasuk user pemilik explorer.exe jika jalan sebagai Administrator)
+$desktopTargets = New-Object 'System.Collections.Generic.List[string]'
+$seenDeskSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+try {
+    foreach ($exp in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue)) {
+        $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -EA SilentlyContinue
+        if ($own -and $own.User) {
+            $ed = Join-Path (Join-Path "C:\Users" ([string]$own.User)) "Desktop"
+            if ((Test-Path -LiteralPath $ed) -and $seenDeskSet.Add($ed)) { $desktopTargets.Add($ed) }
+        }
+    }
+} catch {}
+$deskDir = [Environment]::GetFolderPath("Desktop")
+if ($deskDir -and (Test-Path -LiteralPath $deskDir) -and $seenDeskSet.Add($deskDir)) { $desktopTargets.Add($deskDir) }
+
+# Buat tombol klik langsung di Host (Documents\VMwareBot & Desktop): MATIKAN_SEMUA_VM_BERSIH.bat + BACKUP_PC_1KLIK.bat
 try {
     $forceStopPs1 = Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"
     $stopBatBody = @"
@@ -429,11 +445,31 @@ pause
 "@
     $utf8NoBomBat = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText((Join-Path $BOT_ROOT "MATIKAN_SEMUA_VM_BERSIH.bat"), $stopBatBody, $utf8NoBomBat)
-    $deskDir = [Environment]::GetFolderPath("Desktop")
-    if ($deskDir -and (Test-Path -LiteralPath $deskDir)) {
-        [System.IO.File]::WriteAllText((Join-Path $deskDir "MATIKAN_SEMUA_VM_BERSIH.bat"), $stopBatBody, $utf8NoBomBat)
+    foreach ($dd in $desktopTargets) {
+        [System.IO.File]::WriteAllText((Join-Path $dd "MATIKAN_SEMUA_VM_BERSIH.bat"), $stopBatBody, $utf8NoBomBat)
     }
-    Write-Host "  [OK] Tombol Host 'MATIKAN_SEMUA_VM_BERSIH.bat' terpasang di Desktop & Documents\VMwareBot." -ForegroundColor Green
+
+    $backupPs1 = Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1"
+    $backupBatBody = @"
+@echo off
+title 1-KLIK BACKUP PC (VM NYALA / MATI -> DASHBOARD + NOTICE)
+net session >nul 2>&1
+if %errorLevel% neq 0 (
+    powershell -NoProfile -Command "Start-Process '%~f0' -Verb RunAs"
+    exit /b
+)
+echo ============================================================================
+echo   1-KLIK BACKUP PC (OTOMATIS VM NYALA ^& MATI -^> DASHBOARD + POPUP NOTICE)
+echo ============================================================================
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; `$dst='$backupPs1'; `$tmp=Join-Path ([System.IO.Path]::GetFullPath(`$env:TEMP)) 'PB_BAK_1KLIK.ps1'; try { `$u=('$HubBaseHttp/install/raw/backup?t=' + ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())); Invoke-WebRequest -Uri `$u -OutFile `$tmp -UseBasicParsing -TimeoutSec 12; if ((Get-Item -LiteralPath `$tmp).Length -gt 2000) { `$dDir=Split-Path -Parent `$dst; if (`$dDir -and -not (Test-Path -LiteralPath `$dDir)) { New-Item -ItemType Directory -Path `$dDir -Force | Out-Null }; Copy-Item -LiteralPath `$tmp -Destination `$dst -Force -EA SilentlyContinue; `$run=`$tmp } else { `$run=`$dst } } catch { `$run=`$dst }; if (Test-Path -LiteralPath `$run) { & `$run -Note '1-Klik Backup Desktop' -HubHttpUrl '$HubBaseHttp' -ShowNotice } else { Write-Host '[ERROR] File backup tidak ditemukan dan tidak ada koneksi server!' -ForegroundColor Red }; try { if ([System.IO.File]::Exists(`$tmp)) { [System.IO.File]::Delete(`$tmp) } } catch {}"
+echo.
+pause
+"@
+    [System.IO.File]::WriteAllText((Join-Path $BOT_ROOT "BACKUP_PC_1KLIK.bat"), $backupBatBody, $utf8NoBomBat)
+    foreach ($dd in $desktopTargets) {
+        [System.IO.File]::WriteAllText((Join-Path $dd "BACKUP_PC_1KLIK.bat"), $backupBatBody, $utf8NoBomBat)
+    }
+    Write-Host "  [OK] Tools Desktop terpasang: 'BACKUP_PC_1KLIK.bat' & 'MATIKAN_SEMUA_VM_BERSIH.bat' (Desktop & Documents\VMwareBot)." -ForegroundColor Green
 } catch {}
 
 # === [3/6] Hentikan Host/Watchdog lama & Pasang Binary Baru (0% sentuh VM) ===
@@ -868,6 +904,7 @@ Write-Host "  [ALL-IN-ONE SELESAI & BERSIH!] PC '$PcName' SIAP OPERASI!" -Foregr
 Write-Host "  - HostSheetBridge v4.1.20 : $(if($hpEnd){'HIDUP (PID='+$hpEnd.Id+')'}else{'OFF'}) -> Live di pb.kasirdygi.xyz" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : $(if($wpEnd){'HIDUP (PID='+$wpEnd.Id+')'}else{'OFF'})" -ForegroundColor Green
 Write-Host "  - VM Menyala Sekarang     : $vmEnd VM" -ForegroundColor Green
+Write-Host "  - Tools 1-Klik di Desktop : BACKUP_PC_1KLIK.bat & MATIKAN_SEMUA_VM_BERSIH.bat" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
 
