@@ -341,25 +341,61 @@ If doIdpw = 1 And fso.FileExists("C:\Windows\Temp\_restore_idpw.txt") Then
 End If
 
 If doKode = 1 And kodeName <> "" Then
+  ' Bersihkan karakter ilegal nama file Windows jika ada
+  kodeName = Replace(kodeName, "/", " ")
+  kodeName = Replace(kodeName, "\", " ")
+  kodeName = Replace(kodeName, ":", " ")
+  kodeName = Replace(kodeName, "*", " ")
+  kodeName = Replace(kodeName, "?", " ")
+  kodeName = Replace(kodeName, """", "")
+  kodeName = Replace(kodeName, "<", " ")
+  kodeName = Replace(kodeName, ">", " ")
+  kodeName = Replace(kodeName, "|", " ")
+  Do While InStr(kodeName, "  ") > 0
+    kodeName = Replace(kodeName, "  ", " ")
+  Loop
+  kodeName = Trim(kodeName)
+
+  ' 1) Kumpulkan dulu SEMUA file kode lama di C:\ (aman: jangan hapus sambil iterasi For Each!)
+  '    Menangkap file kode berpola PB maupun file tanpa ekstensi (bukan file sistem Windows)
   Set rx = New RegExp
   rx.IgnoreCase = True
-  rx.Pattern = "(^|\s)(bundir|masmed|absen[0-9]*|playtime|ffa2?|tutor|bpr|ivos|gb)(\s|$)|\bpw[0-9]{2,}\b|\bjp[0-9]+\b|\b(uxp|upn|joinn|tb1|tb2)\b"
+  rx.Pattern = "(^|\s)(bundir|masmed|absen[0-9]*|playtime|ffa2?|tutor|bpr|ivos|gb|job|tb[0-9]*|public|publik|training|beginner|clan|vip|expert|glass|lbp|kode|code)(\s|$)|\bpw[0-9]{2,}\b|\bjp[0-9]+\b|\b(uxp|upn|joinn|dly[0-9]+|32r|mx[0-9]+|scb|inv|ops)\b"
+
+  Dim delList(), delCnt, di
+  delCnt = 0
   Set rootFld = fso.GetFolder("C:\")
   For Each f In rootFld.Files
     skip = False
+    ' Skip Hidden (2) atau System (4)
     If (f.Attributes And 6) <> 0 Then skip = True
     nm = f.Name : lowNm = LCase(nm) : ext = LCase(fso.GetExtensionName(nm))
     If f.Size > 65536 Then skip = True
-    If lowNm = "bootmgr" Or lowNm = "bootnxt" Or lowNm = "pagefile.sys" Or lowNm = "hiberfil.sys" Or lowNm = "swapfile.sys" Or lowNm = "ntldr" Or lowNm = "idpw.txt" Then skip = True
+    If lowNm = "bootmgr" Or lowNm = "bootnxt" Or lowNm = "bootsect.bak" Or lowNm = "pagefile.sys" Or lowNm = "hiberfil.sys" Or lowNm = "swapfile.sys" Or lowNm = "ntldr" Or lowNm = "idpw.txt" Or lowNm = "autoexec.bat" Or lowNm = "config.sys" Or lowNm = "io.sys" Or lowNm = "msdos.sys" Then skip = True
     If ext = "exe" Or ext = "dll" Or ext = "sys" Or ext = "bat" Or ext = "cmd" Or ext = "ps1" Or ext = "vbs" Or ext = "lnk" Or ext = "ini" Or ext = "cfg" Or ext = "mcr" Or ext = "log" Or ext = "zip" Or ext = "rar" Or ext = "7z" Or ext = "bak" Or ext = "dat" Or ext = "bin" Or ext = "tmp" Or ext = "msi" Then skip = True
     If Not skip Then
-      If rx.Test(nm) Then fso.DeleteFile f.Path, True
+      If rx.Test(nm) Or ext = "" Then
+        ReDim Preserve delList(delCnt)
+        delList(delCnt) = f.Path
+        delCnt = delCnt + 1
+      End If
     End If
   Next
+
+  ' 2) Hapus semua file kode lama/ganda (termasuk jika ReadOnly) -> dijamin sisa 0 sebelum tulis kode baru!
+  For di = 0 To delCnt - 1
+    If fso.FileExists(delList(di)) Then
+      Set f = fso.GetFile(delList(di))
+      If (f.Attributes And 1) <> 0 Then f.Attributes = f.Attributes - 1
+      fso.DeleteFile delList(di), True
+    End If
+  Next
+
+  ' 3) Buat TEPAT 1 file kode restore di C:\ (baik awalnya 0 file, 1 file, maupun >1 file!)
   Set tsOut = fso.CreateTextFile("C:\" & kodeName, True)
   tsOut.WriteLine kodeName
   tsOut.Close
-  logTxt = logTxt & "KODE=OK (" & kodeName & ")" & vbCrLf
+  logTxt = logTxt & "KODE=OK (cleaned=" & delCnt & ", active=" & kodeName & ")" & vbCrLf
 End If
 
 Set tsOut = fso.CreateTextFile("C:\VMQueueAgent\restore_ok.log", True)
