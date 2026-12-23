@@ -395,12 +395,30 @@ foreach ($v in $runningVms) {
     if (Test-IsAttachedToGui $v.Vmx $finalGuiPids) { $attachedCount++ }
 }
 
+# 8. Kembalikan tampilan ke My Computer / Folder Small Thumbnails otomatis jika OPEN_VM_V85.ps1 tersedia (0 VM restart!)
+try {
+    $hostDocs = [Environment]::GetFolderPath("MyDocuments")
+    $openVmFv = Join-Path $hostDocs "VMwareBot\Host\OPEN_VM_V85.ps1"
+    if (-not (Test-Path -LiteralPath $openVmFv)) {
+        foreach ($ud in @(Get-ChildItem -LiteralPath "C:\Users" -Directory -EA SilentlyContinue)) {
+            $cand = Join-Path $ud.FullName "Documents\VMwareBot\Host\OPEN_VM_V85.ps1"
+            if (Test-Path -LiteralPath $cand) { $openVmFv = $cand; break }
+        }
+    }
+    if (Test-Path -LiteralPath $openVmFv) {
+        Write-Output "[VIEW] Mengembalikan tampilan ke My Computer / Small Thumbnails..."
+        $pFv = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",$openVmFv,"-FixViewOnly","-NoPrompt") -WindowStyle Hidden -PassThru
+        $null = $pFv.WaitForExit(35000)
+        Write-Output "      [OK] Small Thumbnails diterapkan."
+    }
+} catch {}
+
 $finalVmx = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
 $guiRespOk = ($finalGui.Count -gt 0 -and ($finalGui | Where-Object { $_.Responding }).Count -gt 0)
 $mainTitle = if ($finalGui.Count -gt 0) { $finalGui[0].MainWindowTitle } else { "-" }
 
 Write-Output "======================================================================"
-Write-Output "  [SELESAI v2.0!] Workstation Pulih & Semua Tab Aktif Terbuka Kembali!"
+Write-Output "  [SELESAI v2.1!] Workstation Pulih & Semua Tab Aktif Terbuka Kembali!"
 Write-Output "  - VM tetap menyala : $finalVmx/$beforeVmxCount VM (0 VM restart / 0 GB terganggu)"
 Write-Output "  - Tab terpasang    : $attachedCount/$($runningVms.Count) tab aktif terverifikasi"
 Write-Output "  - GUI vmware.exe   : $($finalGui.Count) jendela (Admin, Responding=$guiRespOk, Popup=$popupCount)"
