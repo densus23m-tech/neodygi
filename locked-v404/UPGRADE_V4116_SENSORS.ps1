@@ -8,8 +8,8 @@
       4. Atomically swaps HostSheetBridge.exe -> v4.1.21 & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/HostSheetBridge_v4121.exe",
-    [string]$ExeSha256 = "4bc84ba5fd760aeb8fb459c8f388a1700b41b785efaf8601ab2b1e5b569d6ab3",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4a46859f8fe2f383b6dba5db8539089168c2bc4a/locked-v404/HostSheetBridge_v4122.exe",
+    [string]$ExeSha256 = "c9c110a887181495382c1ed65cf63f123a92c9268ff0b65ef8ced9705e478d91",
     [string]$VmAgentUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/VMQueueAgent_v3912.exe",
     [string]$VmAgentSha256 = "d502af7ff0a47dd72ad0d4d938075ba5200361b06c3402eab19ac11953cf1aa3",
     [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
@@ -38,7 +38,7 @@ function Download-FileSafe([string]$url, [string]$dst, [int]$timeoutMs = 60000) 
 }
 
 try {
-    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.21 + VMQUEUEAGENT v3.9.12 (CB AUTO-FIX + ZERO VM RESTART) ==="
+    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.22 + VMQUEUEAGENT v3.9.12 (CB AUTO-FIX GUI + ZERO VM RESTART) ==="
 
     # Locate active HostSheetBridge.exe directory
     $hostExe = ""
@@ -169,7 +169,7 @@ try {
         }
     }
 
-    if ($vmrun -and $runningVmx.Count -gt 0 -and (Test-Path -LiteralPath $vmSharedExe)) {
+    if ($needDlVm -and $vmrun -and $runningVmx.Count -gt 0 -and (Test-Path -LiteralPath $vmSharedExe)) {
         Write-Output "      [LIVE PUSH] Memperbarui VMQueueAgent v3.9.12 ke $($runningVmx.Count) VM aktif (6 paralel, 0 VM restart)..."
         $tmpSwapVmBat = Join-Path $fullTemp ("pb_push_vm3912_" + (Get-Date -Format "HHmmss") + ".bat")
         $swapVmBody = @(
@@ -252,23 +252,23 @@ try {
         }
         Write-Output "      [OK] Live Push VMQueueAgent v3.9.12 selesai: $vmPushOk/$($runningVmx.Count) VM aktif terupdate (0 VM restart; sisa VM auto-update saat boot/tiap 15 mnt via Shared Folder)."
     } else {
-        Write-Output "      [INFO] 0 VM menyala saat ini — VM\VMQueueAgent.exe di Shared Folder sudah v3.9.12 (otomatis auto-update saat VM menyala)."
+        Write-Output "      [INFO] Skip Live Push VMQueueAgent (sudah v3.9.12 atau 0 VM menyala)."
     }
 
-    # STEP 4: Download & verify HostSheetBridge_v4121.exe
-    Write-Output "[4/5] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4121.exe..."
-    $tmpExe = $hostExe + ".v4121_new"
+    # STEP 4: Download & verify HostSheetBridge_v4122.exe
+    Write-Output "[4/5] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4122.exe..."
+    $tmpExe = $hostExe + ".v4122_new"
     Download-FileSafe $ExeUrl $tmpExe
     $actExeSha = Get-Sha256Lower $tmpExe
     if ($ExeSha256 -and $actExeSha -ne $ExeSha256.Trim().ToLowerInvariant()) {
         try { [System.IO.File]::Delete($tmpExe) } catch {}
-        throw "SHA256 HostSheetBridge_v4121.exe tidak cocok! Actual=$actExeSha"
+        throw "SHA256 HostSheetBridge_v4122.exe tidak cocok! Actual=$actExeSha"
     }
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
-    # STEP 5: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.21 (0 VM restarts!)
-    Write-Output "[5/5] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.21 dalam 3 detik (0 VM tersentuh)..."
-    $batPath = Join-Path $fullTemp ("pb_swap_v4121_" + (Get-Date -Format "HHmmss") + ".cmd")
+    # STEP 5: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.22 (0 VM restarts!)
+    Write-Output "[5/5] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.22 dalam 3 detik (0 VM tersentuh)..."
+    $batPath = Join-Path $fullTemp ("pb_swap_v4122_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
         "ping -n 4 127.0.0.1 >nul",
@@ -298,7 +298,7 @@ try {
         Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
     }
 
-    Write-Output "=== UPGRADE v4.1.21 + VMQueueAgent v3.9.12 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.22 + VMQueueAgent v3.9.12 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {
