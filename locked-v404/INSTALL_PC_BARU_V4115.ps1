@@ -39,8 +39,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "afe1df447c3854728c70c485f1bc1ceab32fd0c2d1dd5eb07e89a1b9c708974e"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/HostSheetBridge_v4124.exe"
+$HOST_SHA  = "7b8d98e811f30ffdbd4234da8b1e7e595976491c17938054e34c909e9a6fdc1c"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/384a829a0a325dfbe3d783598e3e803ad01db2c1/locked-v404/HostSheetBridge_v4125.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"

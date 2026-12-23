@@ -1,15 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    UPGRADE_V4116_SENSORS.ps1 — Atomic Zero-VM-Downtime Upgrade to HostSheetBridge v4.1.24 + VMQueueAgent v3.9.13
+    UPGRADE_V4116_SENSORS.ps1 — Atomic Zero-VM-Downtime Upgrade to HostSheetBridge v4.1.25 + VMQueueAgent v3.9.13
       1. Ensures official Microsoft-signed PawnIO 2.2.0 driver (real Ryzen/Intel CPU temp)
       2. Ensures SHA256-verified LibreHardwareMonitorLib v0.9.6 DLLs in <HostDir>\sensors\
       3. Updates Shared Folder VM\VMQueueAgent.exe -> v3.9.13 & Live Zero-Restart pushes to all running VMs!
          (Scrape2 Anti-False-Done 2x retry + Excel Focus Guard + CB Ordinal/Error/Stuck Auto-Fix!)
-      4. Atomically swaps HostSheetBridge.exe -> v4.1.24 & restarts ONLY HostSheetBridge (0 VM restarts!)
+      4. Atomically swaps HostSheetBridge.exe -> v4.1.25 & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/HostSheetBridge_v4124.exe",
-    [string]$ExeSha256 = "afe1df447c3854728c70c485f1bc1ceab32fd0c2d1dd5eb07e89a1b9c708974e",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/384a829a0a325dfbe3d783598e3e803ad01db2c1/locked-v404/HostSheetBridge_v4125.exe",
+    [string]$ExeSha256 = "7b8d98e811f30ffdbd4234da8b1e7e595976491c17938054e34c909e9a6fdc1c",
     [string]$VmAgentUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/VMQueueAgent_v3913.exe",
     [string]$VmAgentSha256 = "8b9d04d091e942d23950e7e47829926b6baf26952e075db144c4e80e9afb5b22",
     [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
@@ -38,7 +38,7 @@ function Download-FileSafe([string]$url, [string]$dst, [int]$timeoutMs = 60000) 
 }
 
 try {
-    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.24 + VMQUEUEAGENT v3.9.13 (SCRAPE2 ANTI-FALSE-DONE + ZERO VM RESTART) ==="
+    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.25 + VMQUEUEAGENT v3.9.13 (SCRAPE2 SURGICAL STOP + ANTI-FALSE-DONE + ZERO VM RESTART) ==="
 
     # Locate active HostSheetBridge.exe directory
     $hostExe = ""
@@ -255,20 +255,20 @@ try {
         Write-Output "      [INFO] Skip Live Push VMQueueAgent (sudah v3.9.13 atau 0 VM menyala)."
     }
 
-    # STEP 4: Download & verify HostSheetBridge_v4124.exe
-    Write-Output "[4/5] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4124.exe..."
-    $tmpExe = $hostExe + ".v4124_new"
+    # STEP 4: Download & verify HostSheetBridge_v4125.exe
+    Write-Output "[4/5] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4125.exe..."
+    $tmpExe = $hostExe + ".v4125_new"
     Download-FileSafe $ExeUrl $tmpExe
     $actExeSha = Get-Sha256Lower $tmpExe
     if ($ExeSha256 -and $actExeSha -ne $ExeSha256.Trim().ToLowerInvariant()) {
         try { [System.IO.File]::Delete($tmpExe) } catch {}
-        throw "SHA256 HostSheetBridge_v4124.exe tidak cocok! Actual=$actExeSha"
+        throw "SHA256 HostSheetBridge_v4125.exe tidak cocok! Actual=$actExeSha"
     }
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
-    # STEP 5: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.24 (0 VM restarts!)
-    Write-Output "[5/5] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.24 dalam 3 detik (0 VM tersentuh)..."
-    $batPath = Join-Path $fullTemp ("pb_swap_v4124_" + (Get-Date -Format "HHmmss") + ".cmd")
+    # STEP 5: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.25 (0 VM restarts!)
+    Write-Output "[5/5] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.25 dalam 3 detik (0 VM tersentuh)..."
+    $batPath = Join-Path $fullTemp ("pb_swap_v4125_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
         "ping -n 4 127.0.0.1 >nul",
@@ -298,7 +298,7 @@ try {
         Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
     }
 
-    Write-Output "=== UPGRADE v4.1.24 + VMQueueAgent v3.9.13 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.25 + VMQueueAgent v3.9.13 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {
