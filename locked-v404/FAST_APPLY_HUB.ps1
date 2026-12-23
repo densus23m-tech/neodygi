@@ -511,7 +511,46 @@ function Start-VmsStagedAntiSsd {
             $pending = $stillFail
         }
     }
-    return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
+
+    # Post-Start Verification Sweep (15s pasca-gelombang terakhir: tangkap VM yang sempat start lalu mati/premature exit!)
+    for ($vRound = 1; $vRound -le 2; $vRound++) {
+        $waitSec = if ($vRound -eq 1) { 15 } else { 12 }
+        Write-Output "      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $total VM bertahan hidup..."
+        Start-Sleep -Seconds $waitSec
+        $dropped = @($sorted | Where-Object { -not (Test-VmxIsAlive $_) })
+        if ($dropped.Count -eq 0) {
+            Write-Output "      [POST-VERIFY #$vRound OK] 100% ($total/$total) VM terverifikasi bertahan hidup!"
+            break
+        }
+        $dropNames = ($dropped | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) -join ", "
+        Write-Output "      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM sempat start lalu mati lagi ($dropNames) -> bersihkan lock & nyalakan ulang..."
+        foreach ($dv in $dropped) {
+            if (Test-VmxIsAlive $dv) { continue }
+            $dnm = [System.IO.Path]::GetFileNameWithoutExtension($dv)
+            Clear-DeadVmxLocksOnly $dv
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $VmrunExe
+            $psi.Arguments = "-T ws start `"$dv`" nogui"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+            $ex = $p.WaitForExit($StartTimeoutMs)
+            if (-not $ex) { try { $p.Kill() } catch {} }
+            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($StartTimeoutMs/1000))s" }
+            $ec = if ($ex) { $p.ExitCode } else { -99 }
+            try { $p.Dispose() } catch {}
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (Test-VmxIsAlive $dv)) {
+                Write-Output "      [POST-VERIFY OK] $dnm berhasil dinyalakan ulang!"
+            } else {
+                $errClean = ($out -replace '\r?\n', ' ').Trim()
+                Write-Output "      [POST-VERIFY WARN #$vRound] $dnm gagal: $errClean"
+            }
+            Start-Sleep -Seconds 5
+        }
+    }
+    $aliveFinal = @($sorted | Where-Object { Test-VmxIsAlive $_ }).Count
+    return [PSCustomObject]@{ Ok = $aliveFinal; Fail = ($total - $aliveFinal) }
 }
 
 function Apply-McrUpdateIfRequested {

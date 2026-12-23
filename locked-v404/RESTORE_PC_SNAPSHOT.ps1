@@ -867,6 +867,50 @@ if ($RestartVms -eq 1) {
             $pending = $stillFail
         }
     }
+
+    # Post-Start Verification Sweep (15s pasca-gelombang terakhir: tangkap VM yang sempat start lalu mati/premature exit!)
+    for ($vRound = 1; $vRound -le 2; $vRound++) {
+        $waitSec = if ($vRound -eq 1) { 15 } else { 12 }
+        Write-Output "      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $($vmxTargets.Count) VM bertahan hidup..."
+        Start-Sleep -Seconds $waitSec
+        $dropped = @($vmxTargets | Where-Object { -not (& $testAlive $_) })
+        if ($dropped.Count -eq 0) {
+            Write-Output "      [POST-VERIFY #$vRound OK] 100% ($($vmxTargets.Count)/$($vmxTargets.Count)) VM terverifikasi bertahan hidup!"
+            break
+        }
+        $dropNames = ($dropped | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) -join ", "
+        Write-Output "      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM sempat start lalu mati lagi ($dropNames) -> bersihkan lock & nyalakan ulang..."
+        foreach ($dv in $dropped) {
+            if (& $testAlive $dv) { continue }
+            $dnm = [System.IO.Path]::GetFileNameWithoutExtension($dv)
+            try {
+                $vd = Split-Path -Parent $dv
+                if ($vd -and (Test-Path -LiteralPath $vd)) {
+                    foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                        Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                    }
+                }
+            } catch {}
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws start `"$dv`" nogui"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
+            $ex = $p.WaitForExit(45000)
+            if (-not $ex) { try { $p.Kill() } catch {} }
+            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
+            $ec = if ($ex) { $p.ExitCode } else { -99 }
+            try { $p.Dispose() } catch {}
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $dv)) {
+                Write-Output "      [POST-VERIFY OK] $dnm berhasil dinyalakan ulang!"
+            } else {
+                $errClean = ($out -replace '\r?\n', ' ').Trim()
+                Write-Output "      [POST-VERIFY WARN #$vRound] $dnm gagal: $errClean"
+            }
+            Start-Sleep -Seconds 5
+        }
+    }
 } else {
     Write-Output "[5/5] Restart VM dilewati (sesuai pilihan — rename displayName butuh VM mati/restart agar tidak ditimpa balik oleh VMware)."
 }
