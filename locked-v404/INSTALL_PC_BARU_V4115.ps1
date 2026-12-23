@@ -39,8 +39,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "13cff323ed5a50de5df3547256ffb589972bd090dec1fd5a5f924fc34d2d593e"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4f85a3d82171543cf754c00db92daf16b258aa1e/locked-v404/HostSheetBridge_v4123.exe"
+$HOST_SHA  = "afe1df447c3854728c70c485f1bc1ceab32fd0c2d1dd5eb07e89a1b9c708974e"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/HostSheetBridge_v4124.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
@@ -49,8 +49,8 @@ $PAWN_URL  = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/Pa
 $WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
 $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMwareWatchdog_v4110.exe"
 
-$VM_SHA    = "d502af7ff0a47dd72ad0d4d938075ba5200361b06c3402eab19ac11953cf1aa3"
-$VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/VMQueueAgent_v3912.exe"
+$VM_SHA    = "8b9d04d091e942d23950e7e47829926b6baf26952e075db144c4e80e9afb5b22"
+$VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/VMQueueAgent_v3913.exe"
 
 $OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/236b2eb75da8bd50553062afae1cbb53c72bf221/locked-v404/TEST_OPEN_VM_V8.ps1"
 $PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a7d8a796b064496237e0a5959d423b8d333d8b37/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
@@ -382,10 +382,10 @@ if ($needWd) {
     Write-Host "  [OK] VMwareWatchdog sudah v4.1.10" -ForegroundColor Green
 }
 if ($needVm) {
-    $r = Resolve-LocalOrDownload -LocalNames @("VMQueueAgent_v3912.exe","VMQueueAgent.exe") -Url $VM_URL -DestPath $stVm -ExpectedSha $VM_SHA
-    Write-Host "  [OK] VMQueueAgent v3.9.12 ($r, SHA256 valid)" -ForegroundColor Green
+    $r = Resolve-LocalOrDownload -LocalNames @("VMQueueAgent_v3913.exe","VMQueueAgent.exe") -Url $VM_URL -DestPath $stVm -ExpectedSha $VM_SHA
+    Write-Host "  [OK] VMQueueAgent v3.9.13 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
-    Write-Host "  [OK] VMQueueAgent sudah v3.9.12" -ForegroundColor Green
+    Write-Host "  [OK] VMQueueAgent sudah v3.9.13" -ForegroundColor Green
 }
 
 # File pendukung VM & Script Open VM v8.7 / PB Update v3.1 / Recovery v1.0 (script selalu utamakan versi terbaru online!)
@@ -393,7 +393,7 @@ $helpers = @(
     @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat");              Online = $false },
     @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat");            Online = $false },
     @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr");            Online = $false },
-    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4f85a3d82171543cf754c00db92daf16b258aa1e/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
+    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/28133130b1f13b7d5b620200e78eae85d3cb03ff/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1");                  Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
