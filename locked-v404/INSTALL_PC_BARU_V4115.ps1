@@ -39,8 +39,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "c9c110a887181495382c1ed65cf63f123a92c9268ff0b65ef8ced9705e478d91"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4a46859f8fe2f383b6dba5db8539089168c2bc4a/locked-v404/HostSheetBridge_v4122.exe"
+$HOST_SHA  = "13cff323ed5a50de5df3547256ffb589972bd090dec1fd5a5f924fc34d2d593e"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4f85a3d82171543cf754c00db92daf16b258aa1e/locked-v404/HostSheetBridge_v4123.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
@@ -393,7 +393,7 @@ $helpers = @(
     @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat");              Online = $false },
     @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat");            Online = $false },
     @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr");            Online = $false },
-    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/c4578923d37369db1f6106d6b9819e57855ded5e/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
+    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/4f85a3d82171543cf754c00db92daf16b258aa1e/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1");                  Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
