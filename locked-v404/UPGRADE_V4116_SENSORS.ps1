@@ -1,14 +1,17 @@
 ﻿<#
 .SYNOPSIS
-    UPGRADE_V4116_SENSORS.ps1 — Atomic Zero-VM-Downtime Upgrade to HostSheetBridge v4.1.16
-      1. Installs official Microsoft-signed PawnIO 2.2.0 driver silently (real Ryzen/Intel CPU temp!)
-      2. Extracts SHA256-verified LibreHardwareMonitorLib v0.9.6 minimal DLLs to <HostDir>\sensors\
-      3. Downloads & SHA256-verifies HostSheetBridge_v4116.exe (x64)
-      4. Atomically swaps HostSheetBridge.exe & restarts ONLY HostSheetBridge (0 VM restarts!)
+    UPGRADE_V4116_SENSORS.ps1 — Atomic Zero-VM-Downtime Upgrade to HostSheetBridge v4.1.21 + VMQueueAgent v3.9.12
+      1. Ensures official Microsoft-signed PawnIO 2.2.0 driver (real Ryzen/Intel CPU temp)
+      2. Ensures SHA256-verified LibreHardwareMonitorLib v0.9.6 DLLs in <HostDir>\sensors\
+      3. Updates Shared Folder VM\VMQueueAgent.exe -> v3.9.12 & Live Zero-Restart pushes to all running VMs!
+         (Detects PointBlank.exe - Ordinal Not Found, CB Launcher Error & Stuck CHEAT BLOCKER -> triggers Host Stop-All + Start-All!)
+      4. Atomically swaps HostSheetBridge.exe -> v4.1.21 & restarts ONLY HostSheetBridge (0 VM restarts!)
 #>
 param(
-    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/abbdf27d0a4d48d1d53598d3f64daf6fec0dc7d8/locked-v404/HostSheetBridge_v4120.exe",
-    [string]$ExeSha256 = "7a3c45e1896a5506086826aed13340ac694e37a6f7978ea865156f8291cb6ee7",
+    [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/HostSheetBridge_v4121.exe",
+    [string]$ExeSha256 = "4bc84ba5fd760aeb8fb459c8f388a1700b41b785efaf8601ab2b1e5b569d6ab3",
+    [string]$VmAgentUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/VMQueueAgent_v3912.exe",
+    [string]$VmAgentSha256 = "d502af7ff0a47dd72ad0d4d938075ba5200361b06c3402eab19ac11953cf1aa3",
     [string]$SensorsUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip",
     [string]$SensorsSha256 = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec",
     [string]$PawnIoUrl = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
@@ -35,7 +38,7 @@ function Download-FileSafe([string]$url, [string]$dst, [int]$timeoutMs = 60000) 
 }
 
 try {
-    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.20 + SSD 100% SENSOR + THERMAL + SPECS ==="
+    Write-Output "=== UPGRADE HOSTSHEETBRIDGE v4.1.21 + VMQUEUEAGENT v3.9.12 (CB AUTO-FIX + ZERO VM RESTART) ==="
 
     # Locate active HostSheetBridge.exe directory
     $hostExe = ""
@@ -118,20 +121,154 @@ try {
         }
     }
 
-    # STEP 3: Download & verify HostSheetBridge_v4120.exe
-    Write-Output "[3/4] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4120.exe..."
-    $tmpExe = $hostExe + ".v4120_new"
+    # STEP 3: Download & SHA256-verify VMQueueAgent_v3912.exe -> update Shared Folder + Live Zero-Restart Push ke semua VM aktif!
+    $botRoot = Split-Path -Parent $hostDir
+    $vmDir   = Join-Path $botRoot "VM"
+    if (-not (Test-Path -LiteralPath $vmDir)) { New-Item -ItemType Directory -Path $vmDir -Force | Out-Null }
+    $vmSharedExe = Join-Path $vmDir "VMQueueAgent.exe"
+    $fullTemp = [System.IO.Path]::GetFullPath($env:TEMP)
+
+    Write-Output "[3/5] Mengunduh & memverifikasi SHA256 VMQueueAgent_v3912.exe (Deteksi Ordinal + CB Error + Stuck CB)..."
+    $needDlVm = $true
+    if (Test-Path -LiteralPath $vmSharedExe) {
+        try { if ((Get-Sha256Lower $vmSharedExe) -eq $VmAgentSha256.Trim().ToLowerInvariant()) { $needDlVm = $false } } catch {}
+    }
+    if ($needDlVm) {
+        $tmpVm = Join-Path $fullTemp ("VMQueueAgent_v3912_" + (Get-Date -Format "HHmmss") + ".exe")
+        Download-FileSafe $VmAgentUrl $tmpVm
+        $actVmSha = Get-Sha256Lower $tmpVm
+        if ($VmAgentSha256 -and $actVmSha -ne $VmAgentSha256.Trim().ToLowerInvariant()) {
+            try { [System.IO.File]::Delete($tmpVm) } catch {}
+            throw "SHA256 VMQueueAgent_v3912.exe tidak cocok! Actual=$actVmSha"
+        }
+        Copy-Item -LiteralPath $tmpVm -Destination $vmSharedExe -Force
+        try { [System.IO.File]::Delete($tmpVm) } catch {}
+        Write-Output "      [OK] Shared Folder VM\VMQueueAgent.exe diperbarui ke v3.9.12 (SHA256 valid)."
+    } else {
+        Write-Output "      [OK] Shared Folder VM\VMQueueAgent.exe sudah v3.9.12."
+    }
+
+    # Live Zero-Restart Push VMQueueAgent v3.9.12 ke seluruh VM aktif via vmrun (6 paralel, 0 VM restart!)
+    $vmrun = ""
+    foreach ($vp in @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files (x86)\VMware\VMware VIX\vmrun.exe",
+        "C:\Program Files\VMware\VMware VIX\vmrun.exe"
+    )) { if (Test-Path -LiteralPath $vp) { $vmrun = $vp; break } }
+
+    $runningVmx = New-Object 'System.Collections.Generic.List[string]'
+    $seenVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($pr in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+        $cl = [string]$pr.CommandLine
+        $m = [regex]::Match($cl, '"([^"]+\.vmx)"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $m.Success) { $m = [regex]::Match($cl, '([A-Za-z]:\\[^\s"]+\.vmx)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) }
+        if ($m.Success) {
+            $pVmx = $m.Groups[1].Value
+            if ((Test-Path -LiteralPath $pVmx) -and $seenVmx.Add($pVmx)) { $runningVmx.Add($pVmx) }
+        }
+    }
+
+    if ($vmrun -and $runningVmx.Count -gt 0 -and (Test-Path -LiteralPath $vmSharedExe)) {
+        Write-Output "      [LIVE PUSH] Memperbarui VMQueueAgent v3.9.12 ke $($runningVmx.Count) VM aktif (6 paralel, 0 VM restart)..."
+        $tmpSwapVmBat = Join-Path $fullTemp ("pb_push_vm3912_" + (Get-Date -Format "HHmmss") + ".bat")
+        $swapVmBody = @(
+            "@echo off",
+            "if not exist `"C:\VMQueueAgent`" mkdir `"C:\VMQueueAgent`"",
+            "taskkill /F /IM VMQueueAgent.exe >nul 2>&1",
+            "ping -n 2 127.0.0.1 >nul",
+            "if exist `"C:\VMQueueAgent\VMQueueAgent.exe.new`" move /y `"C:\VMQueueAgent\VMQueueAgent.exe.new`" `"C:\VMQueueAgent\VMQueueAgent.exe`" >nul 2>&1",
+            "start `"`" `"C:\VMQueueAgent\VMQueueAgent.exe`" --noupdate",
+            "del /F /Q `"%~f0`" >nul 2>&1",
+            "exit /b 0"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($tmpSwapVmBat, $swapVmBody, [System.Text.Encoding]::ASCII)
+
+        $vmPushOk = 0; $vmPushFail = 0
+        try {
+            $arrVmx = $runningVmx.ToArray()
+            for ($i = 0; $i -lt $arrVmx.Length; $i += 6) {
+                $endI = [Math]::Min($i + 5, $arrVmx.Length - 1)
+                $batch = @($arrVmx[$i..$endI])
+
+                # Copy exe.new
+                $j1 = @()
+                foreach ($vx in $batch) {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $vmrun
+                    $psi.Arguments = "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vx`" `"$vmSharedExe`" `"C:\VMQueueAgent\VMQueueAgent.exe.new`""
+                    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                    $p0 = [System.Diagnostics.Process]::Start($psi)
+                    $j1 += [PSCustomObject]@{ Vmx = $vx; Proc = $p0; Out = $p0.StandardOutput.ReadToEndAsync(); Err = $p0.StandardError.ReadToEndAsync() }
+                }
+                $copied = @()
+                foreach ($j in $j1) {
+                    $ex = $j.Proc.WaitForExit(18000)
+                    if (-not $ex) { try { $j.Proc.Kill() } catch {} }
+                    $ec = if ($ex) { $j.Proc.ExitCode } else { -99 }
+                    try { $j.Proc.Dispose() } catch {}
+                    if ($ec -eq 0) { $copied += $j.Vmx } else { $vmPushFail++ }
+                }
+
+                # Copy swap bat
+                $j2 = @()
+                foreach ($vx in $copied) {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $vmrun
+                    $psi.Arguments = "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vx`" `"$tmpSwapVmBat`" `"C:\Windows\Temp\_upd_vm3912.bat`""
+                    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                    $p0 = [System.Diagnostics.Process]::Start($psi)
+                    $j2 += [PSCustomObject]@{ Vmx = $vx; Proc = $p0; Out = $p0.StandardOutput.ReadToEndAsync(); Err = $p0.StandardError.ReadToEndAsync() }
+                }
+                $batReady = @()
+                foreach ($j in $j2) {
+                    $ex = $j.Proc.WaitForExit(14000)
+                    if (-not $ex) { try { $j.Proc.Kill() } catch {} }
+                    $ec = if ($ex) { $j.Proc.ExitCode } else { -99 }
+                    try { $j.Proc.Dispose() } catch {}
+                    if ($ec -eq 0) { $batReady += $j.Vmx } else { $vmPushFail++ }
+                }
+
+                # Run swap bat (noWait interactive)
+                $j3 = @()
+                foreach ($vx in $batReady) {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $vmrun
+                    $psi.Arguments = "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vx`" -noWait -interactive `"C:\Windows\Temp\_upd_vm3912.bat`""
+                    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                    $p0 = [System.Diagnostics.Process]::Start($psi)
+                    $j3 += [PSCustomObject]@{ Vmx = $vx; Proc = $p0; Out = $p0.StandardOutput.ReadToEndAsync(); Err = $p0.StandardError.ReadToEndAsync() }
+                }
+                foreach ($j in $j3) {
+                    $ex = $j.Proc.WaitForExit(12000)
+                    if (-not $ex) { try { $j.Proc.Kill() } catch {} }
+                    $ec = if ($ex) { $j.Proc.ExitCode } else { -99 }
+                    try { $j.Proc.Dispose() } catch {}
+                    if ($ec -eq 0) { $vmPushOk++ } else { $vmPushFail++ }
+                }
+            }
+        } finally {
+            try { if ([System.IO.File]::Exists($tmpSwapVmBat)) { [System.IO.File]::Delete($tmpSwapVmBat) } } catch {}
+        }
+        Write-Output "      [OK] Live Push VMQueueAgent v3.9.12 selesai: $vmPushOk/$($runningVmx.Count) VM aktif terupdate (0 VM restart; sisa VM auto-update saat boot/tiap 15 mnt via Shared Folder)."
+    } else {
+        Write-Output "      [INFO] 0 VM menyala saat ini — VM\VMQueueAgent.exe di Shared Folder sudah v3.9.12 (otomatis auto-update saat VM menyala)."
+    }
+
+    # STEP 4: Download & verify HostSheetBridge_v4121.exe
+    Write-Output "[4/5] Mengunduh & memverifikasi SHA256 HostSheetBridge_v4121.exe..."
+    $tmpExe = $hostExe + ".v4121_new"
     Download-FileSafe $ExeUrl $tmpExe
     $actExeSha = Get-Sha256Lower $tmpExe
     if ($ExeSha256 -and $actExeSha -ne $ExeSha256.Trim().ToLowerInvariant()) {
         try { [System.IO.File]::Delete($tmpExe) } catch {}
-        throw "SHA256 HostSheetBridge_v4120.exe tidak cocok! Actual=$actExeSha"
+        throw "SHA256 HostSheetBridge_v4121.exe tidak cocok! Actual=$actExeSha"
     }
     Write-Output "      [OK] SHA256 cocok ($([Math]::Round((Get-Item -LiteralPath $tmpExe).Length / 1024, 1)) KB)"
 
-    # STEP 4: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.20 (0 VM restarts!)
-    Write-Output "[4/4] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.20 dalam 3 detik (0 VM tersentuh)..."
-    $batPath = Join-Path $env:TEMP ("pb_swap_v4120_" + (Get-Date -Format "HHmmss") + ".cmd")
+    # STEP 5: Atomic swap & detached Win32_Process relaunch of HostSheetBridge v4.1.21 (0 VM restarts!)
+    Write-Output "[5/5] Menjadwalkan swap atomik & restart HostSheetBridge v4.1.21 dalam 3 detik (0 VM tersentuh)..."
+    $batPath = Join-Path $fullTemp ("pb_swap_v4121_" + (Get-Date -Format "HHmmss") + ".cmd")
     $batBody = @(
         "@echo off",
         "ping -n 4 127.0.0.1 >nul",
@@ -161,7 +298,7 @@ try {
         Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
     }
 
-    Write-Output "=== UPGRADE v4.1.20 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
+    Write-Output "=== UPGRADE v4.1.21 + VMQueueAgent v3.9.12 SIAP — HOST RECONNECT DALAM ~6 DETIK ==="
     exit 0
 }
 catch {

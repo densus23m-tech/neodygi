@@ -24,9 +24,9 @@ $vmCfgPath  = Join-Path $vmDir "config.ini"
 $pongsDir   = Join-Path $rootDir "queue\pongs"
 $utf8NoBom  = New-Object System.Text.UTF8Encoding($false)
 
-$VM_AGENT_SHA = "324865ffd37102ed0c5d0adf72c8e5c0100a5001e47c2d5260761f759ac4612a"
+$VM_AGENT_SHA = "d502af7ff0a47dd72ad0d4d938075ba5200361b06c3402eab19ac11953cf1aa3"
 $HELPER_BASE  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
-$VM_AGENT_URL = "$HELPER_BASE/VMQueueAgent_v3911.exe"
+$VM_AGENT_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9c179eeb31054a6311808e925a094fbfbe6da630/locked-v404/VMQueueAgent_v3912.exe"
 
 function Safe-DeleteFile([string]$p) {
     try { if ($p -and [System.IO.File]::Exists($p)) { [System.IO.File]::Delete($p) } } catch {}
@@ -504,14 +504,14 @@ if (Test-Path -LiteralPath $vmExePath) {
     } catch {}
 }
 if ($needVmExe) {
-    Write-Host "[BOOTSTRAP] Mengunduh VMQueueAgent v3.9.11 ke $vmExePath..." -ForegroundColor Cyan
+    Write-Host "[BOOTSTRAP] Mengunduh VMQueueAgent v3.9.12 ke $vmExePath..." -ForegroundColor Cyan
     $tmpVmDl = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_vmq_" + [System.IO.Path]::GetRandomFileName() + ".exe")
     try {
         Invoke-WebRequest -Uri $VM_AGENT_URL -OutFile $tmpVmDl -UseBasicParsing -TimeoutSec 60
         $gotSha = (Get-FileHash -LiteralPath $tmpVmDl -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($gotSha -ne $VM_AGENT_SHA) { throw "SHA256 VMQueueAgent tidak cocok ($gotSha)" }
         [System.IO.File]::Copy($tmpVmDl, $vmExePath, $true)
-        Write-Host "  [OK] VMQueueAgent v3.9.11 siap (SHA256 valid)." -ForegroundColor Green
+        Write-Host "  [OK] VMQueueAgent v3.9.12 siap (SHA256 valid)." -ForegroundColor Green
     } finally {
         Safe-DeleteFile $tmpVmDl
     }
@@ -732,6 +732,6 @@ Write-Host "      [OK] Penyalaan tahap 2 selesai: $($r2.Ok)/$($vms.Count) VM (ga
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
-Write-Host " SELESAI v2.4 (Anti-SSD 100%)! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.11" -ForegroundColor Green
+Write-Host " SELESAI v2.5 (Anti-SSD 100%)! Seluruh $($vms.Count) VM terpasang VMQueueAgent v3.9.12" -ForegroundColor Green
 Write-Host " Shared Folder: $primaryShare | _Single X-Code AIO.mcr asli ($origSize B) 100% utuh!" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Green
