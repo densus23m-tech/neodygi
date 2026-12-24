@@ -23,6 +23,7 @@ param(
     [switch]$OpenVm,
     [switch]$InstallVms,
     [switch]$FullAuto,
+    [switch]$RunBackup,
     [switch]$Offline,
     [switch]$SkipAutoBoot,
     [switch]$NoInteractive,
@@ -417,7 +418,7 @@ $helpers = @(
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
     @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  },
     @{ Names = @("FORCE_STOP_CLEAN_VMS.ps1");       Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9dac367d72021a36b145c0cca09207254899d82e/locked-v404/FORCE_STOP_CLEAN_VMS.ps1"; Dest = (Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"); Online = $true },
-    @{ Names = @("BACKUP_PC_SNAPSHOT.ps1");         Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ebf434e737a052851a0bb6b4a1648b74b509420a/locked-v404/BACKUP_PC_SNAPSHOT.ps1";  Dest = (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1");   Online = $true }
+    @{ Names = @("BACKUP_PC_SNAPSHOT.ps1");         Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/7830509970889603c18be511b5f079ca67f593fe/locked-v404/BACKUP_PC_SNAPSHOT.ps1";  Dest = (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1");   Online = $true }
 )
 foreach ($h in $helpers) {
     if ($h.Online) {
@@ -426,7 +427,7 @@ foreach ($h in $helpers) {
         $null = Resolve-LocalOrDownload -LocalNames $h.Names -Url $h.Url -DestPath $h.Dest
     }
 }
-Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 + Force Stop + Backup Hybrid v2.0 tersimpan lokal." -ForegroundColor Green
+Write-Host "  [OK] Helper VM + Open VM v8.7 + PB Update v3.1 + Recovery Crash v1.0 + Force Stop + Backup Smart Workstation v2.1 tersimpan lokal." -ForegroundColor Green
 
 # Kumpulkan folder Desktop yang terlihat oleh operator (termasuk user pemilik explorer.exe jika jalan sebagai Administrator)
 $desktopTargets = New-Object 'System.Collections.Generic.List[string]'
@@ -930,5 +931,17 @@ Write-Host "  - VMwareWatchdog  v4.1.10 : $(if($wpEnd){'HIDUP (PID='+$wpEnd.Id+'
 Write-Host "  - VMQueueAgent    v3.9.13 : Siap di $VM_EXE | VM Menyala Sekarang: $vmEnd VM" -ForegroundColor Green
 Write-Host "  - Tools 1-Klik di Desktop : BACKUP_PC_1KLIK.bat & MATIKAN_SEMUA_VM_BERSIH.bat" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
+
+if ($RunBackup) {
+    Write-Host ""
+    Write-Host "[BACKUP CEPAT] Menjalankan Backup Smart Workstation v2.1 (0% restart VM, tanpa cadangan/master)..." -ForegroundColor Cyan
+    $bakRunArgs = @{
+        Note       = "Update Host + Backup Cepat"
+        HubHttpUrl = $HubBaseHttp
+        ShowNotice = $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Folders)) { $bakRunArgs["Folders"] = $Folders }
+    & (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1") @bakRunArgs
+}
 
 
