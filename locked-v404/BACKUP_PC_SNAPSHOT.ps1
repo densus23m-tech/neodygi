@@ -1,9 +1,14 @@
 ﻿<#
 .SYNOPSIS
-    BACKUP_PC_SNAPSHOT.ps1 v2.0 — 1-Klik Smart Hybrid Backup PC (VM NYALA & MATI + Popup Notice + Desktop Tool!)
-    - Otomatis deteksi SEMUA VM di PC (baik yang sedang NYALA maupun yang sedang MATI!)
-    - VM yang sedang NYALA: langsung dibaca LIVE via Native VBScript + vmrun (6 paralel, 0 VM restart, 0 ganggu GB!)
-    - VM yang sedang MATI : otomatis dinyalakan bertahap ringan (rolling batch 4-6 VM, nogui, timeout 45s) -> baca LIVE C:\ID\idpw.txt & C:\<kode> -> matikan kembali rapi ke kondisi semula!
+    BACKUP_PC_SNAPSHOT.ps1 v2.1 — Smart Workstation-Only Backup PC (100% Efisien, Anti-Master/Cadangan, 0 Scan Disk Liar!)
+    - HANYA membackup VM yang sedang NYALA + VM standby aktif di VMware Workstation (inventory.vmls)!
+    - OTOMATIS MELEWATI:
+        * VM sampah/cadangan/master yang tercecer di disk/SSD di luar VMware Workstation (0% scan disk liar!)
+        * Folder Workstation cadangan/master/backup/template/off/mati/old/lama/arsip/rusak
+        * VM mati bernama master/template/cadangan/backup/00/kosong/rusak/old/clone/base
+        * Folder Workstation lain yang 100% mati saat folder aktif sudah menyala (>= 6 VM)
+    - VM yang sedang NYALA: langsung dibaca LIVE via Native VBScript + vmrun (6 paralel, 0 VM restart, ~15-20 detik!)
+    - VM standby Workstation yang MATI: otomatis dinyalakan ringan (rolling batch 4-6 VM, nogui, polling cerdas max 65s) -> baca LIVE -> matikan kembali rapi!
     - Deteksi nama PC otomatis via config.ini -> KTP Fisik Hardware Hub (/api/agent/identify) -> pola nama VM -> COMPUTERNAME
     - Ekstrak Nama Clan aktif dari Documents\_Single X-Code AIO.mcr
     - Simpan cadangan lokal (JSON + TXT) di Documents\VMwareBot\Host\backups\ (+ salinan rapi di Desktop\HASIL_BACKUP_PC saat mode 1-Klik!)
@@ -17,9 +22,12 @@ param(
     [string]$HubHttpUrl = "",
     [string]$HubSecret = "",
     [string]$PcNameOverride = "",
+    [string]$Folders = "",
     [switch]$ShowNotice,
     [switch]$InstallShortcut,
     [switch]$RunningOnly,
+    [switch]$AllFolders,
+    [switch]$AllDisk,
     [int]$StoppedBatchSize = 6
 )
 
@@ -628,13 +636,43 @@ if (Test-Path -LiteralPath $mcrPath) {
     } catch {}
 }
 
-# === 1. Deteksi SEMUA VM di PC (NYALA + MATI!) ===
+# === 1. Deteksi VM AKTIF / STANDBY DI VMWARE WORKSTATION (v2.1: 0% Scan Disk Liar, Anti Master/Cadangan!) ===
 $vmrun = Resolve-Vmrun
 $vms = New-Object 'System.Collections.Generic.List[object]'
 $seenVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-$runningParentRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$runningSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$skippedReasons = New-Object 'System.Collections.Generic.List[string]'
+$selectedFolderNames = New-Object 'System.Collections.Generic.List[string]'
+$discoverySource = "WORKSTATION"
 
-# 1A. VM yang sedang NYALA (vmware-vmx.exe)
+function Test-IsIgnoredFolderName([string]$name) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+    $s = $name.Trim().ToLowerInvariant()
+    if ($s -match 'cadangan|cadang|backup|master|template|nonaktif|non-aktif|sampah|rusak|arsip|archive|kosong|unused|dummy|mentah') { return $true }
+    if ($s -match '(^|[\s_\-\./\\|])(bak|off|mati|hapus|old|lama|sisa|base|clone|raw|test|uji|simpan|contoh)($|[\s_\-\./\\|])') { return $true }
+    return $false
+}
+
+function Test-IsIgnoredVmName([string]$dispName, [string]$vmxPath) {
+    $base = if ($vmxPath) { [System.IO.Path]::GetFileNameWithoutExtension($vmxPath) } else { "" }
+    $pDir = if ($vmxPath) { Split-Path -Leaf (Split-Path -Parent $vmxPath) } else { "" }
+    $s = ("$dispName $base $pDir").Trim().ToLowerInvariant()
+    if ($s -match 'cadangan|cadang|backup|master|template|sampah|kosong|nonaktif|arsip|archive|dummy|mentah') { return $true }
+    if ($s -match '(^|[\s_\-\./\\|])(00|bak|rusak|mati|off|test|uji|base|clone|raw|sisa|old|lama|simpan)($|[\s_\-\./\\|])') { return $true }
+    return $false
+}
+
+function Test-IsRoomFolderName([string]$name) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+    return ($name.Trim() -match '(?i)^(room\s*\d+|r\s*\d+|ruang\s*\d+)$')
+}
+
+function Test-IsTbFolderName([string]$name) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+    return ($name.Trim() -match '(?i)(^|[\s_\-])tb(\d*|[\s_\-]|$)')
+}
+
+# 1A. VM yang sedang NYALA (vmware-vmx.exe) -> SELALU diikutkan (0% restart!)
 foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
     $cl = [string]$p.CommandLine
     $m = [regex]::Match($cl, '"([^"]+\.vmx)"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -642,88 +680,269 @@ foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR
     if ($m.Success) {
         $vp = Normalize-FullPath $m.Groups[1].Value
         if ($vp -and (Test-Path -LiteralPath $vp) -and $seenVmx.Add($vp)) {
+            $null = $runningSet.Add($vp)
             $vms.Add((New-VmEntryObj -VmxPath $vp -IsRunning $true))
-            $vmDir = Split-Path -Parent $vp
-            if ($vmDir) {
-                $vmRoot = Split-Path -Parent $vmDir
-                if ($vmRoot -and (Test-Path -LiteralPath $vmRoot)) { $null = $runningParentRoots.Add($vmRoot) }
-            }
         }
     }
 }
 
-# 1B. VM yang sedang MATI (inventory.vmls + ScanFolders + sibling folder VM nyala + folder standar)
+# 1B. VM STANDBY di VMware Workstation (inventory.vmls — persis tampilan Library Workstation!)
+$invFoundAndParsed = $false
+$invTotalEntries = 0
 if (-not $RunningOnly) {
-    $addStoppedVmx = {
-        param([string]$rawPath)
-        $vp = Normalize-FullPath $rawPath
-        if (-not $vp -or -not $vp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) { return }
-        if ($vp -match '(?i)\\(\$RECYCLE\.BIN|System Volume Information|recycle|trash|_backup|backup_old|old_vm|template_raw)\\') { return }
-        if (-not (Test-Path -LiteralPath $vp)) { return }
-        if ($seenVmx.Add($vp)) {
-            $vms.Add((New-VmEntryObj -VmxPath $vp -IsRunning $false))
-        }
-    }
-
-    # Sumber 1: VMware Workstation inventory.vmls (paling akurat, sesuai tab My Computer!)
     $vmlsCandidates = New-Object 'System.Collections.Generic.List[string]'
     foreach ($pr in $envInfo.Profiles) {
         $vmlsCandidates.Add((Join-Path $pr "AppData\Roaming\VMware\inventory.vmls"))
     }
     if ($env:APPDATA) { $vmlsCandidates.Add((Join-Path $env:APPDATA "VMware\inventory.vmls")) }
+
     $seenVmls = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $bestVmls = $null
+    $bestScore = -1
+
     foreach ($vmls in $vmlsCandidates) {
         $nv = Normalize-FullPath $vmls
-        if ($nv -and $seenVmls.Add($nv) -and (Test-Path -LiteralPath $nv)) {
+        if (-not $nv -or -not $seenVmls.Add($nv) -or -not (Test-Path -LiteralPath $nv)) { continue }
+        try {
+            $lines = [System.IO.File]::ReadAllLines($nv, [System.Text.Encoding]::Default)
+            $entries = @{}
+            foreach ($ln in $lines) {
+                if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+                    $eid = $Matches[1]; $ek = $Matches[2]; $ev = $Matches[3]
+                    if (-not $entries.ContainsKey($eid)) { $entries[$eid] = @{} }
+                    $entries[$eid][$ek] = $ev
+                }
+            }
+            $validCnt = 0; $runMatch = 0
+            foreach ($props in $entries.Values) {
+                $cp = if ($props.ContainsKey("config")) { ([string]$props["config"]).Trim() } else { "" }
+                if ($cp -and $cp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $fp = Normalize-FullPath $cp
+                    if ($fp -and (Test-Path -LiteralPath $fp)) {
+                        $validCnt++
+                        if ($runningSet.Contains($fp)) { $runMatch++ }
+                    }
+                }
+            }
+            $score = ($runMatch * 1000) + $validCnt
+            if ($validCnt -gt 0 -and $score -gt $bestScore) {
+                $bestScore = $score
+                $bestVmls = [PSCustomObject]@{ Path = $nv; Entries = $entries; ValidCount = $validCnt }
+            }
+        } catch {}
+    }
+
+    if ($bestVmls) {
+        $invFoundAndParsed = $true
+        $invTotalEntries = $bestVmls.ValidCount
+        $entries = $bestVmls.Entries
+
+        # Map seluruh folder Workstation (termasuk nested parent chain!)
+        $folderMap = @{}
+        foreach ($props in $entries.Values) {
+            $cp   = if ($props.ContainsKey("config"))      { ([string]$props["config"]).Trim() }      else { "" }
+            $tp   = if ($props.ContainsKey("Type"))        { ([string]$props["Type"]).Trim() }        else { "" }
+            $iid  = if ($props.ContainsKey("ItemID"))      { ([string]$props["ItemID"]).Trim() }      else { "" }
+            $pid0 = if ($props.ContainsKey("ParentID"))    { ([string]$props["ParentID"]).Trim() }    else { "" }
+            $dn   = if ($props.ContainsKey("DisplayName")) { Clean-DispName ([string]$props["DisplayName"]) } else { "" }
+            $uu   = if ($props.ContainsKey("UUID"))        { ([string]$props["UUID"]).Trim() }        else { "" }
+            $isFld = ($tp -eq "2") -or ($cp -match '(?i)^folder') -or ($uu -match '(?i)^folder:') -or [string]::IsNullOrEmpty($cp)
+            if ($isFld -and $iid -and $dn) {
+                $folderMap[$iid] = [PSCustomObject]@{ Id = $iid; Name = $dn; ParentId = $pid0 }
+            }
+        }
+
+        $getFolderChain = {
+            param([string]$startParent)
+            $chain = New-Object 'System.Collections.Generic.List[string]'
+            $cur = $startParent
+            $guard = 0
+            $vis = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            while ($cur -and $folderMap.ContainsKey($cur) -and $guard -lt 12 -and $vis.Add($cur)) {
+                $fObj = $folderMap[$cur]
+                $chain.Insert(0, $fObj.Name)
+                $cur = $fObj.ParentId
+                $guard++
+            }
+            return $chain.ToArray()
+        }
+
+        $byFolder = @{}
+        $rootItems = New-Object 'System.Collections.Generic.List[object]'
+        $seenInv = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+        foreach ($props in $entries.Values) {
+            $cp   = if ($props.ContainsKey("config"))      { ([string]$props["config"]).Trim() }      else { "" }
+            $pid0 = if ($props.ContainsKey("ParentID"))    { ([string]$props["ParentID"]).Trim() }    else { "" }
+            $dn   = if ($props.ContainsKey("DisplayName")) { Clean-DispName ([string]$props["DisplayName"]) } else { "" }
+            if (-not $cp -or -not $cp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            $fp = Normalize-FullPath $cp
+            if (-not $fp -or -not (Test-Path -LiteralPath $fp) -or -not $seenInv.Add($fp)) { continue }
+            if (-not $dn) { $dn = [System.IO.Path]::GetFileNameWithoutExtension($fp) }
+
+            $chain = @(& $getFolderChain $pid0)
+            $item = [PSCustomObject]@{
+                VmxPath     = $fp
+                DisplayName = $dn
+                FolderChain = $chain
+                LeafFolder  = if ($chain.Count -gt 0) { $chain[$chain.Count - 1] } else { "" }
+                IsRunning   = $runningSet.Contains($fp)
+            }
+
+            if ($chain.Count -gt 0) {
+                $fKey = ($chain -join " / ")
+                if (-not $byFolder.ContainsKey($fKey)) {
+                    $anyIgn = $false
+                    foreach ($cn in $chain) { if (Test-IsIgnoredFolderName $cn) { $anyIgn = $true; break } }
+                    $byFolder[$fKey] = [PSCustomObject]@{
+                        Key          = $fKey
+                        LeafName     = $item.LeafFolder
+                        IsIgnored    = $anyIgn
+                        RunningCount = 0
+                        Items        = (New-Object 'System.Collections.Generic.List[object]')
+                    }
+                }
+                $byFolder[$fKey].Items.Add($item)
+                if ($item.IsRunning) { $byFolder[$fKey].RunningCount++ }
+            } else {
+                $rootItems.Add($item)
+            }
+        }
+
+        # Filter eksplisit -Folders jika diberikan user
+        $explicitSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        if (-not [string]::IsNullOrWhiteSpace($Folders)) {
+            foreach ($pf in ($Folders -split '[,;|]')) {
+                $pft = $pf.Trim()
+                if ($pft) { $null = $explicitSet.Add($pft) }
+            }
+        }
+
+        $nonIgnoredFolders = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($fg in $byFolder.Values) {
+            if ($explicitSet.Count -gt 0) {
+                if ($explicitSet.Contains($fg.LeafName) -or $explicitSet.Contains($fg.Key)) {
+                    $nonIgnoredFolders.Add($fg)
+                } else {
+                    $skippedReasons.Add("Folder '$($fg.Key)' ($($fg.Items.Count) VM) [di luar filter -Folders]")
+                }
+            } elseif ($fg.IsIgnored) {
+                $stopCnt = $fg.Items.Count - $fg.RunningCount
+                if ($stopCnt -gt 0) {
+                    $skippedReasons.Add("Folder '$($fg.Key)' ($stopCnt VM mati) [folder cadangan/master/nonaktif]")
+                }
+            } else {
+                $nonIgnoredFolders.Add($fg)
+            }
+        }
+
+        $chosenStopped = New-Object 'System.Collections.Generic.List[object]'
+        if ($nonIgnoredFolders.Count -gt 0) {
+            # Ada folder aktif di Workstation -> VM mati tercecer di luar folder (root My Computer) diabaikan!
+            $strayRootStop = @($rootItems | Where-Object { -not $_.IsRunning })
+            if ($strayRootStop.Count -gt 0) {
+                $skippedReasons.Add("$($strayRootStop.Count) VM mati di luar folder (root My Computer) [diabaikan]")
+            }
+
+            $activeRunningFolders = @($nonIgnoredFolders | Where-Object { $_.RunningCount -gt 0 })
+            $activeHasRoomPattern = $false
+            foreach ($af in $activeRunningFolders) { if (Test-IsRoomFolderName $af.LeafName) { $activeHasRoomPattern = $true; break } }
+
+            $targetFolders = New-Object 'System.Collections.Generic.List[object]'
+            if ($explicitSet.Count -eq 0 -and (-not $AllFolders) -and $activeRunningFolders.Count -gt 0 -and $runningSet.Count -ge 6) {
+                # Mode cerdas: sudah ada folder aktif yang berjalan (>= 6 VM nyala) -> hindari ikut membangunkan folder lama/arsip lain yang 100% mati!
+                foreach ($fg in $nonIgnoredFolders) {
+                    if ($fg.RunningCount -gt 0) {
+                        $targetFolders.Add($fg)
+                    } elseif ((Test-IsTbFolderName $fg.LeafName) -and $fg.Items.Count -le 8) {
+                        $targetFolders.Add($fg)
+                    } elseif ($activeHasRoomPattern -and (Test-IsRoomFolderName $fg.LeafName)) {
+                        $targetFolders.Add($fg)
+                    } else {
+                        $skippedReasons.Add("Folder '$($fg.Key)' ($($fg.Items.Count) VM, 0 menyala) [folder non-aktif karena folder lain sedang jalan]")
+                    }
+                }
+            } else {
+                foreach ($fg in $nonIgnoredFolders) { $targetFolders.Add($fg) }
+            }
+
+            foreach ($tf in $targetFolders) {
+                $selectedFolderNames.Add("$($tf.Key) ($($tf.Items.Count) VM)")
+                foreach ($it in $tf.Items) {
+                    if ($it.IsRunning) { continue }
+                    if (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath) {
+                        $skippedReasons.Add("VM '$($it.DisplayName)' [nama master/cadangan/00]")
+                        continue
+                    }
+                    $chosenStopped.Add($it)
+                }
+            }
+        } elseif ($rootItems.Count -gt 0) {
+            # PC tanpa folder (semua VM di root My Computer, mis. PC 3-Room VM 1..27)
+            $selectedFolderNames.Add("My Computer ($($rootItems.Count) VM)")
+            foreach ($it in $rootItems) {
+                if ($it.IsRunning) { continue }
+                if (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath) {
+                    $skippedReasons.Add("VM '$($it.DisplayName)' [nama master/cadangan/00]")
+                    continue
+                }
+                $chosenStopped.Add($it)
+            }
+        }
+
+        foreach ($stIt in $chosenStopped) {
+            if ($seenVmx.Add($stIt.VmxPath)) {
+                $vms.Add((New-VmEntryObj -VmxPath $stIt.VmxPath -IsRunning $false))
+            }
+        }
+    }
+
+    # 1C. Fallback scan disk HANYA jika -AllDisk diaktifkan ATAU inventory.vmls kosong & 0 VM menyala!
+    if ($AllDisk -or ((-not $invFoundAndParsed) -and $vms.Count -eq 0)) {
+        $discoverySource = if ($AllDisk) { "ALL_DISK (Manual)" } else { "DISK_FALLBACK (inventory.vmls kosong)" }
+        $dirScanList = New-Object 'System.Collections.Generic.List[string]'
+        $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $addScanDir = {
+            param([string]$d)
+            $nd = Normalize-FullPath $d
+            if ($nd -and (Test-Path -LiteralPath $nd) -and $seenDirs.Add($nd)) { $dirScanList.Add($nd) }
+        }
+        foreach ($sf in $scanFolders) { & $addScanDir $sf }
+        if ($dirScanList.Count -eq 0) {
+            foreach ($sd in @(
+                (Join-Path $docsDir "Virtual Machines"),
+                (Join-Path $docsDir "Virtual Machine"),
+                "D:\Virtual Machines", "D:\Virtual Machine",
+                "C:\Virtual Machines", "C:\Virtual Machine",
+                "E:\Virtual Machines", "F:\Virtual Machines",
+                "D:\VM", "E:\VM", "C:\VM"
+            )) {
+                if ($sd -and (Test-Path -LiteralPath $sd)) {
+                    $hasVmx = Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 2 -EA SilentlyContinue | Select-Object -First 1
+                    if ($hasVmx) { & $addScanDir $sd; if (-not $AllDisk) { break } }
+                }
+            }
+        }
+        foreach ($sd in $dirScanList) {
             try {
-                foreach ($ln in [System.IO.File]::ReadAllLines($nv, [System.Text.Encoding]::Default)) {
-                    if ($ln -match '^\s*vmlist\d+\.config\s*=\s*"([^"]+\.vmx)"') {
-                        & $addStoppedVmx $Matches[1]
+                foreach ($vf in @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 2 -EA SilentlyContinue)) {
+                    $vp = Normalize-FullPath $vf.FullName
+                    if (-not $vp -or $seenVmx.Contains($vp)) { continue }
+                    if ($vp -match '(?i)\\(\$RECYCLE\.BIN|System Volume Information|recycle|trash)\\') { continue }
+                    $bn = [System.IO.Path]::GetFileNameWithoutExtension($vp)
+                    if ((-not $AllDisk) -and (Test-IsIgnoredVmName $bn $vp)) {
+                        $skippedReasons.Add("VM disk '$bn' [nama master/cadangan/00]")
+                        continue
+                    }
+                    if ($seenVmx.Add($vp)) {
+                        $vms.Add((New-VmEntryObj -VmxPath $vp -IsRunning $false))
                     }
                 }
             } catch {}
         }
     }
-
-    # Sumber 2: ScanFolders dari config.ini + root folder tempat VM menyala berada
-    $dirScanList = New-Object 'System.Collections.Generic.List[string]'
-    $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $addScanDir = {
-        param([string]$d)
-        $nd = Normalize-FullPath $d
-        if ($nd -and (Test-Path -LiteralPath $nd) -and $seenDirs.Add($nd)) { $dirScanList.Add($nd) }
-    }
-    foreach ($sf in $scanFolders) { & $addScanDir $sf }
-    foreach ($rr in $runningParentRoots) { & $addScanDir $rr }
-
-    foreach ($sd in $dirScanList) {
-        try {
-            foreach ($vf in @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 2 -EA SilentlyContinue)) {
-                & $addStoppedVmx $vf.FullName
-            }
-        } catch {}
-    }
-
-    # Sumber 3: Jika masih 0 VM ditemukan (misal PC polos tanpa inventory.vmls & tanpa config.ini), scan folder standar
-    if ($vms.Count -eq 0) {
-        $stdDirs = @(
-            (Join-Path $docsDir "Virtual Machines"),
-            (Join-Path $docsDir "Virtual Machine"),
-            "D:\Virtual Machines", "D:\Virtual Machine",
-            "C:\Virtual Machines", "C:\Virtual Machine",
-            "E:\Virtual Machines", "F:\Virtual Machines",
-            "D:\VM", "E:\VM", "C:\VM"
-        )
-        foreach ($sd in $stdDirs) {
-            if ($sd -and (Test-Path -LiteralPath $sd)) {
-                $foundHere = @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 2 -EA SilentlyContinue)
-                if ($foundHere.Count -gt 0) {
-                    foreach ($vf in $foundHere) { & $addStoppedVmx $vf.FullName }
-                    break
-                }
-            }
-        }
-    }
+} else {
+    $discoverySource = "RUNNING_ONLY"
 }
 
 $allVms = @($vms.ToArray() | Sort-Object VmNum, BaseName)
@@ -744,8 +963,15 @@ $runningVms = @($allVms | Where-Object { $_.WasRunning })
 $stoppedVms = @($allVms | Where-Object { -not $_.WasRunning })
 
 Write-Output "======================================================================"
-Write-Output "  BACKUP SNAPSHOT PC v2.0 ($pcName | HYBRID NYALA & MATI)"
-Write-Output "  Total VM: $($allVms.Count) ($($runningVms.Count) NYALA | $($stoppedVms.Count) MATI) | Clan: $(if ($clanName) { $clanName } else { '-' })"
+Write-Output "  BACKUP SNAPSHOT PC v2.1 ($pcName | SMART WORKSTATION-ONLY)"
+Write-Output "  Sumber VM : $discoverySource $(if ($selectedFolderNames.Count -gt 0) { '| ' + ($selectedFolderNames.ToArray() -join ', ') } else { '' })"
+Write-Output "  Total VM  : $($allVms.Count) ($($runningVms.Count) NYALA | $($stoppedVms.Count) MATI STANDBY) | Clan: $(if ($clanName) { $clanName } else { '-' })"
+if ($skippedReasons.Count -gt 0) {
+    Write-Output "  Dilewati  : $($skippedReasons.Count) item cadangan/master/non-aktif (0% scan disk liar!)"
+    foreach ($sr in ($skippedReasons.ToArray() | Select-Object -First 6)) {
+        Write-Output "              - $sr"
+    }
+}
 Write-Output "======================================================================"
 
 if ($allVms.Count -eq 0) {
@@ -873,13 +1099,13 @@ if ($vmrun -and $stoppedVms.Count -gt 0 -and (-not $RunningOnly)) {
         }
 
         if ($bootedByUs.Count -gt 0) {
-            Write-Output "        Menunggu guest VMware Tools siap pada $($bootedByUs.Count) VM (polling cerdas, max 95s)..."
-            Start-Sleep -Seconds 10
+            Write-Output "        Menunggu guest VMware Tools siap pada $($bootedByUs.Count) VM (polling cerdas, max 65s)..."
+            Start-Sleep -Seconds 8
             $swPoll = [System.Diagnostics.Stopwatch]::StartNew()
             $authFailCounts = @{}
             $pending = @($bootedByUs.ToArray())
 
-            while ($pending.Count -gt 0 -and $swPoll.Elapsed.TotalSeconds -lt 95) {
+            while ($pending.Count -gt 0 -and $swPoll.Elapsed.TotalSeconds -lt 65) {
                 $got = @(Invoke-PullBatchFromRunningVms -VmrunPath $vmrun -BatchVms $pending -HostVbsPath $hostVbs -TmpWorkDir $tmpWork -SourceTag "LIVE_VM_OFFBOOT" -VmrunTimeoutMs 15000)
                 if ($got.Count -gt 0) {
                     $liveOffBootOk += $got.Count
@@ -891,12 +1117,12 @@ if ($vmrun -and $stoppedVms.Count -gt 0 -and (-not $RunningOnly)) {
                     if ($pv.LastError -match '(?i)Logon failure|empty password|account restriction|Invalid user name') {
                         $cnt = if ($authFailCounts.ContainsKey($pv.VmxPath)) { $authFailCounts[$pv.VmxPath] + 1 } else { 1 }
                         $authFailCounts[$pv.VmxPath] = $cnt
-                        if ($cnt -ge 2 -and $swPoll.Elapsed.TotalSeconds -ge 30) { continue }
+                        if ($cnt -ge 2 -and $swPoll.Elapsed.TotalSeconds -ge 20) { continue }
                     }
                     $nextPend += $pv
                 }
                 $pending = $nextPend
-                if ($pending.Count -gt 0) { Start-Sleep -Seconds 4 }
+                if ($pending.Count -gt 0) { Start-Sleep -Seconds 3 }
             }
             $swPoll.Stop()
 
