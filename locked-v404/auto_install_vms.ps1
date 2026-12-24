@@ -1,17 +1,22 @@
 ﻿param(
-    [int]$WaitInstallSec = 85
+    [int]$WaitInstallSec = 85,
+    [switch]$Offline,
+    [string]$LocalFilesDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$docsDir    = [Environment]::GetFolderPath("MyDocuments")
-$scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
-$rootDir    = Split-Path -Parent $scriptDir
+$docsDir       = [Environment]::GetFolderPath("MyDocuments")
+$origScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$scriptDir     = $origScriptDir
+$rootDir       = Split-Path -Parent $scriptDir
 if (-not (Test-Path -LiteralPath (Join-Path $rootDir "Install_VMwareBot.mcr"))) {
     $rootDir   = Join-Path $docsDir "VMwareBot"
     $scriptDir = Join-Path $rootDir "Host"
 }
+$origRootDir   = $rootDir
+$origVmDir     = Join-Path $origRootDir "VM"
 $realMacro  = Join-Path $docsDir "_Single X-Code AIO.mcr"
 $bakMacro   = Join-Path $docsDir "_Single X-Code AIO.mcr.BACKUP_INSTALL"
 $vaultMacro = Join-Path $scriptDir "_Single X-Code AIO.mcr.ORIGINAL_SAFE"
@@ -531,10 +536,43 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
     }
 }
 
-# === AUTO-BOOTSTRAP STANDALONE (100% jalan mandiri walau folder VMwareBot belum ada di Host!) ===
+# === AUTO-BOOTSTRAP STANDALONE (100% jalan mandiri & 100% OFFLINE-SAFE walau folder VMwareBot belum ada / beda user Documents!) ===
 foreach ($d in @($rootDir, $scriptDir, $vmDir, $pongsDir)) {
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
+
+$localSearchDirs = New-Object 'System.Collections.Generic.List[string]'
+foreach ($candDir in @(
+    $LocalFilesDir,
+    $origScriptDir,
+    (Join-Path $origScriptDir "files"),
+    (Join-Path (Split-Path -Parent $origScriptDir) "files"),
+    $origVmDir,
+    $origRootDir,
+    (Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\VM"),
+    (Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot")
+)) {
+    if (-not [string]::IsNullOrWhiteSpace($candDir) -and (Test-Path -LiteralPath $candDir)) {
+        if (-not $localSearchDirs.Contains($candDir)) { $localSearchDirs.Add($candDir) }
+    }
+}
+
+function Find-LocalOfflineFile([string[]]$FileNames, [string]$ExpectedSha = "") {
+    foreach ($dir in $localSearchDirs) {
+        foreach ($fn in $FileNames) {
+            $cand = Join-Path $dir $fn
+            if (Test-Path -LiteralPath $cand) {
+                if ([string]::IsNullOrWhiteSpace($ExpectedSha)) { return $cand }
+                try {
+                    $h = (Get-FileHash -LiteralPath $cand -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($h -eq $ExpectedSha) { return $cand }
+                } catch {}
+            }
+        }
+    }
+    return ""
+}
+
 $needVmExe = $true
 if (Test-Path -LiteralPath $vmExePath) {
     try {
@@ -543,27 +581,51 @@ if (Test-Path -LiteralPath $vmExePath) {
     } catch {}
 }
 if ($needVmExe) {
-    Write-Host "[BOOTSTRAP] Mengunduh VMQueueAgent v3.9.13 ke $vmExePath..." -ForegroundColor Cyan
-    $tmpVmDl = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_vmq_" + [System.IO.Path]::GetRandomFileName() + ".exe")
-    try {
-        Invoke-WebRequest -Uri $VM_AGENT_URL -OutFile $tmpVmDl -UseBasicParsing -TimeoutSec 60
-        $gotSha = (Get-FileHash -LiteralPath $tmpVmDl -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($gotSha -ne $VM_AGENT_SHA) { throw "SHA256 VMQueueAgent tidak cocok ($gotSha)" }
-        [System.IO.File]::Copy($tmpVmDl, $vmExePath, $true)
-        Write-Host "  [OK] VMQueueAgent v3.9.13 siap (SHA256 valid)." -ForegroundColor Green
-    } finally {
-        Safe-DeleteFile $tmpVmDl
+    $localVmExe = Find-LocalOfflineFile -FileNames @("VMQueueAgent_v3913.exe", "VMQueueAgent.exe") -ExpectedSha $VM_AGENT_SHA
+    if ($localVmExe) {
+        [System.IO.File]::Copy($localVmExe, $vmExePath, $true)
+        Write-Host "  [OK] VMQueueAgent v3.9.13 disalin dari file lokal offline ($localVmExe, SHA256 valid)." -ForegroundColor Green
+    } elseif ($Offline) {
+        throw "Mode Offline: VMQueueAgent_v3913.exe (SHA256=$VM_AGENT_SHA) tidak ditemukan di folder lokal!"
+    } else {
+        Write-Host "[BOOTSTRAP] Mengunduh VMQueueAgent v3.9.13 ke $vmExePath..." -ForegroundColor Cyan
+        $tmpVmDl = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_vmq_" + [System.IO.Path]::GetRandomFileName() + ".exe")
+        try {
+            Invoke-WebRequest -Uri $VM_AGENT_URL -OutFile $tmpVmDl -UseBasicParsing -TimeoutSec 60
+            $gotSha = (Get-FileHash -LiteralPath $tmpVmDl -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($gotSha -ne $VM_AGENT_SHA) { throw "SHA256 VMQueueAgent tidak cocok ($gotSha)" }
+            [System.IO.File]::Copy($tmpVmDl, $vmExePath, $true)
+            Write-Host "  [OK] VMQueueAgent v3.9.13 siap (SHA256 valid)." -ForegroundColor Green
+        } finally {
+            Safe-DeleteFile $tmpVmDl
+        }
     }
 }
 if (-not (Test-Path -LiteralPath $batInstall)) {
-    Write-Host "[BOOTSTRAP] Mengunduh 1_KLIK_INSTALL_VM.bat..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri "$HELPER_BASE/1_KLIK_INSTALL_VM.bat" -OutFile $batInstall -UseBasicParsing -TimeoutSec 30
-    Write-Host "  [OK] 1_KLIK_INSTALL_VM.bat tersimpan di $batInstall" -ForegroundColor Green
+    $localBat = Find-LocalOfflineFile -FileNames @("1_KLIK_INSTALL_VM.bat")
+    if ($localBat) {
+        [System.IO.File]::Copy($localBat, $batInstall, $true)
+        Write-Host "  [OK] 1_KLIK_INSTALL_VM.bat disalin dari file lokal offline ke $batInstall" -ForegroundColor Green
+    } elseif ($Offline) {
+        throw "Mode Offline: 1_KLIK_INSTALL_VM.bat tidak ditemukan di folder lokal!"
+    } else {
+        Write-Host "[BOOTSTRAP] Mengunduh 1_KLIK_INSTALL_VM.bat..." -ForegroundColor Cyan
+        Invoke-WebRequest -Uri "$HELPER_BASE/1_KLIK_INSTALL_VM.bat" -OutFile $batInstall -UseBasicParsing -TimeoutSec 30
+        Write-Host "  [OK] 1_KLIK_INSTALL_VM.bat tersimpan di $batInstall" -ForegroundColor Green
+    }
 }
 if (-not (Test-Path -LiteralPath $vmAutoBat)) {
-    Write-Host "[BOOTSTRAP] Mengunduh VM\install_autostart.bat..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri "$HELPER_BASE/install_autostart.bat" -OutFile $vmAutoBat -UseBasicParsing -TimeoutSec 30
-    Write-Host "  [OK] install_autostart.bat tersimpan di $vmAutoBat" -ForegroundColor Green
+    $localAutoBat = Find-LocalOfflineFile -FileNames @("install_autostart.bat")
+    if ($localAutoBat) {
+        [System.IO.File]::Copy($localAutoBat, $vmAutoBat, $true)
+        Write-Host "  [OK] install_autostart.bat disalin dari file lokal offline ke $vmAutoBat" -ForegroundColor Green
+    } elseif ($Offline) {
+        throw "Mode Offline: install_autostart.bat tidak ditemukan di folder lokal!"
+    } else {
+        Write-Host "[BOOTSTRAP] Mengunduh VM\install_autostart.bat..." -ForegroundColor Cyan
+        Invoke-WebRequest -Uri "$HELPER_BASE/install_autostart.bat" -OutFile $vmAutoBat -UseBasicParsing -TimeoutSec 30
+        Write-Host "  [OK] install_autostart.bat tersimpan di $vmAutoBat" -ForegroundColor Green
+    }
 }
 if (-not (Test-Path -LiteralPath $vmCfgPath)) {
     $defaultVmCfg = @"
