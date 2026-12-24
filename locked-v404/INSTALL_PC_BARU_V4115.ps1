@@ -2,10 +2,10 @@
 .SYNOPSIS
     INSTALL_PC_BARU_V4115.ps1 — Paketan All-in-One PC Baru & Onboarding Live Hub Permanen
     Versi Terkunci & Terverifikasi (Des 2026):
-      - HostSheetBridge v4.1.15  (Live Hub wss://pb.kasirdygi.xyz/ws/agent, Intip Layar, Remote Control, MachineGuid, AutoUpdateLocked=true)
+      - HostSheetBridge v4.1.25  (Live Hub wss://pb.kasirdygi.xyz/ws/agent, Intip Layar, Remote Control, MachineGuid, AutoUpdateLocked=true)
       - VMwareWatchdog  v4.1.10  (Auto-solve MKS/SVGA/code 6/Low Memory + Auto-Return Small Thumbnails X-Ray)
-      - VMQueueAgent    v3.9.11  (Ringan 65-75%, Unlock vmrun, Clipboard 2-Arah, ZLauncher Auto-Solve, Mid-Batch OUT CLAN)
-      - Open VM         v8.5     (Aturan 3 Kondisi: Reboot CPU <2 mnt / MT PB / Perintah Owner + Small Thumbnails + BG nogui)
+      - VMQueueAgent    v3.9.13  (Ringan 65-75%, Unlock vmrun, Clipboard 2-Arah, ZLauncher/CB Auto-Solve, Mid-Batch OUT CLAN)
+      - Open VM         v8.7     (Aturan 3 Kondisi: Reboot CPU <2 mnt / MT PB / Perintah Owner + Small Thumbnails + BG nogui)
       - Auto-Boot       v2.1     (Scheduled Task pasca-restart: hanya jalan jika CPU Up Time < 120 detik & 0 VM nyala!)
       - Recovery Crash  v1.0     (Smart Crash-Only Recovery, Skip Manual Power Off, Prioritas TB, Circuit Breaker 2x/jam)
       - Scheduled Task Admin     (RunLevel=Highest, Zero-Flash 0% kedip PowerShell biru, Anti-UIPI pasca-reboot)
@@ -14,7 +14,7 @@
     Mendukung:
       - PC BARU 100% polos (otomatis buat struktur folder & config.ini lengkap)
       - PC LAMA yang sudah punya config.ini (100% mempertahankan PcName/Stage/ScanFolders lama)
-      - Mode Offline (pakai file lokal dari paket ZIP jika ada) maupun Online (unduh GitHub + verifikasi SHA256)
+      - Mode Offline 100% (-Offline, pakai file lokal dari paket RAR/ZIP tanpa koneksi internet) maupun Online (GitHub + SHA256)
 #>
 param(
     [string]$PcName = "",
@@ -23,6 +23,7 @@ param(
     [switch]$OpenVm,
     [switch]$InstallVms,
     [switch]$FullAuto,
+    [switch]$Offline,
     [switch]$SkipAutoBoot,
     [switch]$NoInteractive,
     [string]$Folders = "",
@@ -44,6 +45,7 @@ $HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/384a829a0
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
+$PAWN_SHA  = "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 $PAWN_URL  = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
 
 $WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
@@ -109,7 +111,7 @@ function Get-LocalHwFingerprint {
     return [PSCustomObject]@{ biosUuid = $uuid; moboSerial = $mobo; lanMac = $mac; ssdSerial = $ssd; fpHash = $hash }
 }
 
-$SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SCRIPT_DIR = if ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { "" }
 $DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
 $BOT_ROOT   = Join-Path $DOCS_DIR "VMwareBot"
 $HOST_DIR   = Join-Path $BOT_ROOT "Host"
@@ -128,12 +130,13 @@ $ALT_WD     = Join-Path $HOST_DIR "VMwareWatchdog.exe"
 $isFreshPc  = -not (Test-Path $CFG_PATH)
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.20 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
-Write-Host "  - Host v4.1.20 (+SSD 100% & Suhu CPU/VGA) | Watchdog v4.1.10 | VM Agent v3.9.11 | Open VM v8.7" -ForegroundColor Green
+Write-Host "  PAKETAN PC BARU ALL-IN-ONE v4.1.25 (PERMANEN: pb.kasirdygi.xyz)" -ForegroundColor Cyan
+Write-Host "  - Host v4.1.25 (+SSD 100% & Suhu CPU/VGA) | Watchdog v4.1.10 | VM Agent v3.9.13 | Open VM v8.7" -ForegroundColor Green
 Write-Host "  - Aturan Open Semua VM: (1) Reboot CPU < 2 mnt | (2) MT PB | (3) Perintah Owner" -ForegroundColor Yellow
 Write-Host "  - Admin Task Zero-Flash (0% kedip) | Defender Exclusion | AutoUpdateLocked" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host "  [MODE]       : $(if ($isFreshPc) { 'PC BARU (Fresh Install Lengkap)' } else { 'PC LAMA (Upgrade + Hub Permanen, Config Lama Aman)' })" -ForegroundColor Yellow
+Write-Host "  [SUMBER]     : $(if ($Offline) { 'OFFLINE 100% (Pakai File Lokal Paket, 0% Tunggu Internet)' } else { 'HYBRID ONLINE/LOKAL (SHA256 Verified)' })" -ForegroundColor $(if ($Offline) { 'Green' } else { 'Cyan' })
 Write-Host "  [TARGET HUB] : $HubWsUrl" -ForegroundColor Cyan
 Write-Host "  [FOLDER BOT] : $BOT_ROOT" -ForegroundColor Cyan
 
@@ -157,7 +160,7 @@ if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
     $defName = $env:COMPUTERNAME
     $matchedOldName = ""
     # Auto-Detect identitas PC lama via Sidik Jari Hardware Permanen (anti-duplikat pasca instal ulang Windows!)
-    if ($localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
+    if (-not $Offline -and $localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
         try {
             $lkBody = @{
                 action     = "lookup"
@@ -174,6 +177,8 @@ if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
                 Write-Host "                  Identitas lama otomatis dipakai kembali agar TIDAK numpuk/ganda di Dashboard." -ForegroundColor Cyan
             }
         } catch {}
+    } elseif ($Offline) {
+        Write-Host "  [OFFLINE] Lewati lookup Hub (sidik jari hardware otomatis tersinkron saat PC online nanti)." -ForegroundColor DarkGray
     }
     if ($matchedOldName) { $defName = $matchedOldName }
     if ($NoInteractive -or $FullAuto) {
@@ -211,34 +216,47 @@ function Resolve-LocalOrDownload {
     if ($ExpectedSha -and ((Get-LocalSha $DestPath) -eq $ExpectedSha)) {
         return "ALREADY_LATEST"
     }
-    # 2) Jika -PreferOnline (khusus script .ps1 agar file SSD lama TIDAK menimpa perbaikan terbaru!):
-    if ($PreferOnline) {
-        $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
-        New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
-        $tmp = Join-Path $workTmp ("dl_" + [System.IO.Path]::GetRandomFileName())
-        try {
-            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec 60
-            Copy-Item -LiteralPath $tmp -Destination $DestPath -Force
-            return "ONLINE_LATEST"
-        } catch {
-            # Fallback ke file lokal SSD hanya jika sedang offline
-        } finally {
-            Safe-DeleteFile $tmp
-        }
-    }
-    # 3) Cek file lokal (paket ZIP offline di folder script / subfolder files)
-    if ($SCRIPT_DIR) {
-        foreach ($ln in $LocalNames) {
-            foreach ($base in @($SCRIPT_DIR, (Join-Path $SCRIPT_DIR "files"), (Join-Path $SCRIPT_DIR "locked-v404"))) {
-                $cand = Join-Path $base $ln
-                if (Test-Path -LiteralPath $cand) {
-                    if (-not $ExpectedSha -or ((Get-LocalSha $cand) -eq $ExpectedSha)) {
-                        Copy-Item -LiteralPath $cand -Destination $DestPath -Force
-                        return "LOCAL_OK"
+    # Helper cek file lokal di paket RAR/ZIP offline
+    $findLocal = {
+        if ($SCRIPT_DIR) {
+            foreach ($ln in $LocalNames) {
+                foreach ($base in @($SCRIPT_DIR, (Join-Path $SCRIPT_DIR "files"), (Join-Path $SCRIPT_DIR "locked-v404"))) {
+                    $cand = Join-Path $base $ln
+                    if (Test-Path -LiteralPath $cand) {
+                        if (-not $ExpectedSha -or ((Get-LocalSha $cand) -eq $ExpectedSha)) {
+                            return $cand
+                        }
                     }
                 }
             }
         }
+        return ""
+    }
+    $localHit = & $findLocal
+
+    # 2) Jika -PreferOnline dan BUKAN mode -Offline (agar PC online dapat script terbaru):
+    if ($PreferOnline -and (-not $Offline)) {
+        $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
+        New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
+        $tmp = Join-Path $workTmp ("dl_" + [System.IO.Path]::GetRandomFileName())
+        try {
+            $toSec = if ($localHit) { 20 } else { 60 }
+            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -TimeoutSec $toSec
+            Copy-Item -LiteralPath $tmp -Destination $DestPath -Force
+            return "ONLINE_LATEST"
+        } catch {
+            # Fallback ke file lokal paket jika sedang offline
+        } finally {
+            Safe-DeleteFile $tmp
+        }
+    }
+    # 3) Pakai file lokal (paket RAR/ZIP offline di folder script / subfolder files)
+    if ($localHit) {
+        Copy-Item -LiteralPath $localHit -Destination $DestPath -Force
+        return "LOCAL_OK"
+    }
+    if ($Offline) {
+        throw "Mode Offline: file lokal ($($LocalNames -join ', ')) tidak ditemukan / SHA256 tidak cocok di folder paket '$SCRIPT_DIR'!"
     }
     # 4) Download online + verifikasi SHA256 (pakai long-path _tmp agar kebal bug 8.3 ~1 di PowerShell 5.1!)
     $workTmp = Join-Path $BOT_ROOT "_tmp_dl"
@@ -321,7 +339,7 @@ foreach ($ep in $exclPaths) {
 Write-Host "  [OK] Folder siap & Defender Exclusion terpasang." -ForegroundColor Green
 
 # === [2/6] Unduh / Verifikasi SHA256 ke Staging Folder SEBELUM matikan proses lama ===
-Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.20 + Watchdog v4.1.10 + VM v3.9.11)..." -ForegroundColor Yellow
+Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.25 + Watchdog v4.1.10 + VM v3.9.13)..." -ForegroundColor Yellow
 $stageDir = Join-Path $BOT_ROOT ("_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
@@ -334,10 +352,10 @@ $stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
 $stVm   = Join-Path $stageDir "VMQueueAgent.exe"
 
 if ($needHost) {
-    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4120.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
-    Write-Host "  [OK] HostSheetBridge v4.1.20 ($r, SHA256 valid)" -ForegroundColor Green
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4125.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    Write-Host "  [OK] HostSheetBridge v4.1.25 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
-    Write-Host "  [OK] HostSheetBridge sudah v4.1.20" -ForegroundColor Green
+    Write-Host "  [OK] HostSheetBridge sudah v4.1.25" -ForegroundColor Green
 }
 
 # Pasang Sensor Suhu CPU/VGA (LibreHardwareMonitorLib v0.9.6 + Microsoft-signed PawnIO 2.2.0)
@@ -345,7 +363,7 @@ $sensDir = Join-Path $HOST_DIR "sensors"
 if (-not (Test-Path -LiteralPath (Join-Path $sensDir "LibreHardwareMonitorLib.dll"))) {
     $stSens = Join-Path $stageDir "lhm_sensors_v096.zip"
     try {
-        $null = Resolve-LocalOrDownload -LocalNames @("lhm_sensors_v096.zip") -Url $SENS_URL -DestPath $stSens -ExpectedSha $SENS_SHA
+        $rSens = Resolve-LocalOrDownload -LocalNames @("lhm_sensors_v096.zip") -Url $SENS_URL -DestPath $stSens -ExpectedSha $SENS_SHA
         New-Item -ItemType Directory -Path $sensDir -Force | Out-Null
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $tmpExt = Join-Path $stageDir "sens_ext"
@@ -353,7 +371,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $sensDir "LibreHardwareMonitorLib.dl
         foreach ($sf in (Get-ChildItem -LiteralPath $tmpExt -File)) {
             Copy-Item -LiteralPath $sf.FullName -Destination (Join-Path $sensDir $sf.Name) -Force
         }
-        Write-Host "  [OK] Sensor Suhu LHM v0.9.6 terpasang di Host\sensors\" -ForegroundColor Green
+        Write-Host "  [OK] Sensor Suhu LHM v0.9.6 ($rSens) terpasang di Host\sensors\" -ForegroundColor Green
     } catch {
         Write-Host "  [WARN] Sensor LHM dilewati ($($_.Exception.Message))" -ForegroundColor Yellow
     }
@@ -362,12 +380,12 @@ try {
     $scPawn = (sc.exe query PawnIO 2>&1) -join " "
     if ($scPawn -notmatch "RUNNING|STOPPED|PAUSED") {
         $tmpPawn = Join-Path $stageDir "PawnIO_setup.exe"
-        Invoke-WebRequest -Uri $PAWN_URL -OutFile $tmpPawn -UseBasicParsing -TimeoutSec 45
-        if ((Get-Item -LiteralPath $tmpPawn).Length -ge 500000) {
+        $rPawn = Resolve-LocalOrDownload -LocalNames @("PawnIO_setup.exe") -Url $PAWN_URL -DestPath $tmpPawn -ExpectedSha $PAWN_SHA
+        if ((Test-Path -LiteralPath $tmpPawn) -and ((Get-Item -LiteralPath $tmpPawn).Length -ge 500000)) {
             $pp = Start-Process -FilePath $tmpPawn -ArgumentList "-install -silent" -WindowStyle Hidden -PassThru
             $null = $pp.WaitForExit(45000)
             try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
-            Write-Host "  [OK] Driver resmi Microsoft-signed PawnIO 2.2.0 terpasang (Suhu CPU Ryzen/Intel aktif)" -ForegroundColor Green
+            Write-Host "  [OK] Driver resmi Microsoft-signed PawnIO 2.2.0 ($rPawn) terpasang (Suhu CPU Ryzen/Intel aktif)" -ForegroundColor Green
         }
     } else {
         try { sc.exe start PawnIO 2>&1 | Out-Null } catch {}
@@ -393,7 +411,7 @@ $helpers = @(
     @{ Names = @("install_autostart.bat");          Url = "$HELPER_BASE/install_autostart.bat";   Dest = (Join-Path $VM_DIR "install_autostart.bat");              Online = $false },
     @{ Names = @("1_KLIK_INSTALL_VM.bat");          Url = "$HELPER_BASE/1_KLIK_INSTALL_VM.bat";   Dest = (Join-Path $BOT_ROOT "1_KLIK_INSTALL_VM.bat");            Online = $false },
     @{ Names = @("Install_VMwareBot.mcr");          Url = "$HELPER_BASE/Install_VMwareBot.mcr";   Dest = (Join-Path $BOT_ROOT "Install_VMwareBot.mcr");            Online = $false },
-    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/28133130b1f13b7d5b620200e78eae85d3cb03ff/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
+    @{ Names = @("auto_install_vms.ps1");           Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/1c8206968f02a83e5173479b7f535fad39e09be5/locked-v404/auto_install_vms.ps1";    Dest = (Join-Path $HOST_DIR "auto_install_vms.ps1");             Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "OPEN_VM_V85.ps1");                  Online = $true  },
     @{ Names = @("TEST_OPEN_VM_V8.ps1");            Url = $OPEN_URL;                              Dest = (Join-Path $HOST_DIR "stage2_open_vm_v83_731b80e.ps1");   Online = $true  },
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
@@ -606,7 +624,7 @@ AutoCheckPbUpdateMinutes=0
 if ([string]::IsNullOrWhiteSpace($PcName)) { $PcName = $env:COMPUTERNAME }
 
 # Daftarkan Sidik Jari Hardware Permanen ("KTP Fisik PC") ke Hub agar tahan instal ulang 100%!
-if ($localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
+if (-not $Offline -and $localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
     try {
         $regBody = @{
             action     = "register"
@@ -622,6 +640,8 @@ if ($localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.bios
             Write-Host "  [KTP FISIK]  : Sidik jari hardware '$PcName' terekam di Hub (MAC=$($localHwFp.lanMac) | anti-duplikat pasca instal ulang)." -ForegroundColor Green
         }
     } catch {}
+} elseif ($Offline) {
+    Write-Host "  [OFFLINE]    : Registrasi KTP Fisik & koneksi Live Hub akan aktif otomatis begitu PC dapat internet." -ForegroundColor DarkGray
 }
 
 # Baca WebAppUrl & SecretToken dari config.ini lalu bersihkan antrean sisa FORCE_UPDATE_NOW (Anti-Downgrade!)
@@ -633,7 +653,7 @@ foreach ($l in (Get-Content -Path $CFG_PATH -Encoding UTF8 -ErrorAction Silently
 Safe-DeleteFile ($HOST_EXE + ".new")
 foreach ($sb in (Get-ChildItem -Path $HOST_DIR -Filter "selfswap*.bat" -ErrorAction SilentlyContinue)) { Safe-DeleteFile $sb.FullName }
 
-if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWhiteSpace($secretToken) -and -not [string]::IsNullOrWhiteSpace($PcName)) {
+if (-not $Offline -and -not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWhiteSpace($secretToken) -and -not [string]::IsNullOrWhiteSpace($PcName)) {
     $drainedForce = 0
     $requeuedCmds = @()
     for ($pIdx = 1; $pIdx -le 8; $pIdx++) {
@@ -644,7 +664,7 @@ if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWh
             $cType = ([string]$pollResp.cmd.type).Trim().ToUpperInvariant()
             if ($cType -eq "FORCE_UPDATE_NOW") {
                 $drainedForce++
-                Write-Host "  [ANTI-DOWNGRADE] Membuang perintah sisa FORCE_UPDATE_NOW (#$drainedForce) untuk '$PcName' agar Host v4.1.20 tidak ter-downgrade!" -ForegroundColor Yellow
+                Write-Host "  [ANTI-DOWNGRADE] Membuang perintah sisa FORCE_UPDATE_NOW (#$drainedForce) untuk '$PcName' agar Host v4.1.25 tidak ter-downgrade!" -ForegroundColor Yellow
             } else {
                 $requeuedCmds += $pollResp.cmd
                 break
@@ -658,7 +678,7 @@ if (-not [string]::IsNullOrWhiteSpace($webAppUrl) -and -not [string]::IsNullOrWh
         } catch {}
     }
     if ($drainedForce -gt 0) {
-        Write-Host "  [OK] $drainedForce perintah sisa FORCE_UPDATE_NOW dibersihkan -> Host v4.1.20 100% aman!" -ForegroundColor Green
+        Write-Host "  [OK] $drainedForce perintah sisa FORCE_UPDATE_NOW dibersihkan -> Host v4.1.25 100% aman!" -ForegroundColor Green
     }
 }
 
@@ -794,15 +814,15 @@ Start-Sleep -Seconds 5
 
 Write-Host ""
 Write-Host "============================================================================" -ForegroundColor Green
-Write-Host "  [SELESAI HOST!] PC '$PcName' SUDAH TERPASANG LENGKAP & LIVE DI pb.kasirdygi.xyz!" -ForegroundColor Green
-Write-Host "  - HostSheetBridge v4.1.20 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl (+SSD 100% & Suhu)" -ForegroundColor Green
+Write-Host "  [SELESAI HOST!] PC '$PcName' SUDAH TERPASANG LENGKAP (TARGET: pb.kasirdygi.xyz)!" -ForegroundColor Green
+Write-Host "  - HostSheetBridge v4.1.25 : PID=$(if($hp){$hp.Id}else{'NONE'}) | Live Hub: $HubWsUrl (+SSD 100% & Suhu)" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : PID=$(if($wp){$wp.Id}else{'NONE'}) (Auto-Return Small Thumbnails)" -ForegroundColor Green
-Write-Host "  - VMQueueAgent    v3.9.11 : Siap di $VM_EXE" -ForegroundColor Green
+Write-Host "  - VMQueueAgent    v3.9.13 : Siap di $VM_EXE" -ForegroundColor Green
 Write-Host "  - Open VM v8.7 & AutoBoot : $(if($SkipAutoBoot){'Skip AutoBoot'}else{'AKTIF (Hanya saat Reboot CPU < 2m / MT PB / Perintah Owner)'})" -ForegroundColor Green
 Write-Host "  - VMware Workstation      : $vmwVer | VM Menyala Saat Ini: $vmCnt" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
-# === [6/6] Langkah Lanjutan All-in-One: Auto Open VM jika Mati -> Install VMQueueAgent v3.9.11 -> Verifikasi & Bersih ===
+# === [6/6] Langkah Lanjutan All-in-One: Auto Open VM jika Mati -> Install VMQueueAgent v3.9.13 -> Verifikasi & Bersih ===
 $doOpenVm = [bool]$OpenVm
 $doInstallVms = [bool]$InstallVms
 
@@ -821,7 +841,7 @@ if (-not $NoInteractive -and -not $FullAuto -and -not $doOpenVm -and -not $doIns
     Write-Host ""
     if ($vmCnt -eq 0) {
         Write-Host "[LANGKAH LANJUTAN - 0 VM MENYALA] Pilih aksi:" -ForegroundColor Yellow
-        Write-Host "  [1] ALL-IN-ONE (Rekomendasi PC Baru): Open VM v8.7 -> otomatis Install VMQueueAgent v3.9.11 ke semua VM!" -ForegroundColor Green
+        Write-Host "  [1] ALL-IN-ONE (Rekomendasi PC Baru): Open VM v8.7 -> otomatis Install VMQueueAgent v3.9.13 ke semua VM!" -ForegroundColor Green
         Write-Host "  [2] Open VM v8.7 SAJA (tanpa install ulang VMQueueAgent di dalam VM)" -ForegroundColor Cyan
         Write-Host "  [N] Selesai dulu (Host + Watchdog + Live Hub sudah aktif)" -ForegroundColor DarkGray
         $ans1 = (Read-Host "Ketik pilihan (1 / 2 / N)").Trim()
@@ -832,7 +852,7 @@ if (-not $NoInteractive -and -not $FullAuto -and -not $doOpenVm -and -not $doIns
             $doOpenVm = $true
         }
     } else {
-        $ans2 = (Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install/update VMQueueAgent v3.9.11 ke semua VM sekarang? (Y/N)").Trim()
+        $ans2 = (Read-Host "[OPSIONAL] Terdeteksi $vmCnt VM sedang menyala. Mau langsung install/update VMQueueAgent v3.9.13 ke semua VM sekarang? (Y/N)").Trim()
         if ($ans2 -match '^[Yy]$') { $doInstallVms = $true }
     }
 }
@@ -848,7 +868,7 @@ if ($doOpenVm) {
 
     if ($doInstallVms -and $vmCnt -gt 0) {
         Write-Host ""
-        Write-Host "[JEDA BOOT VM] Menunggu 45 detik agar seluruh $vmCnt VM selesai masuk desktop Windows sebelum install VMQueueAgent v3.9.11..." -ForegroundColor Yellow
+        Write-Host "[JEDA BOOT VM] Menunggu 45 detik agar seluruh $vmCnt VM selesai masuk desktop Windows sebelum install VMQueueAgent v3.9.13..." -ForegroundColor Yellow
         for ($w = 45; $w -gt 0; $w -= 5) {
             Write-Host "  ... mulai install VM dalam $w detik" -ForegroundColor DarkGray
             Start-Sleep -Seconds ([Math]::Min(5, $w))
@@ -862,8 +882,12 @@ if ($doInstallVms) {
         Write-Host "[SKIP INSTALL VM] Tidak ada VM menyala (0 VM). Pastikan VM sudah ada di VMware Workstation (My Computer), lalu jalankan ulang." -ForegroundColor Yellow
     } else {
         Write-Host ""
-        Write-Host "[6B/6] Memasang VMQueueAgent v3.9.11 ke seluruh $vmCnt VM yang menyala (auto backup & restore macro asli)..." -ForegroundColor Cyan
-        & (Join-Path $HOST_DIR "auto_install_vms.ps1") -WaitInstallSec 65
+        Write-Host "[6B/6] Memasang VMQueueAgent v3.9.13 ke seluruh $vmCnt VM yang menyala (auto backup & restore macro asli)..." -ForegroundColor Cyan
+        $vmInstallArgs = @{ WaitInstallSec = 65 }
+        if ($Offline) { $vmInstallArgs["Offline"] = $true }
+        $pkgFilesDir = if ($SCRIPT_DIR) { Join-Path $SCRIPT_DIR "files" } else { "" }
+        if ($pkgFilesDir -and (Test-Path -LiteralPath $pkgFilesDir)) { $vmInstallArgs["LocalFilesDir"] = $pkgFilesDir }
+        & (Join-Path $HOST_DIR "auto_install_vms.ps1") @vmInstallArgs
     }
 }
 
@@ -901,9 +925,9 @@ $vmEnd = @(Get-Process -Name vmware-vmx    -ErrorAction SilentlyContinue).Count
 
 Write-Host "============================================================================" -ForegroundColor Green
 Write-Host "  [ALL-IN-ONE SELESAI & BERSIH!] PC '$PcName' SIAP OPERASI!" -ForegroundColor Green
-Write-Host "  - HostSheetBridge v4.1.20 : $(if($hpEnd){'HIDUP (PID='+$hpEnd.Id+')'}else{'OFF'}) -> Live di pb.kasirdygi.xyz" -ForegroundColor Green
+Write-Host "  - HostSheetBridge v4.1.25 : $(if($hpEnd){'HIDUP (PID='+$hpEnd.Id+')'}else{'OFF'}) -> Live di pb.kasirdygi.xyz" -ForegroundColor Green
 Write-Host "  - VMwareWatchdog  v4.1.10 : $(if($wpEnd){'HIDUP (PID='+$wpEnd.Id+')'}else{'OFF'})" -ForegroundColor Green
-Write-Host "  - VM Menyala Sekarang     : $vmEnd VM" -ForegroundColor Green
+Write-Host "  - VMQueueAgent    v3.9.13 : Siap di $VM_EXE | VM Menyala Sekarang: $vmEnd VM" -ForegroundColor Green
 Write-Host "  - Tools 1-Klik di Desktop : BACKUP_PC_1KLIK.bat & MATIKAN_SEMUA_VM_BERSIH.bat" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Green
 
