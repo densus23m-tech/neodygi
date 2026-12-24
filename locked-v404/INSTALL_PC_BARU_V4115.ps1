@@ -23,6 +23,7 @@ param(
     [switch]$OpenVm,
     [switch]$InstallVms,
     [switch]$FullAuto,
+    [switch]$HostOnly,
     [switch]$RunBackup,
     [switch]$Offline,
     [switch]$SkipAutoBoot,
@@ -157,8 +158,17 @@ try {
 Write-Host ""
 
 $localHwFp = Get-LocalHwFingerprint
-if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
-    $defName = $env:COMPUTERNAME
+$existingCfgPcName = ""
+if (-not $isFreshPc -and (Test-Path -LiteralPath $CFG_PATH)) {
+    foreach ($cln in (Get-Content -LiteralPath $CFG_PATH -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+        if ($cln -match '^\s*(PcName|PCName|HostName|HostLabel)\s*=\s*(.+)$') { $existingCfgPcName = $Matches[2].Trim(); break }
+    }
+}
+$isDefaultWinName = ($existingCfgPcName -match '^(?i)(DESKTOP|WIN)-[A-Z0-9]{5,}$')
+$needAskPcName = ($isFreshPc -or [string]::IsNullOrWhiteSpace($existingCfgPcName) -or $isDefaultWinName)
+
+if ($needAskPcName -and [string]::IsNullOrWhiteSpace($PcName)) {
+    $defName = if (-not [string]::IsNullOrWhiteSpace($existingCfgPcName)) { $existingCfgPcName } else { $env:COMPUTERNAME }
     $matchedOldName = ""
     # Auto-Detect identitas PC lama via Sidik Jari Hardware Permanen (anti-duplikat pasca instal ulang Windows!)
     if (-not $Offline -and $localHwFp -and ($localHwFp.fpHash -or $localHwFp.lanMac -or $localHwFp.biosUuid)) {
@@ -173,19 +183,29 @@ if ($isFreshPc -and [string]::IsNullOrWhiteSpace($PcName)) {
             } | ConvertTo-Json -Compress
             $lkResp = Invoke-RestMethod -Uri "$HubBaseHttp/api/agent/identify" -Method Post -Headers @{ "x-hub-secret" = $HUB_SECRET_DEF } -ContentType "application/json; charset=utf-8" -Body $lkBody -TimeoutSec 10
             if ($lkResp -and $lkResp.ok -and $lkResp.matched -and $lkResp.pcName) {
-                $matchedOldName = ([string]$lkResp.pcName).Trim()
-                Write-Host "  [AUTO-IDENTITY] Sidik jari hardware dikenali sebagai '$matchedOldName' (via $($lkResp.matchedBy))!" -ForegroundColor Green
-                Write-Host "                  Identitas lama otomatis dipakai kembali agar TIDAK numpuk/ganda di Dashboard." -ForegroundColor Cyan
+                $candOld = ([string]$lkResp.pcName).Trim()
+                if ($candOld -and $candOld -notmatch '^(?i)(DESKTOP|WIN)-[A-Z0-9]{5,}$') {
+                    $matchedOldName = $candOld
+                    Write-Host "  [AUTO-IDENTITY] Sidik jari hardware dikenali sebagai '$matchedOldName' (via $($lkResp.matchedBy))!" -ForegroundColor Green
+                    Write-Host "                  Tekan ENTER untuk pakai nama lama, atau ketik nama baru jika ingin ganti." -ForegroundColor Cyan
+                }
             }
         } catch {}
     } elseif ($Offline) {
         Write-Host "  [OFFLINE] Lewati lookup Hub (sidik jari hardware otomatis tersinkron saat PC online nanti)." -ForegroundColor DarkGray
     }
     if ($matchedOldName) { $defName = $matchedOldName }
-    if ($NoInteractive -or $FullAuto) {
+    if ($NoInteractive) {
         $PcName = $defName
     } else {
-        $inp = Read-Host "Masukkan Nama PC (sesuai daftar armada / Google Sheet, ENTER untuk pakai '$defName')"
+        Write-Host "============================================================================" -ForegroundColor Yellow
+        if ($isDefaultWinName) {
+            Write-Host "  [PERHATIAN] Nama PC saat ini masih bawaan Windows: '$existingCfgPcName'" -ForegroundColor Yellow
+        }
+        Write-Host "  MASUKKAN NAMA PC (contoh: PC 15, PC BC 22, PC CUSTOMER 5)" -ForegroundColor Cyan
+        Write-Host "  Tekan ENTER saja untuk pakai default: '$defName'" -ForegroundColor DarkGray
+        Write-Host "============================================================================" -ForegroundColor Yellow
+        $inp = Read-Host "Nama PC"
         if ([string]::IsNullOrWhiteSpace($inp)) { $PcName = $defName } else { $PcName = $inp.Trim() }
     }
     Write-Host "  [NAMA PC]    : $PcName" -ForegroundColor Green
@@ -838,7 +858,7 @@ if ($FullAuto) {
     $doOpenVm = $true
 }
 
-if (-not $NoInteractive -and -not $FullAuto -and -not $doOpenVm -and -not $doInstallVms) {
+if (-not $NoInteractive -and -not $HostOnly -and -not $RunBackup -and -not $FullAuto -and -not $doOpenVm -and -not $doInstallVms) {
     Write-Host ""
     if ($vmCnt -eq 0) {
         Write-Host "[LANGKAH LANJUTAN - 0 VM MENYALA] Pilih aksi:" -ForegroundColor Yellow
