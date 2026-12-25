@@ -104,8 +104,35 @@ try {
         exit 0
     }
 
-    # 3. Detached restart of ONLY HostSheetBridge.exe (0% touch to VMs/VMware!)
-    Write-Output "[3/3] Menjadwalkan restart HostSheetBridge.exe dalam 2 detik (0% VM tersentuh)..."
+    # 3. Ensure PB_HostSheetBridge_Guard runs in Interactive User Session (NEVER Session 0!) so Intip Layar always works!
+    Write-Output "[3/3] Menjadwalkan restart HostSheetBridge.exe di Sesi Interaktif (0% VM tersentuh)..."
+    $activeUser = ""
+    try {
+        $expProc = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($expProc) {
+            $own = Invoke-CimMethod -InputObject $expProc -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($own -and $own.User) {
+                $activeUser = if ($own.Domain) { "$($own.Domain)\$($own.User)" } else { "$($own.User)" }
+            }
+        }
+    } catch {}
+    if (-not $activeUser) {
+        try { $activeUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch {}
+    }
+
+    $taskReady = $false
+    try {
+        if ($activeUser -and $activeUser -notmatch 'SYSTEM|LOCAL SERVICE|NETWORK SERVICE') {
+            $principal = New-ScheduledTaskPrincipal -UserId $activeUser -LogonType Interactive -RunLevel Highest
+            $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
+            $tLogon    = New-ScheduledTaskTrigger -AtLogOn -User $activeUser
+            $tRepeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+            $hAction   = New-ScheduledTaskAction -Execute $hostExe -Argument "--noupdate" -WorkingDirectory $hostDir
+            Register-ScheduledTask -TaskName "PB_HostSheetBridge_Guard" -Action $hAction -Trigger @($tLogon, $tRepeat) -Principal $principal -Settings $settings -Force | Out-Null
+            $taskReady = $true
+        }
+    } catch {}
+
     $fullTemp = [System.IO.Path]::GetFullPath($env:TEMP)
     $batPath = Join-Path $fullTemp ("pb_rename_host_" + (Get-Date -Format "yyyyMMdd_HHmmss") + "_" + (Get-Random -Maximum 9999) + ".cmd")
     $batBody = @(
@@ -113,8 +140,11 @@ try {
         "ping -n 3 127.0.0.1 >nul",
         "taskkill /F /IM HostSheetBridge.exe >nul 2>&1",
         "ping -n 2 127.0.0.1 >nul",
-        "cd /d `"$hostDir`"",
-        "start `"`" `"$hostExe`" --noupdate",
+        "schtasks /Run /TN `"PB_HostSheetBridge_Guard`" >nul 2>&1",
+        "if errorlevel 1 (",
+        "  cd /d `"$hostDir`"",
+        "  start `"`" `"$hostExe`" --noupdate",
+        ")",
         "del /F /Q `"%~f0`" >nul 2>&1"
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($batPath, $batBody, [System.Text.Encoding]::Default)
@@ -128,7 +158,7 @@ try {
         Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$batPath`"" -WindowStyle Hidden
     }
 
-    Write-Output "[DONE] Rename PC ke '$targetName' berhasil! HostSheetBridge akan tersambung ulang ~3-5 detik lagi."
+    Write-Output "[DONE] Rename PC ke '$targetName' berhasil! HostSheetBridge akan tersambung ulang (Sesi Interaktif=$($taskReady)) ~3-5 detik lagi."
     exit 0
 } catch {
     Write-Output "[ERROR] $($_.Exception.Message)"
