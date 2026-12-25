@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v8.7 (ATURAN 3 KONDISI + CEK BIOS SVM/VT-x + FIX MY COMPUTER)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.0 (ANTI-HANG keybd_event + UIA TIMEOUT + VMW10 1-WIN + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -43,6 +43,35 @@ Write-Host "    3) Perintah langsung Owner (OWNER)" -ForegroundColor Yellow
 Write-Host "  Trigger Saat Ini : $TriggerReason | CPU Up Time: ${effectiveUptimeSec}s (live=${currentUptimeSec}s)" -ForegroundColor Green
 Write-Host "============================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+# === CLEANUP PROSES SOP LAMA YANG MUNGKIN NYANGKUT (BUKAN $PID / PARENT, UMUR > 90 DETIK) ===
+try {
+    $myParentPid = 0
+    try {
+        $meProc = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($meProc -and $meProc.ParentProcessId) { $myParentPid = [int]$meProc.ParentProcessId }
+    } catch {}
+    $nowDt = Get-Date
+    foreach ($oldPs in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)) {
+        $opid = [int]$oldPs.ProcessId
+        if ($opid -eq $PID -or $opid -eq $myParentPid) { continue }
+        $cl = [string]$oldPs.CommandLine
+        if ($cl -match '(?i)-File\s+"?[^"]*(OPEN_VM_V88_SOP|TEST_OPEN_VM_V8)\.ps1') {
+            $ageSec = 999
+            try { if ($oldPs.CreationDate) { $ageSec = ($nowDt - $oldPs.CreationDate).TotalSeconds } } catch {}
+            if ($ageSec -ge 90) {
+                try { Stop-Process -Id $opid -Force -ErrorAction SilentlyContinue } catch {}
+            }
+        }
+    }
+} catch {}
+
+# === SESSION-0 GUARD (Cegah hang GUI di Non-Interactive Session 0) ===
+$curSessionId = try { (Get-Process -Id $PID).SessionId } catch { 1 }
+if ($curSessionId -eq 0 -and ($FixViewOnly -or $SkipStartVm)) {
+    Write-Host "[SESSION-0 GUARD] Proses berjalan di Non-Interactive Session 0 -> skip GUI SOP agar tidak deadlock (jalankan di Interactive Session 1)." -ForegroundColor Yellow
+    exit 0
+}
 
 # === CEK CEPAT BIOS VIRTUALIZATION (SVM Mode / Intel VT-x) ===
 if (-not $FixViewOnly -and -not $DryRun) {
@@ -128,6 +157,7 @@ public static class VmHybridOpenerV8
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwndCtl);
@@ -137,6 +167,57 @@ public static class VmHybridOpenerV8
     [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr hMenu, uint uId, uint uFlags);
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const byte VK_BACK = 0x08;
+    private const byte VK_RETURN = 0x0D;
+    private const byte VK_CONTROL = 0x11;
+    private const byte VK_ESCAPE = 0x1B;
+    private const byte VK_END = 0x23;
+    private const byte VK_UP = 0x26;
+    private const byte VK_RIGHT = 0x27;
+    private const byte VK_A = 0x41;
+    private const byte VK_F9 = 0x78;
+
+    private static void PressVk(byte vk)
+    {
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(45);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Thread.Sleep(55);
+    }
+
+    private static void SendCtrlKey(byte vk)
+    {
+        keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(35);
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(45);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Thread.Sleep(35);
+        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        Thread.Sleep(55);
+    }
+
+    // Timeout guard anti-hang untuk semua panggilan UIAutomation (COM/cross-process SendMessage!)
+    private static bool RunWithTimeout(int timeoutMs, Action work)
+    {
+        bool done = false;
+        Exception err = null;
+        Thread th = new Thread(delegate()
+        {
+            try { work(); done = true; }
+            catch (Exception ex) { err = ex; }
+        });
+        th.IsBackground = true;
+        try { th.SetApartmentState(ApartmentState.MTA); } catch { }
+        th.Start();
+        if (!th.Join(timeoutMs))
+        {
+            return false;
+        }
+        return done && err == null;
+    }
 
     private static string _logPath = "";
 
@@ -421,7 +502,7 @@ public static class VmHybridOpenerV8
 
         if (tabs.Count > 0) return tabs;
 
-        try
+        RunWithTimeout(3500, delegate()
         {
             AutomationElement win = AutomationElement.FromHandle(frameHwnd);
             if (win != null)
@@ -442,8 +523,7 @@ public static class VmHybridOpenerV8
                     }
                 }
             }
-        }
-        catch { }
+        });
         return tabs;
     }
 
@@ -578,10 +658,12 @@ public static class VmHybridOpenerV8
 
     private static bool TryClickUiaMenuItemByKeyword(IntPtr popupHwnd, string keyword, int refY, bool exactOnly)
     {
-        try
+        int foundX = 0, foundY = 0;
+        string foundNm = "";
+        bool ok = RunWithTimeout(3500, delegate()
         {
             AutomationElement scope = (popupHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popupHwnd) : AutomationElement.RootElement;
-            if (scope == null) return false;
+            if (scope == null) return;
             AutomationElementCollection menuItems = scope.FindAll(
                 TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
@@ -595,16 +677,20 @@ public static class VmHybridOpenerV8
                 Rect mr = mi.Current.BoundingRectangle;
                 if (!mr.IsEmpty && mr.Width > 16 && mr.Height > 6 && Math.Abs(mr.Top - refY) < 360)
                 {
-                    int mx = (int)(mr.Left + mr.Width / 2);
-                    int my = (int)(mr.Top + mr.Height / 2);
-                    Log("  [VIEW] UIA MenuItem '" + nm + "' ketemu -> klik (" + mx + "," + my + ")!", ConsoleColor.Green);
-                    ClickPoint(mx, my);
-                    Thread.Sleep(650);
-                    return true;
+                    foundX = (int)(mr.Left + mr.Width / 2);
+                    foundY = (int)(mr.Top + mr.Height / 2);
+                    foundNm = nm;
+                    return;
                 }
             }
+        });
+        if (ok && !string.IsNullOrEmpty(foundNm))
+        {
+            Log("  [VIEW] UIA MenuItem '" + foundNm + "' ketemu -> klik (" + foundX + "," + foundY + ")!", ConsoleColor.Green);
+            ClickPoint(foundX, foundY);
+            Thread.Sleep(650);
+            return true;
         }
-        catch { }
         return false;
     }
 
@@ -674,11 +760,13 @@ public static class VmHybridOpenerV8
                 ClickPoint(tx, ty);
                 Thread.Sleep(700);
 
-                // Backup keyboard khusus slider VMware 12 jika popup belum tertutup setelah klik koordinat
+                // Backup keyboard khusus slider VMware 12 jika popup belum tertutup setelah klik koordinat (pakai Win32 keybd_event, 0% hang!)
                 if (IsWindowVisible(popHwnd))
                 {
                     Log("  [VIEW] Popup slider masih terbuka -> kirim tombol keyboard slider backup...", ConsoleColor.DarkYellow);
-                    SendKeys.SendWait(expectDetailsHeader ? "{END}{ENTER}" : "{END}{UP}{ENTER}");
+                    PressVk(VK_END);
+                    if (!expectDetailsHeader) PressVk(VK_UP);
+                    PressVk(VK_RETURN);
                     Thread.Sleep(600);
                 }
 
@@ -1148,9 +1236,10 @@ public static class VmHybridOpenerV8
         IntPtr hE, hT, hL; RECT tr, lr, pr; bool hdr, hasPane, hasDlg; int hdrBot, mks;
         FindLibraryAndListControlsEx(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hdr, out hdrBot, out hasPane, out pr, out hasDlg, out mks);
         if (hT != IntPtr.Zero || hE != IntPtr.Zero) return true;
-        // Di VMware 12.0.1, saat Library TERBUKA, CVMUIStatusPane bergeser ke kanan (>= fr.Left + 90px)! Saat TERTUTUP, Left = fr.Left + 10px!
-        if (hasPane && pr.Left >= fr.Left + 80) return true;
-        try
+        // Di VMware 12.0.1, saat Library TERBUKA, CVMUIStatusPane bergeser ke kanan (>= fr.Left + 80px)! Saat TERTUTUP, Left = fr.Left + 10px!
+        if (hasPane) return (pr.Left >= fr.Left + 80);
+        bool uiaTreeFound = false;
+        RunWithTimeout(3000, delegate()
         {
             AutomationElement win = AutomationElement.FromHandle(frameHwnd);
             if (win != null)
@@ -1159,12 +1248,11 @@ public static class VmHybridOpenerV8
                 if (tree != null)
                 {
                     Rect r = tree.Current.BoundingRectangle;
-                    if (!r.IsEmpty && r.Width >= 50 && r.Height >= 80 && r.Left < fr.Left + 260) return true;
+                    if (!r.IsEmpty && r.Width >= 50 && r.Height >= 80 && r.Left < fr.Left + 260) uiaTreeFound = true;
                 }
             }
-        }
-        catch { }
-        return false;
+        });
+        return uiaTreeFound;
     }
 
     // Deteksi Folder View 100% X-Ray Calibrated (VMware 10 + VMware 12.0.1 — identik untuk Jendela 1 & Jendela 2!)
@@ -1237,47 +1325,50 @@ public static class VmHybridOpenerV8
             st.ActiveReason = "Win32-MksThumbGrid(" + mksCnt + ")";
         }
 
-        // Cek UIA ListItem HANYA di dalam area CVMUIStatusPane (st.PaneLeft) agar TIDAK PERNAH salah klik Library Sidebar!
-        try
+        // Cek UIA ListItem HANYA jika Win32 belum memastikan FolderView+StatusPane (hemat waktu & cegah UIA hang saat 27 tab terbuka!)
+        if (!st.Active || !st.HasStatusPane)
         {
-            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
-            if (win != null)
+            RunWithTimeout(3000, delegate()
             {
-                Condition itemCond = new OrCondition(
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
-                AutomationElementCollection items = win.FindAll(TreeScope.Descendants, itemCond);
-                double bestTop = double.MaxValue;
-                foreach (AutomationElement it in items)
+                AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+                if (win != null)
                 {
-                    Rect ir = it.Current.BoundingRectangle;
-                    if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
-                        ir.Left >= st.PaneLeft - 4 && ir.Top >= st.ListRect.Top + 45 && ir.Bottom <= fr.Bottom - 12)
+                    Condition itemCond = new OrCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
+                    AutomationElementCollection items = win.FindAll(TreeScope.Descendants, itemCond);
+                    double bestTop = double.MaxValue;
+                    foreach (AutomationElement it in items)
                     {
-                        if (ir.Top < bestTop)
+                        Rect ir = it.Current.BoundingRectangle;
+                        if (!ir.IsEmpty && ir.Width >= 20 && ir.Height >= 10 &&
+                            ir.Left >= st.PaneLeft - 4 && ir.Top >= st.ListRect.Top + 45 && ir.Bottom <= fr.Bottom - 12)
                         {
-                            bestTop = ir.Top;
-                            st.HasFirstItem = true;
-                            st.FirstItemX = (int)(ir.Left + Math.Min(70, Math.Max(18, ir.Width / 3)));
-                            st.FirstItemY = (int)(ir.Top + ir.Height / 2);
-                            if (!st.Active && !onVmTab) { st.Active = true; st.ActiveReason = "UIA-ListItem"; }
+                            if (ir.Top < bestTop)
+                            {
+                                bestTop = ir.Top;
+                                st.HasFirstItem = true;
+                                st.FirstItemX = (int)(ir.Left + Math.Min(70, Math.Max(18, ir.Width / 3)));
+                                st.FirstItemY = (int)(ir.Top + ir.Height / 2);
+                                if (!st.Active && !onVmTab) { st.Active = true; st.ActiveReason = "UIA-ListItem"; }
+                            }
                         }
                     }
                 }
-            }
+            });
         }
-        catch { }
 
         return st;
     }
 
     private static bool TryClickLibraryToolbarButton(IntPtr frameHwnd)
     {
-        try
+        int btnX = 0, btnY = 0;
+        RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+        bool ok = RunWithTimeout(3500, delegate()
         {
             AutomationElement win = AutomationElement.FromHandle(frameHwnd);
-            if (win == null) return false;
-            RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
+            if (win == null) return;
             AutomationElementCollection btns = win.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
             foreach (AutomationElement b in btns)
@@ -1289,14 +1380,19 @@ public static class VmHybridOpenerV8
                     Rect br = b.Current.BoundingRectangle;
                     if (!br.IsEmpty && br.Width >= 12 && br.Height >= 12 && br.Top >= fr.Top && br.Top <= fr.Top + 120)
                     {
-                        ClickPoint((int)(br.Left + br.Width / 2), (int)(br.Top + br.Height / 2));
-                        Thread.Sleep(650);
-                        return true;
+                        btnX = (int)(br.Left + br.Width / 2);
+                        btnY = (int)(br.Top + br.Height / 2);
+                        return;
                     }
                 }
             }
+        });
+        if (ok && btnX > 0 && btnY > 0)
+        {
+            ClickPoint(btnX, btnY);
+            Thread.Sleep(650);
+            return true;
         }
-        catch { }
         return false;
     }
 
@@ -1342,15 +1438,17 @@ public static class VmHybridOpenerV8
                 Thread.Sleep(200);
             }
 
+            // Prioritas 1 (v9.0 Anti-Hang): Win32 keybd_event F9 langsung (5ms, kebal UIA freeze saat 27 tab terbuka!)
+            FocusWindow(frameHwnd);
+            PressVk(VK_F9);
+            Thread.Sleep(650);
+            if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
+
+            // Prioritas 2: Tombol Toolbar Library (dijaga UIA timeout 3.5 detik)
             if (TryClickLibraryToolbarButton(frameHwnd))
             {
                 if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
             }
-
-            FocusWindow(frameHwnd);
-            SendKeys.SendWait("{F9}");
-            Thread.Sleep(750);
-            if (IsLibrarySidebarVisible(frameHwnd) == wantOpen) return true;
         }
         return false;
     }
@@ -1397,7 +1495,8 @@ public static class VmHybridOpenerV8
                 {
                     ClickPoint(er.Left + 40, (er.Top + er.Bottom) / 2);
                     Thread.Sleep(150);
-                    SendKeys.SendWait("^a{BACKSPACE}");
+                    SendCtrlKey(VK_A);
+                    PressVk(VK_BACK);
                     Thread.Sleep(250);
                 }
             }
@@ -1412,10 +1511,16 @@ public static class VmHybridOpenerV8
                         Thread.Sleep(550);
                         FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
                     }
-                    AutomationElement win = AutomationElement.FromHandle(frameHwnd);
-                    AutomationElement tree = (hT != IntPtr.Zero)
-                        ? AutomationElement.FromHandle(hT)
-                        : win.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tree));
+                    AutomationElement tree = null;
+                    RunWithTimeout(3500, delegate()
+                    {
+                        if (hT != IntPtr.Zero) tree = AutomationElement.FromHandle(hT);
+                        else
+                        {
+                            AutomationElement win = AutomationElement.FromHandle(frameHwnd);
+                            if (win != null) tree = win.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tree));
+                        }
+                    });
                     if (tree == null)
                     {
                         Log("  [WARN] Library Tree belum ketemu untuk '" + targetName + "' (attempt " + attempt + "/3)...", ConsoleColor.Yellow);
@@ -1423,7 +1528,7 @@ public static class VmHybridOpenerV8
                         continue;
                     }
 
-                    // 1) Paksa expand "My Computer" lewat Win32 TVM_EXPAND + UIA + Click+RIGHT/DoubleClick (kebal collapsed tree seperti PC TERNAK 2!)
+                    // 1) Paksa expand "My Computer" lewat Win32 TVM_EXPAND + UIA (timeout-guarded)
                     if (!targetName.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
                     {
                         if (hT != IntPtr.Zero)
@@ -1440,102 +1545,115 @@ public static class VmHybridOpenerV8
                             catch { }
                         }
 
-                        AutomationElementCollection items0 = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
                         bool hasTargetYet = false;
-                        AutomationElement mcElem = null;
-                        foreach (AutomationElement it0 in items0)
+                        int items0Count = 0;
+                        Rect mcRect = Rect.Empty;
+                        bool expandedViaUia = false;
+                        RunWithTimeout(4000, delegate()
                         {
-                            string n0 = (it0.Current.Name ?? "").Trim();
-                            if (n0.Equals(targetName, StringComparison.OrdinalIgnoreCase)) hasTargetYet = true;
-                            if (n0.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) mcElem = it0;
-                        }
-                        if (!hasTargetYet && mcElem != null)
-                        {
-                            object ecPat;
-                            bool expandedViaUia = false;
-                            if (mcElem.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
+                            AutomationElementCollection items0 = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                            items0Count = items0.Count;
+                            AutomationElement mcElem = null;
+                            foreach (AutomationElement it0 in items0)
                             {
-                                try
+                                string n0 = (it0.Current.Name ?? "").Trim();
+                                if (n0.Equals(targetName, StringComparison.OrdinalIgnoreCase)) hasTargetYet = true;
+                                if (n0.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) mcElem = it0;
+                            }
+                            if (!hasTargetYet && mcElem != null)
+                            {
+                                object ecPat;
+                                if (mcElem.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
                                 {
-                                    ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecPat;
-                                    if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
+                                    try
                                     {
-                                        ecp.Expand();
-                                        Thread.Sleep(550);
-                                        expandedViaUia = (ecp.Current.ExpandCollapseState != ExpandCollapseState.Collapsed);
+                                        ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecPat;
+                                        if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed)
+                                        {
+                                            ecp.Expand();
+                                            Thread.Sleep(550);
+                                            expandedViaUia = (ecp.Current.ExpandCollapseState != ExpandCollapseState.Collapsed);
+                                        }
                                     }
+                                    catch { }
                                 }
-                                catch { }
+                                if (!expandedViaUia) mcRect = mcElem.Current.BoundingRectangle;
                             }
-                            if (!expandedViaUia)
-                            {
-                                Rect mcR = mcElem.Current.BoundingRectangle;
-                                if (!mcR.IsEmpty && mcR.Width > 4)
-                                {
-                                    FocusWindow(frameHwnd);
-                                    int mcx = (int)(mcR.Left + Math.Min(35, mcR.Width / 2));
-                                    int mcy = (int)(mcR.Top + mcR.Height / 2);
-                                    ClickPoint(mcx, mcy);
-                                    Thread.Sleep(150);
-                                    SendKeys.SendWait("{RIGHT}");
-                                    Thread.Sleep(450);
-                                    // Cek apakah sudah terbuka; jika belum, DoubleClick My Computer
-                                    AutomationElementCollection chk = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
-                                    if (chk.Count <= items0.Count)
-                                    {
-                                        DoubleClickPoint(mcx, mcy);
-                                        Thread.Sleep(600);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        });
 
-                    // 2) Cari exact folder target di Library Tree
-                    AutomationElementCollection items = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
-                    AutomationElement matched = null;
-                    List<string> seenTreeNames = new List<string>();
-                    foreach (AutomationElement it in items)
-                    {
-                        string tnm = (it.Current.Name ?? "").Trim();
-                        if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + tnm + "'");
-                        if (tnm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
-                    }
-
-                    if (matched != null)
-                    {
-                        object patObj;
-                        if (matched.TryGetCurrentPattern(ScrollItemPattern.Pattern, out patObj))
-                            try { ((ScrollItemPattern)patObj).ScrollIntoView(); Thread.Sleep(220); } catch { }
-                        if (matched.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
-                            try { ((SelectionItemPattern)patObj).Select(); Thread.Sleep(250); } catch { }
-
-                        Rect br = matched.Current.BoundingRectangle;
-                        if (!br.IsEmpty && br.Width > 4 && br.Height > 4)
+                        if (!hasTargetYet && !expandedViaUia && !mcRect.IsEmpty && mcRect.Width > 4)
                         {
-                            int cx = (int)(br.Left + Math.Min(35, br.Width / 2));
-                            int cy = (int)(br.Top + br.Height / 2);
-                            ClickPoint(cx, cy);
-                            Thread.Sleep(tabDelayMs);
-                            FolderViewState stAfter = DetectActiveFolderView(frameHwnd, targetName);
-                            if (!stAfter.Active)
+                            FocusWindow(frameHwnd);
+                            int mcx = (int)(mcRect.Left + Math.Min(35, mcRect.Width / 2));
+                            int mcy = (int)(mcRect.Top + mcRect.Height / 2);
+                            ClickPoint(mcx, mcy);
+                            Thread.Sleep(150);
+                            PressVk(VK_RIGHT);
+                            Thread.Sleep(450);
+                            int chkCount = items0Count;
+                            RunWithTimeout(3000, delegate()
                             {
-                                SendKeys.SendWait("{ENTER}");
-                                Thread.Sleep(500);
-                                DoubleClickPoint(cx, cy);
-                                Thread.Sleep(tabDelayMs);
-                                stAfter = DetectActiveFolderView(frameHwnd, targetName);
-                            }
-                            if (stAfter.Active)
+                                AutomationElementCollection chk = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                                chkCount = chk.Count;
+                            });
+                            if (chkCount <= items0Count)
                             {
-                                folderOpened = true;
-                                Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (" + stAfter.ActiveReason + ", attempt " + attempt + ").", ConsoleColor.Green);
-                            }
-                            else
-                            {
-                                Log("  [WARN] Klik folder '" + targetName + "' belum menampilkan isi folder (attempt " + attempt + "/3) -> retry...", ConsoleColor.Yellow);
+                                DoubleClickPoint(mcx, mcy);
                                 Thread.Sleep(600);
                             }
+                        }
+                    }
+
+                    // 2) Cari exact folder target di Library Tree (timeout-guarded!)
+                    Rect matchedRect = Rect.Empty;
+                    bool foundMatched = false;
+                    List<string> seenTreeNames = new List<string>();
+                    RunWithTimeout(4500, delegate()
+                    {
+                        AutomationElementCollection items = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                        AutomationElement matched = null;
+                        foreach (AutomationElement it in items)
+                        {
+                            string tnm = (it.Current.Name ?? "").Trim();
+                            if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + tnm + "'");
+                            if (tnm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
+                        }
+                        if (matched != null)
+                        {
+                            foundMatched = true;
+                            object patObj;
+                            if (matched.TryGetCurrentPattern(ScrollItemPattern.Pattern, out patObj))
+                                try { ((ScrollItemPattern)patObj).ScrollIntoView(); Thread.Sleep(220); } catch { }
+                            if (matched.TryGetCurrentPattern(SelectionItemPattern.Pattern, out patObj))
+                                try { ((SelectionItemPattern)patObj).Select(); Thread.Sleep(250); } catch { }
+                            matchedRect = matched.Current.BoundingRectangle;
+                        }
+                    });
+
+                    if (foundMatched && !matchedRect.IsEmpty && matchedRect.Width > 4 && matchedRect.Height > 4)
+                    {
+                        int cx = (int)(matchedRect.Left + Math.Min(35, matchedRect.Width / 2));
+                        int cy = (int)(matchedRect.Top + matchedRect.Height / 2);
+                        ClickPoint(cx, cy);
+                        Thread.Sleep(tabDelayMs);
+                        FolderViewState stAfter = DetectActiveFolderView(frameHwnd, targetName);
+                        if (!stAfter.Active)
+                        {
+                            PressVk(VK_RETURN);
+                            Thread.Sleep(500);
+                            DoubleClickPoint(cx, cy);
+                            Thread.Sleep(tabDelayMs);
+                            stAfter = DetectActiveFolderView(frameHwnd, targetName);
+                        }
+                        if (stAfter.Active)
+                        {
+                            folderOpened = true;
+                            Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (" + stAfter.ActiveReason + ", attempt " + attempt + ").", ConsoleColor.Green);
+                        }
+                        else
+                        {
+                            Log("  [WARN] Klik folder '" + targetName + "' belum menampilkan isi folder (attempt " + attempt + "/3) -> retry...", ConsoleColor.Yellow);
+                            Thread.Sleep(600);
                         }
                     }
                     else
@@ -1606,10 +1724,10 @@ public static class VmHybridOpenerV8
                 st.ActiveReason, st.ListRect.Left, st.ListRect.Top,
                 clickX, clickY, tabDelayMs, expectedVmCount, tabsBefore), ConsoleColor.Cyan);
 
-            // Klik baris pertama -> Ctrl+A -> tunggu aman agar SEMUA VM terblok biru 100%
+            // Klik baris pertama -> Ctrl+A (Win32 keybd_event, 0% hang!) -> tunggu aman agar SEMUA VM terblok biru 100%
             ClickPoint(clickX, clickY);
             Thread.Sleep(500);
-            SendKeys.SendWait("^a");
+            SendCtrlKey(VK_A);
             Thread.Sleep(Math.Max(900, tabDelayMs));
 
             // Snapshot jendela sebelum Klik Kanan untuk deteksi Universal Popup Menu!
@@ -1633,38 +1751,41 @@ public static class VmHybridOpenerV8
                 Log("  [OPEN-TABS] HMENU items: " + menuDump, ConsoleColor.DarkYellow);
             }
 
-            // Prioritas 2: UIA MenuItem persis "Open" / "Open Tab" / "Open Tabs" di dalam popup (tolak "Open..." milik menu File!)
+            // Prioritas 2: UIA MenuItem persis "Open" / "Open Tab" / "Open Tabs" di dalam popup (timeout-guarded!)
             if (!clickedOpen)
             {
-                try
+                int uiaOpenX = 0, uiaOpenY = 0;
+                string uiaOpenNm = "";
+                RunWithTimeout(3500, delegate()
                 {
                     AutomationElement scope = (popHwnd != IntPtr.Zero) ? AutomationElement.FromHandle(popHwnd) : AutomationElement.RootElement;
-                    if (scope != null)
+                    if (scope == null) return;
+                    AutomationElementCollection mis = scope.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                    foreach (AutomationElement mi in mis)
                     {
-                        AutomationElementCollection mis = scope.FindAll(TreeScope.Descendants,
-                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
-                        foreach (AutomationElement mi in mis)
+                        string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
+                        bool isOpenExact = nm.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
+                                           nm.Equals("Open Tab", StringComparison.OrdinalIgnoreCase) ||
+                                           nm.Equals("Open Tabs", StringComparison.OrdinalIgnoreCase);
+                        if (!isOpenExact) continue;
+                        Rect mr = mi.Current.BoundingRectangle;
+                        if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
+                        if (popHwnd != IntPtr.Zero || (mr.Left >= st.PaneLeft - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
                         {
-                            string nm = (mi.Current.Name ?? "").Replace("&", "").Trim();
-                            bool isOpenExact = nm.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
-                                               nm.Equals("Open Tab", StringComparison.OrdinalIgnoreCase) ||
-                                               nm.Equals("Open Tabs", StringComparison.OrdinalIgnoreCase);
-                            if (!isOpenExact) continue;
-                            Rect mr = mi.Current.BoundingRectangle;
-                            if (mr.IsEmpty || mr.Width < 10 || mr.Height < 5) continue;
-                            if (popHwnd != IntPtr.Zero || (mr.Left >= st.PaneLeft - 40 && Math.Abs(mr.Left - clickX) < 260 && Math.Abs(mr.Top - clickY) < 260))
-                            {
-                                int mx = (int)(mr.Left + mr.Width / 2);
-                                int my = (int)(mr.Top + mr.Height / 2);
-                                Log("  [OPEN-TABS] Klik menu UIA '" + nm + "' (" + mx + "," + my + ")!", ConsoleColor.Green);
-                                ClickPoint(mx, my);
-                                clickedOpen = true;
-                                break;
-                            }
+                            uiaOpenX = (int)(mr.Left + mr.Width / 2);
+                            uiaOpenY = (int)(mr.Top + mr.Height / 2);
+                            uiaOpenNm = nm;
+                            return;
                         }
                     }
+                });
+                if (!string.IsNullOrEmpty(uiaOpenNm))
+                {
+                    Log("  [OPEN-TABS] Klik menu UIA '" + uiaOpenNm + "' (" + uiaOpenX + "," + uiaOpenY + ")!", ConsoleColor.Green);
+                    ClickPoint(uiaOpenX, uiaOpenY);
+                    clickedOpen = true;
                 }
-                catch { }
             }
 
             // Prioritas 3: Universal Popup Diff -> baris paling atas context menu folder VMware selalu "Open"!
@@ -1742,7 +1863,7 @@ public static class VmHybridOpenerV8
             if (openTry == 1)
             {
                 Log("  [OPEN-TABS] WARN: Belum ada tab baru terbuka di percobaan 1 -> paksa Details View & retry 1x...", ConsoleColor.Yellow);
-                SendKeys.SendWait("{ESC}");
+                PressVk(VK_ESCAPE);
                 Thread.Sleep(500);
                 SwitchFolderViewModeUniversal(frameHwnd, targetName, "Detail", 0.90, true);
                 Thread.Sleep(600);
