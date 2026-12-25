@@ -2104,37 +2104,140 @@ public static class VmHybridOpenerV8
         }
         Log("      Log Detail     : " + _logPath, ConsoleColor.DarkGray);
 
-        // MODE CEPAT -FixViewOnly: rapikan Tab Folder + Small Thumbnails + Resize rapat (0 restart VM!)
+        // MODE CEPAT -FixViewOnly v8.8: Penuh mengikuti SOP Owner (2 Jendela 70%|30% jika 2 folder / 1 Jendela Full jika 1 folder, Pre-Open Tabs jika belum terbuka, Tutup Library, Small Thumbnails, Resize Edge-to-Edge — 0% restart VM!)
         if (fixViewOnly)
         {
-            Log(string.Format("\n[FIX-VIEW-ONLY v8.3] Menata Tab Folder + Small Thumbnails + Resize rapat ({0}% | {1}%) tanpa sentuh VM...",
-                (int)Math.Round(leftRatio * 100), 100 - (int)Math.Round(leftRatio * 100)), ConsoleColor.Cyan);
+            Log(string.Format("\n[FIX-VIEW-ONLY v8.8] Menata SOP Workstation ({0} Jendela: {1}% | {2}% -> Attach Tabs -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge, 0 VM restart)...",
+                windowsVms.Count >= 2 ? 2 : 1, (int)Math.Round(leftRatio * 100), 100 - (int)Math.Round(leftRatio * 100)), ConsoleColor.Cyan);
+
             List<IntPtr> openWins = FindVmwareWindows();
             openWins.Sort(delegate(IntPtr a, IntPtr b) { RECT ra, rb; GetWindowRect(a, out ra); GetWindowRect(b, out rb); return ra.Left.CompareTo(rb.Left); });
+
+            // Jika GUI vmware.exe belum terbuka sama sekali -> buka Jendela 1 dulu (0 VM restart!)
+            if (openWins.Count == 0 && !string.IsNullOrEmpty(vmwExe) && File.Exists(vmwExe))
+            {
+                Log("  [FIX-VIEW] Tidak ada jendela VMware terbuka -> membuka Jendela 1...", ConsoleColor.Cyan);
+                try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); } catch { }
+                for (int w = 0; w < 24; w++)
+                {
+                    Thread.Sleep(500);
+                    openWins = FindVmwareWindows();
+                    if (openWins.Count > 0) break;
+                }
+                Thread.Sleep(1800);
+            }
+
+            // Jika PC punya 2 Folder (mis. VM 1 + VM 2) tetapi baru ada 1 jendela terbuka -> buka Jendela 2 (-n) otomatis (0 VM restart!)
+            if (windowsVms.Count >= 2 && openWins.Count == 1 && !string.IsNullOrEmpty(vmwExe) && File.Exists(vmwExe))
+            {
+                Log("  [FIX-VIEW] PC 2 Folder terdeteksi ('" + windowFolderNames[0] + "' & '" + windowFolderNames[1] + "'), tapi baru 1 jendela -> membuka Jendela 2 (-n)...", ConsoleColor.Cyan);
+                HashSet<IntPtr> knownFv = new HashSet<IntPtr>(openWins);
+                try { Process.Start(new ProcessStartInfo(vmwExe, "-n") { UseShellExecute = true }); } catch { }
+                IntPtr h2New = IntPtr.Zero;
+                for (int w = 0; w < 28; w++)
+                {
+                    Thread.Sleep(500);
+                    foreach (IntPtr f in FindVmwareWindows())
+                    {
+                        if (!knownFv.Contains(f)) { h2New = f; break; }
+                    }
+                    if (h2New != IntPtr.Zero) break;
+                }
+                if (h2New != IntPtr.Zero)
+                {
+                    openWins.Add(h2New);
+                    Thread.Sleep(2000);
+                    Log("  [FIX-VIEW] OK! Jendela 2 VMware siap.", ConsoleColor.Green);
+                }
+                else
+                {
+                    Log("  [FIX-VIEW WARN] Jendela 2 VMware tidak muncul dalam 14 detik.", ConsoleColor.Yellow);
+                }
+            }
+
             if (openWins.Count >= 2 && windowsVms.Count >= 2)
             {
-                FinishWindowToSmallThumbnailsAndResize(openWins[0], windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
-                FinishWindowToSmallThumbnailsAndResize(openWins[1], windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
+                IntPtr fvH1 = openWins[0];
+                IntPtr fvH2 = openWins[1];
+
+                // Jendela 1 -> Folder terbanyak (pastikan tab VM folder 1 sudah ter-attach agar Small Thumbnails tampil live!)
+                if (IsIconic(fvH1) || IsZoomed(fvH1)) ShowWindow(fvH1, 9);
+                int fvW1Work = Math.Min(wa.Width, Math.Max(w1Width, 840));
+                MoveWindow(fvH1, wa.Left, wa.Top, fvW1Work, wa.Height, true);
+                Thread.Sleep(500);
+                int tabs1Before = CountOpenTabs(fvH1);
+                if (tabs1Before >= 0 && tabs1Before < windowsVms[0].Count)
+                {
+                    Log("  [FIX-VIEW] Jendela 1 baru memiliki " + tabs1Before + " tab (< " + windowsVms[0].Count + " VM) -> membuka semua tab Folder '" + windowFolderNames[0] + "' (0 VM restart)...", ConsoleColor.Cyan);
+                    if (SelectFolderTabOnly(fvH1, windowFolderNames[0], tabDelayMs, false))
+                    {
+                        Thread.Sleep(tabDelayMs);
+                        OpenAllTabsInActiveFolder(fvH1, windowFolderNames[0], windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+                    }
+                }
+                FinishWindowToSmallThumbnailsAndResize(fvH1, windowFolderNames[0], wa.Left, wa.Top, w1Width, wa.Height, wa, tabDelayMs);
+
+                // Jendela 2 -> Folder kedua (pastikan tab VM folder 2 sudah ter-attach!)
+                if (IsIconic(fvH2) || IsZoomed(fvH2)) ShowWindow(fvH2, 9);
+                int fvW2Work = Math.Min(wa.Width, Math.Max(w2Width, 800));
+                int fvW2WorkX = Math.Max(wa.Left, wa.Right - fvW2Work);
+                MoveWindow(fvH2, fvW2WorkX, wa.Top, fvW2Work, wa.Height, true);
+                Thread.Sleep(500);
+                int tabs2Before = CountOpenTabs(fvH2);
+                if (tabs2Before >= 0 && tabs2Before < windowsVms[1].Count)
+                {
+                    Log("  [FIX-VIEW] Jendela 2 baru memiliki " + tabs2Before + " tab (< " + windowsVms[1].Count + " VM) -> membuka semua tab Folder '" + windowFolderNames[1] + "' (0 VM restart)...", ConsoleColor.Cyan);
+                    if (SelectFolderTabOnly(fvH2, windowFolderNames[1], tabDelayMs, false))
+                    {
+                        Thread.Sleep(tabDelayMs);
+                        OpenAllTabsInActiveFolder(fvH2, windowFolderNames[1], windowsVms[1].Count, tabDelayMs, openTabsSettleSec);
+                    }
+                }
+                FinishWindowToSmallThumbnailsAndResize(fvH2, windowFolderNames[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, wa, tabDelayMs);
+
+                // Final edge-to-edge lock (0px celah wallpaper!)
                 Thread.Sleep(1000);
-                MoveWindow(openWins[0], wa.Left, wa.Top, w1Width, wa.Height, true);
-                MoveWindow(openWins[1], wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
+                DismissAnyVmwarePopupIfPresent();
+                MoveWindow(fvH1, wa.Left, wa.Top, w1Width, wa.Height, true);
+                MoveWindow(fvH2, wa.Left + w1Width, wa.Top, w2Width, wa.Height, true);
+                var stFv1 = DetectActiveFolderView(fvH1, windowFolderNames[0]);
+                var stFv2 = DetectActiveFolderView(fvH2, windowFolderNames[1]);
+                Log(string.Format("  [EVAL FIX-VIEW v8.8] Win1 ['{0}']: active={1}, libOpen={2} | Win2 ['{3}']: active={4}, libOpen={5}",
+                    windowFolderNames[0], stFv1.Active ? "YA" : "TIDAK", IsLibrarySidebarVisible(fvH1) ? "YA" : "TIDAK",
+                    windowFolderNames[1], stFv2.Active ? "YA" : "TIDAK", IsLibrarySidebarVisible(fvH2) ? "YA" : "TIDAK"),
+                    (stFv1.Active && stFv2.Active) ? ConsoleColor.Green : ConsoleColor.Yellow);
             }
             else if (openWins.Count >= 1)
             {
+                IntPtr fvH1 = openWins[0];
                 string fvLbl1 = (windowFolderNames.Count > 0 && !string.IsNullOrEmpty(windowFolderNames[0])) ? windowFolderNames[0] : "My Computer";
-                FinishWindowToSmallThumbnailsAndResize(openWins[0], fvLbl1, wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
+                if (IsIconic(fvH1) || IsZoomed(fvH1)) ShowWindow(fvH1, 9);
+                MoveWindow(fvH1, wa.Left, wa.Top, wa.Width, wa.Height, true);
+                Thread.Sleep(500);
+                int tabs1Before = CountOpenTabs(fvH1);
+                if (windowsVms.Count >= 1 && tabs1Before >= 0 && tabs1Before < windowsVms[0].Count)
+                {
+                    Log("  [FIX-VIEW] Jendela 1 baru memiliki " + tabs1Before + " tab (< " + windowsVms[0].Count + " VM) -> membuka semua tab '" + fvLbl1 + "' (0 VM restart)...", ConsoleColor.Cyan);
+                    if (SelectFolderTabOnly(fvH1, windowFolderNames.Count > 0 ? windowFolderNames[0] : "", tabDelayMs, false))
+                    {
+                        Thread.Sleep(tabDelayMs);
+                        OpenAllTabsInActiveFolder(fvH1, windowFolderNames.Count > 0 ? windowFolderNames[0] : "", windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+                    }
+                }
+                FinishWindowToSmallThumbnailsAndResize(fvH1, fvLbl1, wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
                 Thread.Sleep(800);
-                MoveWindow(openWins[0], wa.Left, wa.Top, wa.Width, wa.Height, true);
-                var fvSt = DetectActiveFolderView(openWins[0], fvLbl1);
-                Log(string.Format("  [EVAL FIX-VIEW v8.6] Jendela 1 ['{0}'] : title='{1}' | folderActive={2} ({3}) | libOpen={4}",
-                    fvLbl1, GetWindowTitle(openWins[0]), fvSt.Active ? "YA" : "TIDAK", fvSt.ActiveReason, IsLibrarySidebarVisible(openWins[0]) ? "YA" : "TIDAK"),
+                DismissAnyVmwarePopupIfPresent();
+                MoveWindow(fvH1, wa.Left, wa.Top, wa.Width, wa.Height, true);
+                var fvSt = DetectActiveFolderView(fvH1, fvLbl1);
+                Log(string.Format("  [EVAL FIX-VIEW v8.8] Jendela 1 ['{0}'] : title='{1}' | folderActive={2} ({3}) | libOpen={4}",
+                    fvLbl1, GetWindowTitle(fvH1), fvSt.Active ? "YA" : "TIDAK", fvSt.ActiveReason, IsLibrarySidebarVisible(fvH1) ? "YA" : "TIDAK"),
                     fvSt.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
             }
             else
             {
                 Log("  [WARN] Tidak ada jendela VMware yang terbuka.", ConsoleColor.Yellow);
             }
-            Log("[SELESAI FIX-VIEW-ONLY]", ConsoleColor.Green);
+            Log("[SELESAI FIX-VIEW-ONLY v8.8]", ConsoleColor.Green);
             return;
         }
 
