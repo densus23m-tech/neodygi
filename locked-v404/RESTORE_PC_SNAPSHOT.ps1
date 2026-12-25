@@ -21,7 +21,8 @@ param(
     [string]$ClanOverride = "",
     [string]$ClanOverrideB64 = "",
     [string]$HubHttpUrl = "",
-    [string]$HubSecret = ""
+    [string]$HubSecret = "",
+    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/cb396e24a415a41562c78b044ce9c7bc94b1da10/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
@@ -995,15 +996,48 @@ if ($RestartVms -eq 1) {
             }
             $invUpd = Update-VmwareInventoryDisplayNames -RenameByVmxNorm $renameByNorm
             Write-Output ("      [RENAME VM] Nama VM diperbarui sesuai ID: {0}/{1} .vmx sukses (gagal={2}, inventory={3}) | Contoh: {4}" -f $renOk, $renameList.Count, $renFail, $invUpd, ($samples -join ", "))
-            if ($reopenGui) {
-                $vmwGui = Resolve-VmwareGuiExe
-                if ($vmwGui) {
-                    try {
-                        Start-Process -FilePath $vmwGui | Out-Null
-                        Start-Sleep -Seconds 4
-                    } catch {}
-                }
+        }
+    }
+
+    # Phase A3: SOP Tampilan Workstation Owner (saat 0 VM menyala -> 100% cepat & bebas bug!):
+    # 2 Jendela (70%|30% jika 2 folder) atau 1 Jendela Full -> Pre-Open All Tabs -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge!
+    $aliveBeforeGui = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    if ($aliveBeforeGui -eq 0) {
+        Write-Output "      [WORKSTATION SOP v8.8] Menata tampilan VMware (2/1 Jendela proporsional -> Pre-Open Tabs -> Tutup Library -> Small Thumbnails -> Resize rapat) sebelum menyalakan VM..."
+        $sopScriptPath = ""
+        try {
+            $tmpSop = Join-Path $tmpWork "OPEN_VM_V88_SOP.ps1"
+            $wcSop = New-Object System.Net.WebClient
+            $wcSop.Headers.Add("User-Agent", "PB-Command-Center/RestoreV14")
+            try { $wcSop.DownloadFile($OpenVmV8Url, $tmpSop) } finally { $wcSop.Dispose() }
+            if ((Test-Path -LiteralPath $tmpSop) -and (Get-Item -LiteralPath $tmpSop).Length -gt 20000) {
+                $sopScriptPath = $tmpSop
+                # Juga perbarui salinan lokal OPEN_VM_V85.ps1 agar tombol/skrip lokal ikut versi v8.8
+                try { Copy-Item -LiteralPath $tmpSop -Destination (Join-Path $hostDir "OPEN_VM_V85.ps1") -Force -EA SilentlyContinue } catch {}
             }
+        } catch {
+            Write-Output "      [WARN] Gagal unduh TEST_OPEN_VM_V8.ps1 ($($_.Exception.Message)) -> cek salinan lokal..."
+        }
+        if (-not $sopScriptPath) {
+            $localSop = Join-Path $hostDir "OPEN_VM_V85.ps1"
+            if (Test-Path -LiteralPath $localSop) { $sopScriptPath = $localSop }
+        }
+        if ($sopScriptPath) {
+            try {
+                $pSop = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",$sopScriptPath,"-SkipStartVm","-NoPrompt") -Wait -PassThru -WindowStyle Hidden
+                Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation selesai (Exit=$($pSop.ExitCode)) -> siap menyalakan VM di background (nogui)!"
+                $sopLog = Join-Path $hostDir "open_vm_v8_test.log"
+                if (Test-Path -LiteralPath $sopLog) {
+                    foreach ($sl in @(Get-Content -LiteralPath $sopLog -Tail 12 -EA SilentlyContinue)) {
+                        if ($sl -match 'Jendela|EVALUASI|WARN|ERROR|STOP AMAN') { Write-Output ("        " + $sl.Trim()) }
+                    }
+                }
+            } catch {
+                Write-Output "      [WARN] Gagal menjalankan penataan SOP Workstation: $($_.Exception.Message)"
+            }
+        } else {
+            $vmwGui = Resolve-VmwareGuiExe
+            if ($vmwGui) { try { Start-Process -FilePath $vmwGui | Out-Null; Start-Sleep -Seconds 3 } catch {} }
         }
     }
 
