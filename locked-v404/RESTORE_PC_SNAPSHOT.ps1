@@ -59,7 +59,8 @@ function Get-PrimaryIdFromBackupVm([object]$bv) {
         foreach ($ln in (([string]$bv.idpwRaw) -split "\r?\n")) {
             $t = $ln.Trim()
             if (-not $t -or $t.StartsWith("#") -or $t.StartsWith(";")) { continue }
-            $tok = ($t -split '[\t\|:;,\s]+')[0].Trim()
+            $tClean = ($t -replace '^(?i)(idpb|id_[A-Za-z0-9]+)\s*:?\s*', '').Trim()
+            $tok = ($tClean -split '[\t\|:;,\s]+')[0].Trim()
             if ($tok) { $rawId = $tok; break }
         }
     }
@@ -106,54 +107,85 @@ function Update-VmxDisplayName([string]$VmxPath, [string]$NewName) {
     }
 }
 
+function Get-OperatorProfileDirs {
+    $profs = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $addP = {
+        param([string]$d)
+        if ([string]::IsNullOrWhiteSpace($d)) { return }
+        $full = try { [System.IO.Path]::GetFullPath($d.Trim()) } catch { $d.Trim() }
+        if ($full -and (Test-Path -LiteralPath $full) -and $seen.Add($full)) { $profs.Add($full) }
+    }
+    try {
+        foreach ($exp in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue)) {
+            $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -EA SilentlyContinue
+            if ($own -and $own.User) { & $addP (Join-Path "C:\Users" ([string]$own.User)) }
+        }
+    } catch {}
+    if ($env:USERPROFILE) { & $addP $env:USERPROFILE }
+    try {
+        foreach ($ud in @(Get-ChildItem -LiteralPath "C:\Users" -Directory -EA SilentlyContinue)) {
+            if ($ud.Name -match '^(?i)(Public|Default|Default User|All Users|WDAGUtilityAccount)$') { continue }
+            & $addP $ud.FullName
+        }
+    } catch {}
+    return $profs.ToArray()
+}
+
 function Update-VmwareInventoryDisplayNames([hashtable]$RenameByVmxNorm) {
     if (-not $RenameByVmxNorm -or $RenameByVmxNorm.Count -eq 0) { return 0 }
-    $invPath = Join-Path $env:APPDATA "VMware\inventory.vmls"
-    if (-not (Test-Path -LiteralPath $invPath)) { return 0 }
-    try {
-        $raw = [System.IO.File]::ReadAllText($invPath, [System.Text.Encoding]::Default)
-        $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
-        $arr = @($raw -split "\r?\n")
-        $idxToName = @{}
-        foreach ($ln in $arr) {
-            if ($ln -match '^\s*(vmlist\d+)\.config\s*=\s*"([^"]+)"') {
-                $k = $Matches[1]
-                $cfgRaw = $Matches[2].Trim() -replace '\\\\', '\'
-                $norm = try { [System.IO.Path]::GetFullPath($cfgRaw).ToLowerInvariant() } catch { $cfgRaw.ToLowerInvariant() }
-                if ($RenameByVmxNorm.ContainsKey($norm)) {
-                    $idxToName[$k] = $RenameByVmxNorm[$norm]
+    $invCands = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($pr in (Get-OperatorProfileDirs)) { $invCands.Add((Join-Path $pr "AppData\Roaming\VMware\inventory.vmls")) }
+    if ($env:APPDATA) { $invCands.Add((Join-Path $env:APPDATA "VMware\inventory.vmls")) }
+    $seenInv = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $totalUpdated = 0
+    foreach ($invPath in $invCands) {
+        $normInv = try { [System.IO.Path]::GetFullPath($invPath) } catch { $invPath }
+        if (-not $normInv -or -not $seenInv.Add($normInv) -or -not (Test-Path -LiteralPath $normInv)) { continue }
+        try {
+            $raw = [System.IO.File]::ReadAllText($normInv, [System.Text.Encoding]::Default)
+            $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+            $arr = @($raw -split "\r?\n")
+            $idxToName = @{}
+            foreach ($ln in $arr) {
+                if ($ln -match '^\s*(vmlist\d+)\.config\s*=\s*"([^"]+)"') {
+                    $k = $Matches[1]
+                    $cfgRaw = $Matches[2].Trim() -replace '\\\\', '\'
+                    $norm = try { [System.IO.Path]::GetFullPath($cfgRaw).ToLowerInvariant() } catch { $cfgRaw.ToLowerInvariant() }
+                    if ($RenameByVmxNorm.ContainsKey($norm)) {
+                        $idxToName[$k] = $RenameByVmxNorm[$norm]
+                    }
                 }
             }
-        }
-        if ($idxToName.Count -eq 0) { return 0 }
-        $seenDisp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $outLines = New-Object 'System.Collections.Generic.List[string]'
-        $updated = 0
-        foreach ($ln in $arr) {
-            if ($ln -match '^\s*(vmlist\d+)\.DisplayName\s*=') {
-                $k = $Matches[1]
-                if ($idxToName.ContainsKey($k)) {
+            if ($idxToName.Count -eq 0) { continue }
+            $seenDisp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $outLines = New-Object 'System.Collections.Generic.List[string]'
+            $updated = 0
+            foreach ($ln in $arr) {
+                if ($ln -match '^\s*(vmlist\d+)\.DisplayName\s*=') {
+                    $k = $Matches[1]
+                    if ($idxToName.ContainsKey($k)) {
+                        $outLines.Add("$k.DisplayName = `"$($idxToName[$k])`"")
+                        $null = $seenDisp.Add($k)
+                        $updated++
+                        continue
+                    }
+                }
+                $outLines.Add($ln)
+            }
+            foreach ($k in $idxToName.Keys) {
+                if (-not $seenDisp.Contains($k)) {
                     $outLines.Add("$k.DisplayName = `"$($idxToName[$k])`"")
-                    $null = $seenDisp.Add($k)
                     $updated++
-                    continue
                 }
             }
-            $outLines.Add($ln)
-        }
-        foreach ($k in $idxToName.Keys) {
-            if (-not $seenDisp.Contains($k)) {
-                $outLines.Add("$k.DisplayName = `"$($idxToName[$k])`"")
-                $updated++
-            }
-        }
-        $outText = ($outLines.ToArray() -join $nl)
-        if (-not $outText.EndsWith($nl)) { $outText += $nl }
-        [System.IO.File]::WriteAllText($invPath, $outText, [System.Text.Encoding]::Default)
-        return $updated
-    } catch {
-        return 0
+            $outText = ($outLines.ToArray() -join $nl)
+            if (-not $outText.EndsWith($nl)) { $outText += $nl }
+            [System.IO.File]::WriteAllText($normInv, $outText, [System.Text.Encoding]::Default)
+            $totalUpdated += $updated
+        } catch {}
     }
+    return $totalUpdated
 }
 
 function Resolve-VmwareGuiExe {
@@ -213,7 +245,7 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.2 ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  RESTORE SNAPSHOT PC v1.3 HYBRID ($env:COMPUTERNAME <- $BackupId)"
 Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
 
@@ -300,52 +332,185 @@ if ($RestoreMcrClan -eq 1 -and (-not [string]::IsNullOrWhiteSpace($effectiveClan
     Write-Output "[2/5] Lewati update Master .mcr (tidak diminta atau Clan kosong di arsip)."
 }
 
-# 3. Kumpulkan seluruh VM aktif di PC tujuan & petakan slot 1-to-1 per Room & Role (JOB vs TB)!
+# 3. Kumpulkan seluruh VM aktif & standby di VMware Workstation (dukung 100% VM NYALA, SEBAGIAN NYALA, maupun 0 VM NYALA!)
 $vmrun = Resolve-Vmrun
 if (-not $vmrun) { Write-Output "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
 
+function Test-IsIgnoredFolderName([string]$name) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+    $s = $name.Trim().ToLowerInvariant()
+    if ($s -match 'cadangan|cadang|backup|master|template|nonaktif|non-aktif|sampah|rusak|arsip|archive|kosong|unused|dummy|mentah') { return $true }
+    if ($s -match '(^|[\s_\-\./\\|])(bak|off|mati|hapus|old|lama|sisa|base|clone|raw|test|uji|simpan|contoh)($|[\s_\-\./\\|])') { return $true }
+    return $false
+}
+
+function Test-IsIgnoredVmName([string]$dispName, [string]$vmxPath) {
+    $base = if ($vmxPath) { [System.IO.Path]::GetFileNameWithoutExtension($vmxPath) } else { "" }
+    $pDir = if ($vmxPath) { Split-Path -Leaf (Split-Path -Parent $vmxPath) } else { "" }
+    $s = ("$dispName $base $pDir").Trim().ToLowerInvariant()
+    if ($s -match 'cadangan|cadang|backup|master|template|sampah|kosong|nonaktif|arsip|archive|dummy|mentah') { return $true }
+    if ($s -match '(^|[\s_\-\./\\|])(00|bak|rusak|mati|off|test|uji|base|clone|raw|sisa|old|lama|simpan)($|[\s_\-\./\\|])') { return $true }
+    return $false
+}
+
+function New-LocalVmRecord([string]$VmxPath, [bool]$IsRunning) {
+    $vp = try { [System.IO.Path]::GetFullPath($VmxPath) } catch { $VmxPath }
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($vp)
+    $disp = $base; $mac = ""
+    try {
+        foreach ($ln in [System.IO.File]::ReadAllLines($vp, [System.Text.Encoding]::Default)) {
+            if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') { $disp = Clean-DispName $Matches[1] }
+            elseif ($ln -match '^\s*ethernet0\.(generatedAddress|address)\s*=\s*"([^"]+)"') {
+                $candMac = ($Matches[2] -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+                if ($candMac.Length -eq 12) { $mac = $candMac }
+            }
+        }
+    } catch {}
+    $parentDir = Split-Path -Leaf (Split-Path -Parent $vp)
+    $vmNum = 9999
+    if ($disp -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
+    elseif ($disp -match '(?i)\bVMP?\s*(\d+)') { $vmNum = [int]$Matches[1] }
+    elseif ($base -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
+    elseif ($base -match '(\d+)') { $vmNum = [int]$Matches[1] }
+    elseif ($parentDir -match '(\d+)') { $vmNum = [int]$Matches[1] }
+    return [PSCustomObject]@{
+        VmNum       = $vmNum
+        BaseName    = $base
+        DisplayName = $disp
+        VmxPath     = $vp
+        Mac         = $mac
+        IsRunning   = $IsRunning
+        IsTbHint    = ($disp -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($base -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($parentDir -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])')
+    }
+}
+
 $liveVms = @()
 $seenVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+$runningSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+# 3A. VM yang sedang NYALA (vmware-vmx.exe)
+foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
     $cl = [string]$p.CommandLine
     $m = [regex]::Match($cl, '"([^"]+\.vmx)"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if (-not $m.Success) { $m = [regex]::Match($cl, '([A-Za-z]:\\[^\s"]+\.vmx)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase) }
     if ($m.Success) {
-        $vp = $m.Groups[1].Value
+        $vp = try { [System.IO.Path]::GetFullPath($m.Groups[1].Value) } catch { $m.Groups[1].Value }
         if ((Test-Path -LiteralPath $vp) -and $seenVmx.Add($vp)) {
-            $base = [System.IO.Path]::GetFileNameWithoutExtension($vp)
-            $disp = $base; $mac = ""
-            try {
-                foreach ($ln in [System.IO.File]::ReadAllLines($vp, [System.Text.Encoding]::Default)) {
-                    if ($ln -match '^\s*displayName\s*=\s*"([^"]+)"') { $disp = Clean-DispName $Matches[1] }
-                    elseif ($ln -match '^\s*ethernet0\.(generatedAddress|address)\s*=\s*"([^"]+)"') {
-                        $candMac = ($Matches[2] -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
-                        if ($candMac.Length -eq 12) { $mac = $candMac }
+            $null = $runningSet.Add($vp)
+            $liveVms += (New-LocalVmRecord -VmxPath $vp -IsRunning $true)
+        }
+    }
+}
+
+# 3B. Jika VM nyala lebih sedikit dari jumlah VM di arsip (termasuk 0 VM nyala!), lengkapi dari VMware Workstation inventory.vmls (hanya VM standby aktif, 0% cadangan/master!)
+if ($liveVms.Count -lt $bakVms.Count) {
+    $vmlsCands = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($pr in (Get-OperatorProfileDirs)) { $vmlsCands.Add((Join-Path $pr "AppData\Roaming\VMware\inventory.vmls")) }
+    if ($env:APPDATA) { $vmlsCands.Add((Join-Path $env:APPDATA "VMware\inventory.vmls")) }
+    $seenVmls = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $bestVmls = $null; $bestScore = -1
+    foreach ($vmls in $vmlsCands) {
+        $nv = try { [System.IO.Path]::GetFullPath($vmls) } catch { $vmls }
+        if (-not $nv -or -not $seenVmls.Add($nv) -or -not (Test-Path -LiteralPath $nv)) { continue }
+        try {
+            $entries = @{}
+            foreach ($ln in [System.IO.File]::ReadAllLines($nv, [System.Text.Encoding]::Default)) {
+                if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+                    if (-not $entries.ContainsKey($Matches[1])) { $entries[$Matches[1]] = @{} }
+                    $entries[$Matches[1]][$Matches[2]] = $Matches[3]
+                }
+            }
+            $validCnt = 0; $runMatch = 0
+            foreach ($props in $entries.Values) {
+                $cp = if ($props.ContainsKey("config")) { ([string]$props["config"]).Trim() } else { "" }
+                if ($cp -and $cp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $fp = try { [System.IO.Path]::GetFullPath($cp) } catch { $cp }
+                    if ($fp -and (Test-Path -LiteralPath $fp)) {
+                        $validCnt++
+                        if ($runningSet.Contains($fp)) { $runMatch++ }
                     }
                 }
-            } catch {}
-            $parentDir = Split-Path -Leaf (Split-Path -Parent $vp)
-            $vmNum = 9999
-            if ($disp -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
-            elseif ($disp -match '(?i)\bVMP?\s*(\d+)') { $vmNum = [int]$Matches[1] }
-            elseif ($base -match '(?i)R([1-4])S(\d{1,2})\b') { $vmNum = (([int]$Matches[1] - 1) * 9) + [int]$Matches[2] }
-            elseif ($base -match '(\d+)') { $vmNum = [int]$Matches[1] }
-            elseif ($parentDir -match '(\d+)') { $vmNum = [int]$Matches[1] }
-            $liveVms += [PSCustomObject]@{
-                VmNum       = $vmNum
-                BaseName    = $base
-                DisplayName = $disp
-                VmxPath     = $vp
-                Mac         = $mac
-                IsTbHint    = ($disp -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($base -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($parentDir -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])')
+            }
+            $sc = ($runMatch * 1000) + $validCnt
+            if ($validCnt -gt 0 -and $sc -gt $bestScore) {
+                $bestScore = $sc
+                $bestVmls = $entries
+            }
+        } catch {}
+    }
+
+    if ($bestVmls) {
+        $folderMap = @{}
+        foreach ($props in $bestVmls.Values) {
+            $cp   = if ($props.ContainsKey("config"))      { ([string]$props["config"]).Trim() }      else { "" }
+            $tp   = if ($props.ContainsKey("Type"))        { ([string]$props["Type"]).Trim() }        else { "" }
+            $iid  = if ($props.ContainsKey("ItemID"))      { ([string]$props["ItemID"]).Trim() }      else { "" }
+            $pid0 = if ($props.ContainsKey("ParentID"))    { ([string]$props["ParentID"]).Trim() }    else { "" }
+            $dn   = if ($props.ContainsKey("DisplayName")) { Clean-DispName ([string]$props["DisplayName"]) } else { "" }
+            $uu   = if ($props.ContainsKey("UUID"))        { ([string]$props["UUID"]).Trim() }        else { "" }
+            $isFld = ($tp -eq "2") -or ($cp -match '(?i)^folder') -or ($uu -match '(?i)^folder:') -or [string]::IsNullOrEmpty($cp)
+            if ($isFld -and $iid -and $dn) {
+                $folderMap[$iid] = [PSCustomObject]@{ Id = $iid; Name = $dn; ParentId = $pid0 }
+            }
+        }
+        $byFolder = @{}; $rootItems = @(); $seenInv = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($props in $bestVmls.Values) {
+            $cp   = if ($props.ContainsKey("config"))      { ([string]$props["config"]).Trim() }      else { "" }
+            $pid0 = if ($props.ContainsKey("ParentID"))    { ([string]$props["ParentID"]).Trim() }    else { "" }
+            $dn   = if ($props.ContainsKey("DisplayName")) { Clean-DispName ([string]$props["DisplayName"]) } else { "" }
+            if (-not $cp -or -not $cp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            $fp = try { [System.IO.Path]::GetFullPath($cp) } catch { $cp }
+            if (-not $fp -or -not (Test-Path -LiteralPath $fp) -or -not $seenInv.Add($fp)) { continue }
+            if (-not $dn) { $dn = [System.IO.Path]::GetFileNameWithoutExtension($fp) }
+
+            $chain = New-Object 'System.Collections.Generic.List[string]'
+            $cur = $pid0; $g = 0; $vis = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            while ($cur -and $folderMap.ContainsKey($cur) -and $g -lt 12 -and $vis.Add($cur)) {
+                $chain.Insert(0, $folderMap[$cur].Name); $cur = $folderMap[$cur].ParentId; $g++
+            }
+            $it = [PSCustomObject]@{ VmxPath = $fp; DisplayName = $dn; IsRunning = $runningSet.Contains($fp) }
+            if ($chain.Count -gt 0) {
+                $fk = ($chain.ToArray() -join " / ")
+                if (-not $byFolder.ContainsKey($fk)) {
+                    $anyIgn = $false
+                    foreach ($cn in $chain) { if (Test-IsIgnoredFolderName $cn) { $anyIgn = $true; break } }
+                    $byFolder[$fk] = [PSCustomObject]@{ Key = $fk; IsIgnored = $anyIgn; RunningCount = 0; Items = (New-Object 'System.Collections.Generic.List[object]') }
+                }
+                $byFolder[$fk].Items.Add($it)
+                if ($it.IsRunning) { $byFolder[$fk].RunningCount++ }
+            } else {
+                $rootItems += $it
+            }
+        }
+        $nonIgnF = @($byFolder.Values | Where-Object { -not $_.IsIgnored })
+        $stopToAdd = @()
+        if ($nonIgnF.Count -gt 0) {
+            $runF = @($nonIgnF | Where-Object { $_.RunningCount -gt 0 })
+            $pickF = if ($runF.Count -gt 0 -and $runningSet.Count -ge 6) { $runF } else { $nonIgnF }
+            foreach ($fg in $pickF) {
+                foreach ($it in $fg.Items) {
+                    if (-not $it.IsRunning -and (-not (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath))) { $stopToAdd += $it }
+                }
+            }
+        } else {
+            foreach ($it in $rootItems) {
+                if (-not $it.IsRunning -and (-not (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath))) { $stopToAdd += $it }
+            }
+        }
+        foreach ($st in $stopToAdd) {
+            if ($seenVmx.Add($st.VmxPath)) {
+                $liveVms += (New-LocalVmRecord -VmxPath $st.VmxPath -IsRunning $false)
             }
         }
     }
 }
+
 $liveVms = @($liveVms | Sort-Object VmNum, VmxPath, BaseName)
-Write-Output "[3/5] Terdeteksi $($liveVms.Count) VM menyala di PC tujuan -> memetakan slot Room & Role (JOB/TB)..."
+$runCntInit = @($liveVms | Where-Object { $_.IsRunning }).Count
+$offCntInit = $liveVms.Count - $runCntInit
+Write-Output "[3/5] Terdeteksi $($liveVms.Count) VM target di PC tujuan ($runCntInit NYALA | $offCntInit MATI STANDBY) -> memetakan slot Room & Role (JOB/TB)..."
 if ($liveVms.Count -eq 0) {
-    Write-Output "[ERROR] 0 VM menyala di PC tujuan! Nyalakan dulu VM (Open VM) sebelum menjalankan Restore."
+    Write-Output "[ERROR] 0 VM ditemukan di PC tujuan (baik menyala maupun di VMware Workstation inventory.vmls)!"
     exit 1
 }
 
@@ -529,17 +694,44 @@ tsOut.Close
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $directOk = 0; $batchFallback = 0; $failVms = @()
 
-for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
-    $endIdx = [Math]::Min($i + 5, $restorePairs.Count - 1)
-    $chunk = @($restorePairs[$i..$endIdx])
+function Write-BatchFallbackForPair([object]$fp) {
+    $lv = $fp.LocalVm; $bv = $fp.BackupVm
+    try {
+        $hasId = ($RestoreIdpw -eq 1 -and $bv.accounts -and @($bv.accounts).Count -gt 0)
+        $hasKd = ($RestoreKode -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.kode)))
+        $mAksi = if ($hasId -and $hasKd) { "GANTI_ID_DAN_KODE" } elseif ($hasId) { "GANTI_ID" } else { "GANTI_KODE" }
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.AppendLine("CmdId=$BackupId")
+        [void]$sb.AppendLine("BatchId=RESTORE-$($fp.TargetRoomIdx)")
+        [void]$sb.AppendLine("RowNum=0")
+        [void]$sb.AppendLine("RoomLabel=ROOM $($fp.TargetRoomIdx)")
+        [void]$sb.AppendLine("Role=$(if ($bv.role -like 'TB*') { 'TB' } else { 'JOB' })")
+        [void]$sb.AppendLine("TipeRoom=CUSTOMER")
+        [void]$sb.AppendLine("ModeAksi=$mAksi")
+        [void]$sb.AppendLine("SumberId=MANUAL_LIST")
+        [void]$sb.AppendLine("IdPerVm=$([Math]::Max(1, @($bv.accounts).Count))")
+        [void]$sb.AppendLine("NewCode=$([string]$bv.kode)")
+        [void]$sb.AppendLine("[ManualAccounts]")
+        if ($hasId) {
+            foreach ($a in @($bv.accounts)) {
+                if ($a.id -and $a.pw) { [void]$sb.AppendLine("$($a.id)|$($a.pw)") }
+            }
+        }
+        $fn = if ($lv.Mac) { "MAC_$($lv.Mac).batch" } else { "VM_$($lv.VmNum).batch" }
+        [System.IO.File]::WriteAllText((Join-Path $batchDir $fn), $sb.ToString(), $utf8NoBom)
+        return $true
+    } catch {
+        return $false
+    }
+}
 
-    # Step A: Copy VBS + idpw file to guest
-    $copyJobs = @()
-    $chunkIdx = 0
+function Invoke-InjectChunkDirect([object[]]$chunk) {
+    $okPairs = @(); $failedPairs = @()
+    $copyJobs = @(); $chunkIdx = 0
     foreach ($pair in $chunk) {
         $chunkIdx++
         $lv = $pair.LocalVm; $bv = $pair.BackupVm
-        $idpwLocal = Join-Path $tmpWork ("idpw_r" + $pair.TargetRoomIdx + "_s" + $pair.SlotInRoom + "_" + $chunkIdx + ".txt")
+        $idpwLocal = Join-Path $tmpWork ("idpw_r" + $pair.TargetRoomIdx + "_s" + $pair.SlotInRoom + "_" + $chunkIdx + "_" + ([Guid]::NewGuid().ToString("N").Substring(0,4)) + ".txt")
         $hasIdpwToWrite = ($RestoreIdpw -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.idpwRaw)))
         if ($hasIdpwToWrite) {
             [System.IO.File]::WriteAllText($idpwLocal, ([string]$bv.idpwRaw + "`r`n"), $utf8NoBom)
@@ -551,17 +743,14 @@ for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
         $pr = [System.Diagnostics.Process]::Start($psi)
         $copyJobs += [PSCustomObject]@{ Pair = $pair; Proc = $pr; IdpwFile = $idpwLocal; HasIdpw = $hasIdpwToWrite; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
     }
-
-    $readyForIdpw = @(); $failedInChunk = @()
+    $readyForIdpw = @()
     foreach ($j in $copyJobs) {
         $ex = $j.Proc.WaitForExit(14000)
         if (-not $ex) { try { $j.Proc.Kill() } catch {} }
         $ec = if ($ex) { $j.Proc.ExitCode } else { -99 }
         try { $j.Proc.Dispose() } catch {}
-        if ($ec -eq 0) { $readyForIdpw += $j } else { $failedInChunk += $j.Pair }
+        if ($ec -eq 0) { $readyForIdpw += $j } else { $failedPairs += $j.Pair }
     }
-
-    # Copy idpw file for those that need it
     $idJobs = @()
     foreach ($j in $readyForIdpw) {
         if ($j.HasIdpw) {
@@ -579,10 +768,8 @@ for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
         if (-not $ex) { try { $ij.Proc.Kill() } catch {} }
         $ec = if ($ex) { $ij.Proc.ExitCode } else { -99 }
         try { $ij.Proc.Dispose() } catch {}
-        if ($ec -eq 0) { $readyRun += $ij.Job } else { $failedInChunk += $ij.Job.Pair }
+        if ($ec -eq 0) { $readyRun += $ij.Job } else { $failedPairs += $ij.Job.Pair }
     }
-
-    # Run VBScript restore inside each VM
     $runJobs = @()
     foreach ($j in $readyRun) {
         $lv = $j.Pair.LocalVm; $bv = $j.Pair.BackupVm
@@ -601,41 +788,94 @@ for ($i = 0; $i -lt $restorePairs.Count; $i += 6) {
         if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
         $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
         try { $rj.Proc.Dispose() } catch {}
-        if ($ec -eq 0) { $directOk++ } else { $failedInChunk += $rj.Pair }
+        if ($ec -eq 0) { $okPairs += $rj.Pair } else { $failedPairs += $rj.Pair }
     }
+    return [PSCustomObject]@{ Ok = $okPairs; Failed = $failedPairs }
+}
 
-    # Fallback .batch untuk VM mana pun yang gagal via vmrun (otomatis diproses VMQueueAgent saat boot!)
-    foreach ($fp in $failedInChunk) {
-        $lv = $fp.LocalVm; $bv = $fp.BackupVm
-        try {
-            $hasId = ($RestoreIdpw -eq 1 -and $bv.accounts -and @($bv.accounts).Count -gt 0)
-            $hasKd = ($RestoreKode -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.kode)))
-            $mAksi = if ($hasId -and $hasKd) { "GANTI_ID_DAN_KODE" } elseif ($hasId) { "GANTI_ID" } else { "GANTI_KODE" }
-            $sb = New-Object System.Text.StringBuilder
-            [void]$sb.AppendLine("CmdId=$BackupId")
-            [void]$sb.AppendLine("BatchId=RESTORE-$($fp.TargetRoomIdx)")
-            [void]$sb.AppendLine("RowNum=0")
-            [void]$sb.AppendLine("RoomLabel=ROOM $($fp.TargetRoomIdx)")
-            [void]$sb.AppendLine("Role=$(if ($bv.role -like 'TB*') { 'TB' } else { 'JOB' })")
-            [void]$sb.AppendLine("TipeRoom=CUSTOMER")
-            [void]$sb.AppendLine("ModeAksi=$mAksi")
-            [void]$sb.AppendLine("SumberId=MANUAL_LIST")
-            [void]$sb.AppendLine("IdPerVm=$([Math]::Max(1, @($bv.accounts).Count))")
-            [void]$sb.AppendLine("NewCode=$([string]$bv.kode)")
-            [void]$sb.AppendLine("[ManualAccounts]")
-            if ($hasId) {
-                foreach ($a in @($bv.accounts)) {
-                    if ($a.id -and $a.pw) { [void]$sb.AppendLine("$($a.id)|$($a.pw)") }
-                }
-            }
-            $fn = if ($lv.Mac) { "MAC_$($lv.Mac).batch" } else { "VM_$($lv.VmNum).batch" }
-            [System.IO.File]::WriteAllText((Join-Path $batchDir $fn), $sb.ToString(), $utf8NoBom)
-            $batchFallback++
-        } catch {
-            $failVms += $lv.BaseName
+$runningPairs = @($restorePairs | Where-Object { $_.LocalVm.IsRunning })
+$stoppedPairs = @($restorePairs | Where-Object { -not $_.LocalVm.IsRunning })
+
+# 4A. Inject langsung ke VM yang sedang NYALA (6 paralel!)
+if ($runningPairs.Count -gt 0) {
+    Write-Output "      [4A] Mengisi $($runningPairs.Count) VM yang sedang NYALA (6 paralel)..."
+    for ($i = 0; $i -lt $runningPairs.Count; $i += 6) {
+        $endIdx = [Math]::Min($i + 5, $runningPairs.Count - 1)
+        $chunk = @($runningPairs[$i..$endIdx])
+        $res = Invoke-InjectChunkDirect $chunk
+        $directOk += $res.Ok.Count
+        foreach ($fp in $res.Failed) {
+            if (Write-BatchFallbackForPair $fp) { $batchFallback++ } else { $failVms += $fp.LocalVm.BaseName }
         }
+        Write-Output ("      Batch Nyala {0}-{1}/{2}: direct_ok={3} batch_fallback={4} fail={5}" -f ($i + 1), ($endIdx + 1), $runningPairs.Count, $directOk, $batchFallback, $failVms.Count)
     }
-    Write-Output ("      Batch {0}-{1}/{2}: direct_ok={3} batch_fallback={4} fail={5}" -f ($i + 1), ($endIdx + 1), $restorePairs.Count, $directOk, $batchFallback, $failVms.Count)
+}
+
+# 4B. Untuk VM yang awalnya MATI -> bangunkan ringan 6 VM/batch -> inject langsung -> matikan bersih (0% race condition!)
+if ($stoppedPairs.Count -gt 0) {
+    $offBatchSz = 6
+    $totOffB = [int][Math]::Ceiling($stoppedPairs.Count / [double]$offBatchSz)
+    Write-Output "      [4B] Mengisi $($stoppedPairs.Count) VM yang awalnya MATI (Rolling Batch $offBatchSz VM x $totOffB gelombang, Anti-SSD)..."
+    for ($bi = 0; $bi -lt $totOffB; $bi++) {
+        $sI = $bi * $offBatchSz
+        $eI = [Math]::Min($sI + $offBatchSz - 1, $stoppedPairs.Count - 1)
+        $bPairs = @($stoppedPairs[$sI..$eI])
+        Write-Output "      [BATCH MATI $($bi + 1)/$totOffB] Menyalakan sementara $($bPairs.Count) VM (nogui) untuk isi ID/PW & Kode..."
+        $booted = @()
+        foreach ($bp in $bPairs) {
+            $vx = $bp.LocalVm.VmxPath
+            try {
+                $vd = Split-Path -Parent $vx
+                if ($vd -and (Test-Path -LiteralPath $vd)) {
+                    foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                        Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                    }
+                }
+            } catch {}
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws start `"$vx`" nogui"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $ex = $p.WaitForExit(45000)
+            if (-not $ex) { try { $p.Kill() } catch {} }
+            try { $p.Dispose() } catch {}
+            $booted += $bp
+            Start-Sleep -Milliseconds 1500
+        }
+        Start-Sleep -Seconds 8
+        $swB = [System.Diagnostics.Stopwatch]::StartNew()
+        $pendB = @($booted)
+        while ($pendB.Count -gt 0 -and $swB.Elapsed.TotalSeconds -lt 65) {
+            $res = Invoke-InjectChunkDirect $pendB
+            if ($res.Ok.Count -gt 0) {
+                $directOk += $res.Ok.Count
+                Write-Output ("        -> Terisi langsung {0}/{1} VM pada batch {2} ({3}s)" -f ($booted.Count - $res.Failed.Count), $booted.Count, ($bi + 1), [int]$swB.Elapsed.TotalSeconds)
+            }
+            $pendB = @($res.Failed)
+            if ($pendB.Count -gt 0) { Start-Sleep -Seconds 3 }
+        }
+        $swB.Stop()
+        foreach ($fp in $pendB) {
+            if (Write-BatchFallbackForPair $fp) { $batchFallback++ } else { $failVms += $fp.LocalVm.BaseName }
+        }
+        # Matikan kembali batch ini secara bersih sebelum lanjut Rename + Gelombang Nyala Akhir
+        foreach ($bp in $booted) {
+            $vx = $bp.LocalVm.VmxPath
+            $pS = Start-Process -FilePath $vmrun -ArgumentList "-T ws stop `"$vx`" soft" -WindowStyle Hidden -PassThru
+            $null = $pS.WaitForExit(10000)
+            $pH = Start-Process -FilePath $vmrun -ArgumentList "-T ws stop `"$vx`" hard" -WindowStyle Hidden -PassThru
+            $null = $pH.WaitForExit(12000)
+            try {
+                foreach ($pp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+                    if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($vx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        Stop-Process -Id ([int]$pp.ProcessId) -Force -EA SilentlyContinue
+                    }
+                }
+            } catch {}
+        }
+        Start-Sleep -Seconds 2
+    }
 }
 
 # 5. METODE ANTI-SSD 100%: Matikan semua VM target dulu -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
