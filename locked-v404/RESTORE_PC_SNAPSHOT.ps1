@@ -22,7 +22,7 @@ param(
     [string]$ClanOverrideB64 = "",
     [string]$HubHttpUrl = "",
     [string]$HubSecret = "",
-    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9e3721b349ee4bcab50b8f84e4bb22c51e542a99/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/efd67bbf49e00c656e4277ea69406617d3ef8193/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
@@ -246,7 +246,7 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.3 HYBRID ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  RESTORE SNAPSHOT PC v1.6 HYBRID ($env:COMPUTERNAME <- $BackupId)"
 Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
 
@@ -999,20 +999,21 @@ if ($RestartVms -eq 1) {
         }
     }
 
-    # Phase A3: SOP Tampilan Workstation Owner (saat 0 VM menyala -> 100% cepat & bebas bug!):
-    # 2 Jendela (70%|30% jika 2 folder) atau 1 Jendela Full -> Pre-Open All Tabs -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge!
+    # Phase A3: SOP Tampilan Workstation Owner v9.0 (saat 0 VM menyala -> Anti-Hang 110s Hard Timeout + Auto-Bridge Session 1!):
+    # 2 Jendela (70%|30% jika 2 folder VMware 11/12+) atau 1 Jendela Full (VMware 10 / 1 folder) -> Pre-Open All Tabs -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge!
     $aliveBeforeGui = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
     if ($aliveBeforeGui -eq 0) {
-        Write-Output "      [WORKSTATION SOP v8.8] Menata tampilan VMware (2/1 Jendela proporsional -> Pre-Open Tabs -> Tutup Library -> Small Thumbnails -> Resize rapat) sebelum menyalakan VM..."
+        $curSessId = try { (Get-Process -Id $PID).SessionId } catch { 1 }
+        Write-Output "      [WORKSTATION SOP v9.0] Menata tampilan VMware (Session=$curSessId | hard timeout 110s -> 2/1 Jendela -> Pre-Open Tabs -> Tutup Library -> Small Thumbnails -> Resize) sebelum menyalakan VM..."
         $sopScriptPath = ""
         try {
             $tmpSop = Join-Path $tmpWork "OPEN_VM_V88_SOP.ps1"
             $wcSop = New-Object System.Net.WebClient
-            $wcSop.Headers.Add("User-Agent", "PB-Command-Center/RestoreV14")
+            $wcSop.Headers.Add("User-Agent", "PB-Command-Center/RestoreV16")
             try { $wcSop.DownloadFile($OpenVmV8Url, $tmpSop) } finally { $wcSop.Dispose() }
             if ((Test-Path -LiteralPath $tmpSop) -and (Get-Item -LiteralPath $tmpSop).Length -gt 20000) {
                 $sopScriptPath = $tmpSop
-                # Juga perbarui salinan lokal OPEN_VM_V85.ps1 agar tombol/skrip lokal ikut versi v8.8
+                # Juga perbarui salinan lokal OPEN_VM_V85.ps1 agar tombol/skrip lokal ikut versi v9.0
                 try { Copy-Item -LiteralPath $tmpSop -Destination (Join-Path $hostDir "OPEN_VM_V85.ps1") -Force -EA SilentlyContinue } catch {}
             }
         } catch {
@@ -1023,17 +1024,94 @@ if ($RestartVms -eq 1) {
             if (Test-Path -LiteralPath $localSop) { $sopScriptPath = $localSop }
         }
         if ($sopScriptPath) {
+            $sopTimeoutSec = 110
             try {
-                $pSop = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",$sopScriptPath,"-SkipStartVm","-NoPrompt") -Wait -PassThru -WindowStyle Hidden
-                Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation selesai (Exit=$($pSop.ExitCode)) -> siap menyalakan VM di background (nogui)!"
+                if ($curSessId -eq 0) {
+                    # HostSheetBridge sedang di Session 0 -> jalankan GUI SOP melalui Interactive Scheduled Task (Session 1) + hard timeout 110s!
+                    $activeUser = ""
+                    try {
+                        foreach ($exp in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue)) {
+                            $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -EA SilentlyContinue
+                            if ($own -and $own.User) {
+                                $activeUser = if ($own.Domain) { "$($own.Domain)\$($own.User)" } else { [string]$own.User }
+                                break
+                            }
+                        }
+                    } catch {}
+                    if ($activeUser) {
+                        Write-Output "      [SESSION-1 BRIDGE] HostSheetBridge di Session 0 -> meluncurkan SOP Workstation di Interactive Session 1 ($activeUser, maks ${sopTimeoutSec}s)..."
+                        $sopDoneFlag = Join-Path $tmpWork "sop_done.flag"
+                        $sopWrap = Join-Path $tmpWork "run_sop_s1.ps1"
+                        $wrapBody = @"
+& "$sopScriptPath" -SkipStartVm -NoPrompt
+Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding UTF8 -Force
+"@
+                        [System.IO.File]::WriteAllText($sopWrap, $wrapBody, [System.Text.Encoding]::UTF8)
+                        $tn = "PB_Restore_GuiSop_Temp"
+                        try { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -EA SilentlyContinue } catch {}
+                        $act = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$sopWrap`""
+                        $princ = New-ScheduledTaskPrincipal -UserId $activeUser -LogonType Interactive -RunLevel Highest
+                        $sett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+                        Register-ScheduledTask -TaskName $tn -Action $act -Principal $princ -Settings $sett -Force | Out-Null
+                        Start-ScheduledTask -TaskName $tn
+                        $swSop = [System.Diagnostics.Stopwatch]::StartNew()
+                        $sopDone = $false
+                        while ($swSop.Elapsed.TotalSeconds -lt $sopTimeoutSec) {
+                            if (Test-Path -LiteralPath $sopDoneFlag) { $sopDone = $true; break }
+                            Start-Sleep -Seconds 2
+                        }
+                        $swSop.Stop()
+                        if ($sopDone) {
+                            $flagVal = try { (Get-Content -LiteralPath $sopDoneFlag -Raw -EA SilentlyContinue).Trim() } catch { "OK" }
+                            Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation di Session 1 selesai dalam $([int]$swSop.Elapsed.TotalSeconds)s ($flagVal) -> siap menyalakan VM!"
+                        } else {
+                            Write-Output "      [WORKSTATION SOP TIMEOUT ${sopTimeoutSec}s] Session-1 task melebihi batas -> hentikan SOP & lanjut menyalakan semua VM!"
+                            try { Stop-ScheduledTask -TaskName $tn -EA SilentlyContinue } catch {}
+                            try {
+                                foreach ($op in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -EA SilentlyContinue)) {
+                                    if ([string]$op.CommandLine -match '(?i)OPEN_VM_V88_SOP\.ps1|run_sop_s1\.ps1') {
+                                        Stop-Process -Id ([int]$op.ProcessId) -Force -EA SilentlyContinue
+                                    }
+                                }
+                            } catch {}
+                        }
+                        try { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -EA SilentlyContinue } catch {}
+                    } else {
+                        Write-Output "      [SESSION-0 WARN] Tidak ada sesi desktop interaktif (explorer.exe) -> lewati GUI SOP & langsung menyalakan semua VM!"
+                    }
+                } else {
+                    # Interactive Session 1: jalankan langsung dengan ProcessStartInfo + hard timeout 110 detik (0% risiko hang selamanya!)
+                    $psiSop = New-Object System.Diagnostics.ProcessStartInfo
+                    $psiSop.FileName = "powershell.exe"
+                    $psiSop.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sopScriptPath`" -SkipStartVm -NoPrompt"
+                    $psiSop.UseShellExecute = $false
+                    $psiSop.CreateNoWindow = $true
+                    $psiSop.RedirectStandardOutput = $true
+                    $psiSop.RedirectStandardError = $true
+                    $swSop = [System.Diagnostics.Stopwatch]::StartNew()
+                    $pSop = [System.Diagnostics.Process]::Start($psiSop)
+                    $tSopOut = $pSop.StandardOutput.ReadToEndAsync()
+                    $tSopErr = $pSop.StandardError.ReadToEndAsync()
+                    $exSop = $pSop.WaitForExit($sopTimeoutSec * 1000)
+                    $swSop.Stop()
+                    if ($exSop) {
+                        $sopEc = $pSop.ExitCode
+                        try { $pSop.Dispose() } catch {}
+                        Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation selesai dalam $([int]$swSop.Elapsed.TotalSeconds)s (Exit=$sopEc) -> siap menyalakan VM di background (nogui)!"
+                    } else {
+                        try { $pSop.Kill() } catch {}
+                        try { $pSop.Dispose() } catch {}
+                        Write-Output "      [WORKSTATION SOP TIMEOUT ${sopTimeoutSec}s] Penataan GUI melebihi batas -> paksa stop SOP & lanjut langsung menyalakan semua VM!"
+                    }
+                }
                 $sopLog = Join-Path $hostDir "open_vm_v8_test.log"
                 if (Test-Path -LiteralPath $sopLog) {
-                    foreach ($sl in @(Get-Content -LiteralPath $sopLog -Tail 12 -EA SilentlyContinue)) {
-                        if ($sl -match 'Jendela|EVALUASI|WARN|ERROR|STOP AMAN') { Write-Output ("        " + $sl.Trim()) }
+                    foreach ($sl in @(Get-Content -LiteralPath $sopLog -Tail 14 -EA SilentlyContinue)) {
+                        if ($sl -match 'Jendela|EVALUASI|WARN|ERROR|STOP AMAN|SELESAI') { Write-Output ("        " + $sl.Trim()) }
                     }
                 }
             } catch {
-                Write-Output "      [WARN] Gagal menjalankan penataan SOP Workstation: $($_.Exception.Message)"
+                Write-Output "      [WARN] Gagal menjalankan penataan SOP Workstation: $($_.Exception.Message) -> tetap lanjut menyalakan semua VM!"
             }
         } else {
             $vmwGui = Resolve-VmwareGuiExe
