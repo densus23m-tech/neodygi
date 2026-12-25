@@ -1995,11 +1995,13 @@ public static class VmHybridOpenerV8
         LoadStrictInventory(foldersArg, maxFoldersArg, targetVmArg, out folders, out rootVms, out skipped, out warnings);
 
         bool isVmw10 = (vmwMaj > 0 && vmwMaj <= 10);
-        // Fleksibel: 2 folder -> otomatis 2 jendela (Jendela 1 terbanyak, Jendela 2 sedikit); 1 folder / root -> 1 jendela penuh!
-        bool need2Win = (folders.Count >= 2);
+        // SOP Owner: VMware 10 DIPAKSA 1 jendela penuh (100%) walaupun kebaca >=2 folder!
+        // VMware 11 / 12+: 2 folder -> otomatis 2 jendela proporsional (70% | 30%) karena batas keras 28 VM/jendela.
+        bool need2Win = (!isVmw10 && folders.Count >= 2);
 
         List<List<VmItemInfo>> windowsVms = new List<List<VmItemInfo>>();
         List<string> windowFolderNames = new List<string>();
+        List<FolderGroup> win1ExtraFolders = new List<FolderGroup>();
         List<VmItemInfo> allTargetVms = new List<VmItemInfo>();
 
         if (folders.Count > 0)
@@ -2019,6 +2021,7 @@ public static class VmHybridOpenerV8
                 foreach (FolderGroup fg in folders) combined.AddRange(fg.Vms);
                 windowsVms.Add(combined);
                 windowFolderNames.Add(folders[0].Name);
+                for (int fi = 1; fi < folders.Count; fi++) win1ExtraFolders.Add(folders[fi]);
                 allTargetVms.AddRange(combined);
             }
         }
@@ -2217,11 +2220,26 @@ public static class VmHybridOpenerV8
                 int tabs1Before = CountOpenTabs(fvH1);
                 if (windowsVms.Count >= 1 && tabs1Before >= 0 && tabs1Before < windowsVms[0].Count)
                 {
+                    int firstCount = (folders.Count > 0) ? folders[0].Vms.Count : windowsVms[0].Count;
                     Log("  [FIX-VIEW] Jendela 1 baru memiliki " + tabs1Before + " tab (< " + windowsVms[0].Count + " VM) -> membuka semua tab '" + fvLbl1 + "' (0 VM restart)...", ConsoleColor.Cyan);
                     if (SelectFolderTabOnly(fvH1, windowFolderNames.Count > 0 ? windowFolderNames[0] : "", tabDelayMs, false))
                     {
                         Thread.Sleep(tabDelayMs);
-                        OpenAllTabsInActiveFolder(fvH1, windowFolderNames.Count > 0 ? windowFolderNames[0] : "", windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+                        OpenAllTabsInActiveFolder(fvH1, windowFolderNames.Count > 0 ? windowFolderNames[0] : "", firstCount, tabDelayMs, openTabsSettleSec);
+                    }
+                    foreach (FolderGroup xfg in win1ExtraFolders)
+                    {
+                        Log("  [FIX-VIEW VMW10 1-WIN] Membuka tab folder tambahan '" + xfg.Name + "' (" + xfg.Vms.Count + " VM) di Jendela 1 yang sama...", ConsoleColor.Cyan);
+                        if (SelectFolderTabOnly(fvH1, xfg.Name, tabDelayMs, false))
+                        {
+                            Thread.Sleep(tabDelayMs);
+                            OpenAllTabsInActiveFolder(fvH1, xfg.Name, xfg.Vms.Count, tabDelayMs, openTabsSettleSec);
+                            if (SelectFolderTabOnly(fvH1, xfg.Name, tabDelayMs, true))
+                            {
+                                SwitchFolderViewModeUniversal(fvH1, xfg.Name, "Small", 0.735, false);
+                                Thread.Sleep(450);
+                            }
+                        }
                     }
                 }
                 FinishWindowToSmallThumbnailsAndResize(fvH1, fvLbl1, wa.Left, wa.Top, wa.Width, wa.Height, wa, tabDelayMs);
@@ -2229,8 +2247,9 @@ public static class VmHybridOpenerV8
                 DismissAnyVmwarePopupIfPresent();
                 MoveWindow(fvH1, wa.Left, wa.Top, wa.Width, wa.Height, true);
                 var fvSt = DetectActiveFolderView(fvH1, fvLbl1);
-                Log(string.Format("  [EVAL FIX-VIEW v8.8] Jendela 1 ['{0}'] : title='{1}' | folderActive={2} ({3}) | libOpen={4}",
-                    fvLbl1, GetWindowTitle(fvH1), fvSt.Active ? "YA" : "TIDAK", fvSt.ActiveReason, IsLibrarySidebarVisible(fvH1) ? "YA" : "TIDAK"),
+                Log(string.Format("  [EVAL FIX-VIEW v8.9] Jendela 1 ['{0}']{1} : title='{2}' | folderActive={3} ({4}) | libOpen={5}",
+                    fvLbl1, isVmw10 && win1ExtraFolders.Count > 0 ? " (VMware 10 Paksa 1 Jendela)" : "",
+                    GetWindowTitle(fvH1), fvSt.Active ? "YA" : "TIDAK", fvSt.ActiveReason, IsLibrarySidebarVisible(fvH1) ? "YA" : "TIDAK"),
                     fvSt.Active ? ConsoleColor.Green : ConsoleColor.Yellow);
             }
             else
@@ -2365,11 +2384,32 @@ public static class VmHybridOpenerV8
         if (SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false))
         {
             Thread.Sleep(tabDelayMs);
-            OpenAllTabsInActiveFolder(h1, windowFolderNames[0], windowsVms[0].Count, tabDelayMs, openTabsSettleSec);
+            int firstFolderCnt = (folders.Count > 0) ? folders[0].Vms.Count : windowsVms[0].Count;
+            OpenAllTabsInActiveFolder(h1, windowFolderNames[0], firstFolderCnt, tabDelayMs, openTabsSettleSec);
         }
         else
         {
             Log("  [WARN] Gagal memilih Folder 1 '" + f1Label + "' -> lanjutkan tahap berikutnya...", ConsoleColor.Yellow);
+        }
+
+        // VMware 10 paksa 1 jendela: jika terdeteksi >=2 folder, buka semua tab folder tambahan di JENDELA 1 yang sama!
+        foreach (FolderGroup xfg in win1ExtraFolders)
+        {
+            Log("  [VMW10 1-JENDELA] Membuka tab folder tambahan '" + xfg.Name + "' (" + xfg.Vms.Count + " VM) di Jendela 1 yang sama...", ConsoleColor.Cyan);
+            if (SelectFolderTabOnly(h1, xfg.Name, tabDelayMs, false))
+            {
+                Thread.Sleep(tabDelayMs);
+                OpenAllTabsInActiveFolder(h1, xfg.Name, xfg.Vms.Count, tabDelayMs, openTabsSettleSec);
+                if (SelectFolderTabOnly(h1, xfg.Name, tabDelayMs, true))
+                {
+                    SwitchFolderViewModeUniversal(h1, xfg.Name, "Small", 0.735, false);
+                    Thread.Sleep(450);
+                }
+            }
+            else
+            {
+                Log("  [WARN] Gagal memilih folder tambahan '" + xfg.Name + "' di Jendela 1.", ConsoleColor.Yellow);
+            }
         }
 
         // =========================================================================
@@ -2414,7 +2454,7 @@ public static class VmHybridOpenerV8
         }
         else
         {
-            Log("\n[5/7] Mode 1 Jendela -> skip Jendela 2.", ConsoleColor.DarkGray);
+            Log("\n[5/7] Mode 1 Jendela" + (isVmw10 && win1ExtraFolders.Count > 0 ? " (VMware 10 dipaksa 1 jendela meski " + folders.Count + " folder)" : "") + " -> skip Jendela 2.", ConsoleColor.DarkGray);
         }
 
         // =========================================================================
