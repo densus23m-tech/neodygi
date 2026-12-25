@@ -22,7 +22,7 @@ param(
     [string]$ClanOverrideB64 = "",
     [string]$HubHttpUrl = "",
     [string]$HubSecret = "",
-    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/cb396e24a415a41562c78b044ce9c7bc94b1da10/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9e3721b349ee4bcab50b8f84e4bb22c51e542a99/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
