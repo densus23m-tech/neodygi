@@ -57,9 +57,23 @@ $tmpDir = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_upd_safe_" +
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
 # 1. Matikan SEMUA VM yang sedang menyala agar file PB shared 100% bebas lock & anti-corrupt!
+#    (KECUALI PC Utility seperti PC SCRAPE / JASA LOGIN karena VM-nya adalah VM WEB/VMP, bukan VM PB GB!)
+$cfgPcName = ""
+try {
+    $cfgP = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host\config.ini"
+    if (Test-Path -LiteralPath $cfgP) {
+        foreach ($ln in [System.IO.File]::ReadAllLines($cfgP, [System.Text.Encoding]::UTF8)) {
+            if ($ln.Trim() -match '^PcName\s*=\s*(.+)$') { $cfgPcName = $Matches[1].Trim(); break }
+        }
+    }
+} catch {}
+$isUtilityPc = ($cfgPcName -match '(?i)SCRAPE|JASA\s*LOGIN') -or ($env:COMPUTERNAME -match '(?i)SCRAPE|JASA\s*LOGIN')
+
 $vmrun = Resolve-Vmrun
 $runningVmx = @()
-if ($vmrun) {
+if ($isUtilityPc) {
+    Write-Output "[1/4] Terdeteksi PC Utility ($cfgPcName) -> SKIP matikan VM agar VM WEB/VMP tetap jalan 100%!"
+} elseif ($vmrun) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($ln in (& $vmrun -T ws list 2>&1)) {
         $t = ($ln.ToString()).Trim()

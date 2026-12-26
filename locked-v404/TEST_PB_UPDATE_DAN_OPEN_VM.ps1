@@ -21,7 +21,9 @@
     [ValidateSet("OWNER", "MT_PB", "AUTO_REBOOT")]
     [string]$TriggerReason = "OWNER",
     [int]$MaxRebootUptimeSec = 120,
-    [int]$InitialUptimeSec = -1
+    [int]$InitialUptimeSec = -1,
+    [switch]$ElevatedChild,
+    [string]$LogMirrorFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +31,101 @@ $ErrorActionPreference = "Stop"
 
 $V83_COMMIT = "efd67bbf49e00c656e4277ea69406617d3ef8193"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# === FIX v3.3 ANTI-UIPI: Auto-elevate senyap saat HostSheetBridge jalan Medium Integrity (Admin=TIDAK) ===
+# ZLauncher.exe berjalan High Integrity (Admin), sehingga proses Medium Integrity diblokir Windows UIPI
+# saat membaca UIA maupun mengklik tombol UPDATE! Jika UAC Never-Notify (ConsentPromptBehaviorAdmin=0),
+# elevate otomatis tanpa popup UAC sambil tetap mengalirkan log live ke Dashboard!
+if (-not $isAdmin -and -not $ElevatedChild -and -not $DryRun -and -not $FixViewOnly -and -not $SkipPbUpdate) {
+    $canSilentElevate = $false
+    try {
+        $uacReg = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -EA SilentlyContinue
+        if ($uacReg -and ([int]$uacReg.ConsentPromptBehaviorAdmin -eq 0 -or [int]$uacReg.EnableLUA -eq 0)) {
+            $canSilentElevate = $true
+        }
+    } catch {}
+
+    if ($canSilentElevate -and $PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        $elevLog = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_upd_elev_" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".log")
+        try { [System.IO.File]::WriteAllText($elevLog, "", [System.Text.Encoding]::UTF8) } catch {}
+        Write-Host "[AUTO-ELEVATE v3.3] Host non-Admin + UAC Never-Notify -> menaikkan PB Updater ke Admin agar UIA & klik tombol UPDATE 100% tembus UIPI!" -ForegroundColor Cyan
+
+        $argList = New-Object 'System.Collections.Generic.List[string]'
+        $argList.Add("-NoProfile")
+        $argList.Add("-NonInteractive")
+        $argList.Add("-ExecutionPolicy")
+        $argList.Add("Bypass")
+        $argList.Add("-File")
+        $argList.Add("`"$PSCommandPath`"")
+        foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+            $k = $kv.Key; $v = $kv.Value
+            if ($k -in @("ElevatedChild", "LogMirrorFile")) { continue }
+            if ($v -is [switch]) {
+                if ($v.IsPresent) { $argList.Add("-$k") }
+            } elseif ($v -is [string]) {
+                if (-not [string]::IsNullOrEmpty($v)) {
+                    $esc = $v.Replace('"', '\"')
+                    $argList.Add("-$k")
+                    $argList.Add("`"$esc`"")
+                }
+            } else {
+                $argList.Add("-$k")
+                $argList.Add([string]$v)
+            }
+        }
+        $argList.Add("-ElevatedChild")
+        $argList.Add("-LogMirrorFile")
+        $argList.Add("`"$elevLog`"")
+
+        try {
+            $ep = Start-Process -FilePath "powershell.exe" -ArgumentList ($argList -join " ") -Verb RunAs -WindowStyle Hidden -PassThru
+            $readPos = [int64]0
+            while (-not $ep.HasExited) {
+                Start-Sleep -Milliseconds 600
+                if (Test-Path -LiteralPath $elevLog) {
+                    try {
+                        $fs = New-Object System.IO.FileStream($elevLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                        try {
+                            if ($fs.Length -gt $readPos) {
+                                $fs.Seek($readPos, [System.IO.SeekOrigin]::Begin) | Out-Null
+                                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                                $chunk = $sr.ReadToEnd()
+                                $readPos = $fs.Position
+                                $sr.Close()
+                                if ($chunk) { [Console]::Write($chunk) }
+                            }
+                        } finally { $fs.Close() }
+                    } catch {}
+                }
+            }
+            Start-Sleep -Milliseconds 300
+            if (Test-Path -LiteralPath $elevLog) {
+                try {
+                    $fs = New-Object System.IO.FileStream($elevLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                    try {
+                        if ($fs.Length -gt $readPos) {
+                            $fs.Seek($readPos, [System.IO.SeekOrigin]::Begin) | Out-Null
+                            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                            $chunk = $sr.ReadToEnd()
+                            $sr.Close()
+                            if ($chunk) { [Console]::Write($chunk) }
+                        }
+                    } finally { $fs.Close() }
+                } catch {}
+                try { Remove-Item -LiteralPath $elevLog -Force -EA SilentlyContinue } catch {}
+            }
+            exit ([int]$ep.ExitCode)
+        } catch {
+            Write-Host "[AUTO-ELEVATE WARN] Gagal elevate ($($_.Exception.Message)) -> lanjut mode biasa..." -ForegroundColor Yellow
+        }
+    }
+}
+
+if (-not [string]::IsNullOrWhiteSpace($LogMirrorFile)) {
+    $env:PB_ELEV_LOG_MIRROR = $LogMirrorFile
+}
 
 if (-not ("PbUptimeNative" -as [type])) {
     Add-Type -TypeDefinition @"
@@ -43,10 +140,8 @@ public static class PbUptimeNative {
 $currentUptimeSec   = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 1000.0)
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT PASCA-RESTART / MT PB v3.1: Z-LAUNCHER v2.2 -> OPEN VM v8.5" -ForegroundColor Cyan
+Write-Host "  BOT PASCA-RESTART / MT PB v3.3: Z-LAUNCHER v2.3 (AUTO-ADMIN + 3-LAPIS KLIK) -> OPEN VM v9.0" -ForegroundColor Cyan
 Write-Host "  - Trigger : $TriggerReason | CPU Up Time: ${effectiveUptimeSec}s (batas reboot: < ${MaxRebootUptimeSec}s / 2 mnt)" -ForegroundColor Yellow
 Write-Host "  - Tahap 1 : Wajib cek Z-Launcher PB 1x (Anti-Stuck ${StuckTimeoutSec}s kill & ulang)" -ForegroundColor Green
 Write-Host "              Jika server masih MT -> tahan buka VM + cek ulang tiap ${MtRetryIntervalMin} mnt!" -ForegroundColor Green
@@ -140,6 +235,11 @@ public static class PbLauncherAutoUpdaterV2
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -186,6 +286,7 @@ public static class PbLauncherAutoUpdaterV2
     }
 
     private static string _logPath = "";
+    private static string _mirrorLogPath = "";
 
     private static void Log(string msg, ConsoleColor color)
     {
@@ -201,6 +302,12 @@ public static class PbLauncherAutoUpdaterV2
         {
             if (!string.IsNullOrEmpty(_logPath))
                 File.AppendAllText(_logPath, line + Environment.NewLine, Encoding.UTF8);
+        }
+        catch { }
+        try
+        {
+            if (!string.IsNullOrEmpty(_mirrorLogPath))
+                File.AppendAllText(_mirrorLogPath, line + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
     }
@@ -675,30 +782,79 @@ public static class PbLauncherAutoUpdaterV2
         return found;
     }
 
-    private static bool ClickFallbackUpdateCoord(IntPtr hwnd)
+    private static bool ForceFocusWindow(IntPtr hwnd)
     {
+        if (hwnd == IntPtr.Zero) return false;
         try
         {
-            if (hwnd == IntPtr.Zero) return false;
             if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+            else ShowWindow(hwnd, 5);
+            // Lepaskan ForegroundLock Windows lewat ALT tap + AttachThreadInput + TOPMOST bounce
+            keybd_event(0x12, 0, 0, UIntPtr.Zero);
+            keybd_event(0x12, 0, 0x0002, UIntPtr.Zero);
+
+            IntPtr fg = GetForegroundWindow();
+            uint fgTid = 0, curTid = GetCurrentThreadId(), tgtTid = 0;
+            uint dummyPid;
+            if (fg != IntPtr.Zero) fgTid = GetWindowThreadProcessId(fg, out dummyPid);
+            tgtTid = GetWindowThreadProcessId(hwnd, out dummyPid);
+
+            if (fgTid != 0 && fgTid != curTid) AttachThreadInput(curTid, fgTid, true);
+            if (tgtTid != 0 && tgtTid != curTid) AttachThreadInput(curTid, tgtTid, true);
+
+            SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040); // HWND_TOPMOST
             BringWindowToTop(hwnd);
+            SwitchToThisWindow(hwnd, true);
             SetForegroundWindow(hwnd);
-            Thread.Sleep(250);
-            if (GetForegroundWindow() != hwnd) return false;
+            Thread.Sleep(160);
+            SetWindowPos(hwnd, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040); // HWND_NOTOPMOST
 
-            RECT r;
-            if (!GetWindowRect(hwnd, out r)) return false;
-            int w = r.Right - r.Left, h = r.Bottom - r.Top;
-            if (w < 450 || h < 250) return false;
-
-            // Live-verified Z-Launcher(ID): tombol UPDATE berada tepat di X=0.81..0.97 (tengah 0.89), Y=0.82..0.94 (tengah 0.88)
-            int absX = r.Left + (int)(w * 0.89);
-            int absY = r.Top + (int)(h * 0.88);
-            ClickPoint(absX, absY);
-            SetCursorPos(r.Left + (int)(w * 0.50), r.Top + 18);
-            return true;
+            if (tgtTid != 0 && tgtTid != curTid) AttachThreadInput(curTid, tgtTid, false);
+            if (fgTid != 0 && fgTid != curTid) AttachThreadInput(curTid, fgTid, false);
+            Thread.Sleep(120);
+            return GetForegroundWindow() == hwnd;
         }
         catch { return false; }
+    }
+
+    private static bool ClickFallbackUpdateCoord(IntPtr hwnd, int retryNum, out string clickDiag)
+    {
+        clickDiag = "";
+        try
+        {
+            if (hwnd == IntPtr.Zero) { clickDiag = "hwnd=0"; return false; }
+            bool fgOk = ForceFocusWindow(hwnd);
+
+            RECT r;
+            if (!GetWindowRect(hwnd, out r)) { clickDiag = "rect_fail"; return false; }
+            int w = r.Right - r.Left, h = r.Bottom - r.Top;
+            if (w < 450 || h < 250) { clickDiag = "small_win"; return false; }
+
+            // Live-verified Z-Launcher(ID) 1024x586: tombol UPDATE di kanan bawah (X=0.81..0.97, Y=0.82..0.94)
+            double rx = (retryNum % 3 == 1) ? 0.89 : ((retryNum % 3 == 2) ? 0.88 : 0.90);
+            double ry = (retryNum % 3 == 1) ? 0.88 : ((retryNum % 3 == 2) ? 0.90 : 0.86);
+            int relX = (int)(w * rx);
+            int relY = (int)(h * ry);
+            int absX = r.Left + relX;
+            int absY = r.Top + relY;
+
+            // 1) Klik hardware mouse (setelah window dinaikkan TOPMOST -> NOTOPMOST)
+            ClickPoint(absX, absY);
+            SetCursorPos(r.Left + (int)(w * 0.50), r.Top + 18);
+
+            // 2) Cadangan PostMessage WM_LBUTTONDOWN/UP jika desktop terkunci / foreground tidak berpindah
+            if (!fgOk)
+            {
+                IntPtr lParam = (IntPtr)((relY << 16) | (relX & 0xFFFF));
+                PostMessage(hwnd, 0x0201, (IntPtr)1, lParam);
+                Thread.Sleep(60);
+                PostMessage(hwnd, 0x0202, IntPtr.Zero, lParam);
+            }
+
+            clickDiag = string.Format("xy=({0},{1}) rel=({2:0.00},{3:0.00}) fg={4}", absX, absY, rx, ry, fgOk ? "YA" : "POSTMSG");
+            return true;
+        }
+        catch (Exception ex) { clickDiag = ex.Message; return false; }
     }
 
     private static string ReadSessionLog(string path, ref long offset, DateTime launchUtc, bool resetOnTruncate)
@@ -735,7 +891,8 @@ public static class PbLauncherAutoUpdaterV2
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
         Directory.CreateDirectory(hostDir);
         _logPath = Path.Combine(hostDir, "pb_update_open_vm_v2.log");
-        try { File.WriteAllText(_logPath, "=== PB LAUNCHER UPDATE v2 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+        _mirrorLogPath = Environment.GetEnvironmentVariable("PB_ELEV_LOG_MIRROR") ?? "";
+        try { File.WriteAllText(_logPath, "=== PB LAUNCHER UPDATE v2.3 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
 
         string launcherDir = Path.GetDirectoryName(launcherExe);
         bool isZLauncher = Path.GetFileName(launcherExe).IndexOf("ZLauncher", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -781,6 +938,7 @@ public static class PbLauncherAutoUpdaterV2
             StringBuilder sessionPbLog = new StringBuilder();
             bool zLogRecreated = false;
             bool sawZCheckingUpdate = false;
+            bool sawZReadyToUpdate = false;
             bool sawZReadyToPlay = false;
             bool sawZUpToDateMsg = false;
             bool sawPatchActivity = false;
@@ -849,15 +1007,26 @@ public static class PbLauncherAutoUpdaterV2
                             string ln = rawLn.Trim();
                             if (ln.IndexOf("GameUpdate.Node_CheckingUpdate.OnEnter", StringComparison.OrdinalIgnoreCase) >= 0)
                                 sawZCheckingUpdate = true;
+                            if (ln.IndexOf("GameUpdate.Node_ReadyToUpdate.OnEnter", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                ln.IndexOf("Invalid server filelist version", StringComparison.OrdinalIgnoreCase) >= 0)
+                                sawZReadyToUpdate = true;
                             if (ln.IndexOf("GameUpdate.Node_ReadyToPlay.OnEnter", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
                                 sawZReadyToPlay = true;
+                                sawZReadyToUpdate = false;
+                            }
                             if (ln.IndexOf("Every file is up to date", StringComparison.OrdinalIgnoreCase) >= 0)
                                 sawZUpToDateMsg = true;
                             if (ln.IndexOf("Node_Updating", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                ln.IndexOf("Node_Download", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                ln.IndexOf("Node_Extract", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 ln.IndexOf("Download", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 ln.IndexOf("Unzip", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 ln.IndexOf("Patch", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
                                 sawPatchActivity = true;
+                                sawZReadyToUpdate = false;
+                            }
 
                             if (ln.IndexOf("Node_", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                 ln.IndexOf("CheckNewVersion", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1009,13 +1178,14 @@ public static class PbLauncherAutoUpdaterV2
                             break;
                         }
 
-                        // === KLIK TOMBOL UPDATE (HANYA JIKA MEMANG BUTUH UPDATE & BELUM READY!) ===
-                        // Jika UIA jelas melihat "KAMU HARUS MELAKUKAN UPDATE" / tombol UPDATE -> LANGSUNG KLIK (jangan terhalang I/O banner!)
+                        // === KLIK TOMBOL UPDATE (3-LAPIS: UIA INVOKE -> FOREGROUND CLICK -> POSTMESSAGE) ===
+                        // Jika ZLauncher.log jelas melapor Node_ReadyToUpdate ATAU UIA melihat tombol UPDATE -> LANGSUNG KLIK!
                         if (zHwnd != IntPtr.Zero && !sawZReadyToPlay && !uia.IsReadyToPlay && !uia.IsBusyPatching)
                         {
+                            bool needClickSignal = uia.NeedsUpdate || sawZReadyToUpdate;
                             bool canRetryNow = (updateClickCount == 0)
-                                ? (uia.NeedsUpdate || (winVisSec >= 12.0 && !sawZUpToDateMsg && !isActiveIo))
-                                : (updateClickCount < 3 && (DateTime.UtcNow - clickedAtUtc).TotalSeconds >= 15.0 && (uia.NeedsUpdate || !isActiveIo));
+                                ? (needClickSignal || (winVisSec >= 10.0 && !sawZUpToDateMsg && !isActiveIo))
+                                : (updateClickCount < 6 && (DateTime.UtcNow - clickedAtUtc).TotalSeconds >= 12.0 && (needClickSignal || (!sawPatchActivity && !isActiveIo)));
 
                             if (canRetryNow)
                             {
@@ -1026,9 +1196,11 @@ public static class PbLauncherAutoUpdaterV2
                                 {
                                     Log("  [AKSI] Klik tombol WPF UIA 'UPDATE' pada Z-Launcher! (klik #" + updateClickCount + ")", ConsoleColor.Yellow);
                                 }
-                                else if (ClickFallbackUpdateCoord(zHwnd))
+                                else
                                 {
-                                    Log("  [AKSI] Klik tombol UPDATE pada Z-Launcher (koordinat 0.89, 0.88, klik #" + updateClickCount + ")...", ConsoleColor.Yellow);
+                                    string cDiag;
+                                    bool clickedOk = ClickFallbackUpdateCoord(zHwnd, updateClickCount, out cDiag);
+                                    Log("  [AKSI] Klik tombol UPDATE pada Z-Launcher (klik #" + updateClickCount + ", ok=" + clickedOk + ", " + cDiag + ")...", ConsoleColor.Yellow);
                                 }
                             }
                         }
@@ -1066,8 +1238,9 @@ public static class PbLauncherAutoUpdaterV2
                         if (zHwnd != IntPtr.Zero && updateClickCount == 0 && !isActiveIo && winVisSec >= 12.0 && !pPatchEnd)
                         {
                             updateClickCount++; clickedAtUtc = DateTime.UtcNow;
-                            ClickFallbackUpdateCoord(zHwnd);
-                            Log("  [AKSI] Klik tombol UPDATE pada PBLauncher...", ConsoleColor.Yellow);
+                            string legDiag;
+                            ClickFallbackUpdateCoord(zHwnd, updateClickCount, out legDiag);
+                            Log("  [AKSI] Klik tombol UPDATE pada PBLauncher (" + legDiag + ")...", ConsoleColor.Yellow);
                         }
                     }
                 }
