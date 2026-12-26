@@ -6,6 +6,7 @@
 param(
     [string]$NewPcNameB64 = "",
     [string]$NewPcName = "",
+    [string]$OnlyIfCpuRegex = "",
     [switch]$NoRestart
 )
 
@@ -27,6 +28,19 @@ try {
     }
 
     Write-Output "=== RENAME PC HOST -> '$targetName' (0% SENTUH VM) ==="
+
+    # Optional safety guard: rename ONLY if this physical PC's CPU matches OnlyIfCpuRegex (anti-collision!)
+    if (-not [string]::IsNullOrWhiteSpace($OnlyIfCpuRegex)) {
+        $cpuName = ""
+        try {
+            $cpuName = [string](Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name)
+        } catch {}
+        if ($cpuName -notmatch $OnlyIfCpuRegex) {
+            Write-Output "[SKIP AMAN] CPU PC ini ('$cpuName') tidak cocok filter '$OnlyIfCpuRegex' -> batal rename!"
+            exit 0
+        }
+        Write-Output "[GUARD OK] CPU cocok '$OnlyIfCpuRegex' ('$cpuName') -> lanjut rename ke '$targetName'..."
+    }
 
     # 1. Locate active HostSheetBridge.exe & config.ini
     $hostExe = ""
