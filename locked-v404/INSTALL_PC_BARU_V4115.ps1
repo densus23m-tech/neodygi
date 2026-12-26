@@ -42,8 +42,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "7b8d98e811f30ffdbd4234da8b1e7e595976491c17938054e34c909e9a6fdc1c"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/384a829a0a325dfbe3d783598e3e803ad01db2c1/locked-v404/HostSheetBridge_v4125.exe"
+$HOST_SHA  = "d9c494218ce2950221c48fd237745974ba4bcb4945215dee1414199c0368b2b1"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/31f91a97c0ce2ef218e48a0e800494597c768368/locked-v404/HostSheetBridge_v4127.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
@@ -56,9 +56,9 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa8077
 $VM_SHA    = "8b9d04d091e942d23950e7e47829926b6baf26952e075db144c4e80e9afb5b22"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/VMQueueAgent_v3913.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/236b2eb75da8bd50553062afae1cbb53c72bf221/locked-v404/TEST_OPEN_VM_V8.ps1"
-$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/a7d8a796b064496237e0a5959d423b8d333d8b37/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/TEST_RECOVERY_VM_V1.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/efd67bbf49e00c656e4277ea69406617d3ef8193/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/dd8b3e59852973d5699f7b87efe1e9461d4064d6/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d5911ffd0c8b9c97a46c6922fc8ece047f706e/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
 

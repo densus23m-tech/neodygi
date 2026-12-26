@@ -1,6 +1,8 @@
 ﻿<#
 .SYNOPSIS
-    RADAR_CHECK_PB.ps1 v1.0 — Radar Update PB Remote (Default di PC SCRAPE 2, 0% Ganggu VM WEB/VMP & 0% Beban PC GB!)
+    RADAR_CHECK_PB.ps1 v1.1 — Radar Update PB Remote (Default di PC SCRAPE 2, 0% Ganggu VM WEB/VMP & 0% Beban PC GB!)
+    v1.1 Anti-UIPI Fix: Auto-elevate senyap saat HostSheetBridge jalan Medium Integrity (Admin=TIDAK), agar
+    Kill-ZLauncherClean & hapus ZLauncher.log 100% tembus proses ZLauncher.exe (Admin) dan tidak pernah false MAINTENANCE!
     Mode 1 (default): Jalankan ZLauncher.exe minimized ~5 dtk, hapus log lama dulu agar 100% segar, baca status resmi Zepetto, kill bersih, lapor ke Hub.
     Mode 2 (-SelfUpdate): Jalankan TEST_PB_UPDATE_DAN_OPEN_VM.ps1 -UpdatePbOnly (0% matikan VM di PC Radar!), baca hash baru Server.zFileList, lapor ke Hub.
 #>
@@ -11,11 +13,106 @@ param(
     [string]$Source = "MANUAL",
     [int]$TimeoutSec = 40,
     [switch]$SelfUpdate,
-    [string]$PbUpdaterUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/c26c517461323a8693f22b299358efe2057ea14d/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+    [string]$PbUpdaterUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/dd8b3e59852973d5699f7b87efe1e9461d4064d6/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1",
+    [switch]$ElevatedChild,
+    [string]$LogMirrorFile = ""
 )
 
 $ErrorActionPreference = "Continue"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+
+function Write-RadarLog([string]$msg) {
+    Write-Output $msg
+    if ($LogMirrorFile) {
+        try { [System.IO.File]::AppendAllText($LogMirrorFile, ($msg + "`r`n"), [System.Text.Encoding]::UTF8) } catch {}
+    }
+}
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and -not $ElevatedChild) {
+    $canSilentElevate = $false
+    try {
+        $uacReg = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -EA SilentlyContinue
+        if ($uacReg -and ([int]$uacReg.ConsentPromptBehaviorAdmin -eq 0 -or [int]$uacReg.EnableLUA -eq 0)) {
+            $canSilentElevate = $true
+        }
+    } catch {}
+
+    if ($canSilentElevate -and $PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        $elevLog = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_radar_elev_" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".log")
+        try { [System.IO.File]::WriteAllText($elevLog, "", [System.Text.Encoding]::UTF8) } catch {}
+        Write-Output "[AUTO-ELEVATE v1.1] Host non-Admin + UAC Never-Notify -> menaikkan Radar PB ke Admin (tembus UIPI kill ZLauncher & bersihkan ZLauncher.log)!"
+
+        $argList = New-Object 'System.Collections.Generic.List[string]'
+        $argList.Add("-NoProfile")
+        $argList.Add("-NonInteractive")
+        $argList.Add("-ExecutionPolicy")
+        $argList.Add("Bypass")
+        $argList.Add("-File")
+        $argList.Add("`"$PSCommandPath`"")
+        foreach ($kv in $PSBoundParameters.GetEnumerator()) {
+            $k = $kv.Key; $v = $kv.Value
+            if ($k -in @("ElevatedChild", "LogMirrorFile")) { continue }
+            if ($v -is [switch]) {
+                if ($v.IsPresent) { $argList.Add("-$k") }
+            } elseif ($v -is [string]) {
+                if (-not [string]::IsNullOrEmpty($v)) {
+                    $esc = $v.Replace('"', '\"')
+                    $argList.Add("-$k")
+                    $argList.Add("`"$esc`"")
+                }
+            } else {
+                $argList.Add("-$k")
+                $argList.Add([string]$v)
+            }
+        }
+        $argList.Add("-ElevatedChild")
+        $argList.Add("-LogMirrorFile")
+        $argList.Add("`"$elevLog`"")
+
+        try {
+            $ep = Start-Process -FilePath "powershell.exe" -ArgumentList ($argList -join " ") -Verb RunAs -WindowStyle Hidden -PassThru
+            $readPos = [int64]0
+            while (-not $ep.HasExited) {
+                Start-Sleep -Milliseconds 500
+                if (Test-Path -LiteralPath $elevLog) {
+                    try {
+                        $fs = New-Object System.IO.FileStream($elevLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                        try {
+                            if ($fs.Length -gt $readPos) {
+                                $fs.Seek($readPos, [System.IO.SeekOrigin]::Begin) | Out-Null
+                                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                                $chunk = $sr.ReadToEnd()
+                                $readPos = $fs.Position
+                                $sr.Close()
+                                if ($chunk) { [Console]::Write($chunk) }
+                            }
+                        } finally { $fs.Close() }
+                    } catch {}
+                }
+            }
+            Start-Sleep -Milliseconds 250
+            if (Test-Path -LiteralPath $elevLog) {
+                try {
+                    $fs = New-Object System.IO.FileStream($elevLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                    try {
+                        if ($fs.Length -gt $readPos) {
+                            $fs.Seek($readPos, [System.IO.SeekOrigin]::Begin) | Out-Null
+                            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                            $chunk = $sr.ReadToEnd()
+                            $sr.Close()
+                            if ($chunk) { [Console]::Write($chunk) }
+                        }
+                    } finally { $fs.Close() }
+                } catch {}
+                try { Remove-Item -LiteralPath $elevLog -Force -EA SilentlyContinue } catch {}
+            }
+            exit ([int]$ep.ExitCode)
+        } catch {
+            Write-Output "[AUTO-ELEVATE WARN] Gagal elevate senyap ($($_.Exception.Message)) — lanjut di proses saat ini..."
+        }
+    }
+}
 
 $docsDir = [Environment]::GetFolderPath("MyDocuments")
 $hostDir = Join-Path $docsDir "VMwareBot\Host"
@@ -42,10 +139,13 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 function Kill-ZLauncherClean {
-    for ($pass = 1; $pass -le 2; $pass++) {
+    for ($pass = 1; $pass -le 3; $pass++) {
         try { & taskkill.exe /F /IM ZLauncher.exe /T 2>&1 | Out-Null } catch {}
         try { & taskkill.exe /F /IM ZSelfUpdater.exe /T 2>&1 | Out-Null } catch {}
-        if ($pass -eq 1) { Start-Sleep -Milliseconds 600 }
+        try { Get-Process -Name "ZLauncher", "ZSelfUpdater" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue } catch {}
+        $still = @(Get-Process -Name "ZLauncher", "ZSelfUpdater" -EA SilentlyContinue)
+        if ($still.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 600
     }
 }
 
@@ -197,20 +297,20 @@ function Send-RadarReport([hashtable]$payload) {
         $url = "$HubHttpUrl/api/agent/pb-radar-report?token=$([System.Uri]::EscapeDataString($HubSecret))"
         $headers = @{ "x-hub-secret" = $HubSecret }
         $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 25
-        Write-Output "[OK] Laporan Radar PB terkirim ke Hub (ok=$($resp.ok))."
+        Write-RadarLog "[OK] Laporan Radar PB terkirim ke Hub (ok=$($resp.ok))."
     } catch {
-        Write-Output "[WARN] Gagal kirim laporan Radar PB ke Hub: $($_.Exception.Message)"
+        Write-RadarLog "[WARN] Gagal kirim laporan Radar PB ke Hub: $($_.Exception.Message)"
     }
 }
 
 $tStart = Get-Date
 $paths = Resolve-PbPaths
-Write-Output ("=== RADAR UPDATE PB ({0} | Mode={1} | Source={2}) ===" -f $PcName, $(if ($SelfUpdate) { "SELF_UPDATE" } else { "CHECK" }), $Source)
+Write-RadarLog ("=== RADAR UPDATE PB v1.1 ({0} | Mode={1} | Source={2} | Admin={3}) ===" -f $PcName, $(if ($SelfUpdate) { "SELF_UPDATE" } else { "CHECK" }), $Source, $(if ($isAdmin) { "YA" } else { "TIDAK" }))
 
 if (-not $paths.launcherPath) {
     $meta = Read-PbRefMeta $paths
     $msg = "ZLauncher.exe tidak ditemukan di $PcName (cek C:\Zepetto\Z-Launcher(ID)\ZLauncher.exe). Instal PB/Z-Launcher dulu di $PcName atau ganti PC Radar di dashboard."
-    Write-Output "[NOT_INSTALLED] $msg"
+    Write-RadarLog "[NOT_INSTALLED] $msg"
     Send-RadarReport @{
         pcName           = $PcName
         source           = $Source
@@ -230,7 +330,7 @@ if (-not $paths.launcherPath) {
 # MODE SELF-UPDATE (0% menyentuh VM WEB/VMP di PC SCRAPE 2!)
 # =========================================================================
 if ($SelfUpdate) {
-    Write-Output "[SELF-UPDATE] Menjalankan Update PB lokal di $PcName (0% sentuh VM WEB/VMP)..."
+    Write-RadarLog "[SELF-UPDATE] Menjalankan Update PB lokal di $PcName (0% sentuh VM WEB/VMP)..."
     $tmpDir = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("pb_radar_selfupd_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
     New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
     $updScript = Join-Path $tmpDir "PB_UPDATER.ps1"
@@ -245,10 +345,10 @@ if ($SelfUpdate) {
         $updLog = (($outLines | ForEach-Object { $_.ToString() }) -join "`n")
         if ($updLog.Length -gt 6000) { $updLog = $updLog.Substring($updLog.Length - 6000) }
         $updOk = ($rc -eq 0)
-        Write-Output "[SELF-UPDATE] Selesai (Exit=$rc, Ok=$updOk)"
+        Write-RadarLog "[SELF-UPDATE] Selesai (Exit=$rc, Ok=$updOk)"
     } catch {
         $updLog = "ERROR: $($_.Exception.Message)"
-        Write-Output "[SELF-UPDATE ERROR] $updLog"
+        Write-RadarLog "[SELF-UPDATE ERROR] $updLog"
     } finally {
         Kill-ZLauncherClean
         try { Remove-Item -LiteralPath $tmpDir -Recurse -Force -EA SilentlyContinue } catch {}
@@ -261,7 +361,7 @@ if ($SelfUpdate) {
     } else {
         "Update PB di PC Radar ($PcName) selesai dengan peringatan/error — cek Log Self-Update."
     }
-    Write-Output $msg
+    Write-RadarLog $msg
     Send-RadarReport @{
         pcName        = $PcName
         source        = $Source
@@ -293,7 +393,7 @@ if ($paths.zLogPath -and (Test-Path -LiteralPath $paths.zLogPath)) {
 }
 
 $launchMode = Launch-ZLauncherSafe -ExePath $paths.launcherPath -WorkDir $paths.launcherDir
-Write-Output "[LAUNCH] ZLauncher.exe dimulai ($launchMode | LogCleared=$logCleared)..."
+Write-RadarLog "[LAUNCH] ZLauncher.exe dimulai ($launchMode | LogCleared=$logCleared)..."
 
 $status = "MAINTENANCE"
 $detailMessage = "ZLauncher di $PcName tidak merespons dalam ${TimeoutSec}s (kemungkinan Server PB Maintenance / koneksi terputus)."
@@ -359,8 +459,8 @@ $meta = Read-PbRefMeta $paths
 if ($filelistSeen -and -not $meta.refFilelistName) { $meta.refFilelistName = $filelistSeen }
 $durMs = [int]([Math]::Round(((Get-Date) - $tStart).TotalMilliseconds))
 
-Write-Output ("RADAR_STATUS={0} | DUR_MS={1} | REF_SHA={2} ({3}) | PB_VER={4}" -f $status, $durMs, $meta.refServerZflSha, $meta.refServerZflDate, $meta.refPbProdVer)
-Write-Output $detailMessage
+Write-RadarLog ("RADAR_STATUS={0} | DUR_MS={1} | REF_SHA={2} ({3}) | PB_VER={4}" -f $status, $durMs, $meta.refServerZflSha, $meta.refServerZflDate, $meta.refPbProdVer)
+Write-RadarLog $detailMessage
 
 Send-RadarReport @{
     pcName        = $PcName

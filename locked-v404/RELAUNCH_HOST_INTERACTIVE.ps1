@@ -64,10 +64,10 @@ try {
             } catch {}
         }
         if ($needDl) {
-            Write-Output "[2/3] Mengunduh & verifikasi SHA256 HostSheetBridge Turbo v4.1.26..."
-            $tmpExe = $hostExe + ".v4126_new"
+            Write-Output "[2/3] Mengunduh & verifikasi SHA256 HostSheetBridge Turbo v4.1.27..."
+            $tmpExe = $hostExe + ".v4127_new"
             $wc = New-Object System.Net.WebClient
-            $wc.Headers.Add("User-Agent", "PB-Command-Center/4.1.26")
+            $wc.Headers.Add("User-Agent", "PB-Command-Center/4.1.27")
             try { $wc.DownloadFile($UpgradeExeUrl.Trim(), $tmpExe) } finally { $wc.Dispose() }
             if (-not [string]::IsNullOrWhiteSpace($UpgradeExeSha256)) {
                 $actSha = Get-Sha256Lower $tmpExe
@@ -76,9 +76,9 @@ try {
                     throw "SHA256 mismatch! Actual=$actSha"
                 }
             }
-            Write-Output "      [OK] Binary v4.1.26 siap dipasang atomik."
+            Write-Output "      [OK] Binary v4.1.27 siap dipasang atomik."
         } else {
-            Write-Output "[2/3] HostSheetBridge sudah v4.1.26 -> langsung pulihkan Sesi Interaktif."
+            Write-Output "[2/3] HostSheetBridge sudah v4.1.27 -> langsung pulihkan Sesi Interaktif."
         }
     } else {
         Write-Output "[2/3] Mode Pulihkan Sesi Interaktif cepat (tanpa unduh binary)."
@@ -107,7 +107,7 @@ try {
 
     Write-Output "[3/3] Mendaftarkan & menjalankan PB_HostSheetBridge_Guard di Sesi Interaktif user '$activeUser'..."
     $principal = New-ScheduledTaskPrincipal -UserId $activeUser -LogonType Interactive -RunLevel Highest
-    $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
+    $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew
     $tLogon    = New-ScheduledTaskTrigger -AtLogOn -User $activeUser
     $tRepeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
     $hAction   = New-ScheduledTaskAction -Execute $hostExe -Argument "--noupdate" -WorkingDirectory $hostDir
