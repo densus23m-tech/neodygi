@@ -325,22 +325,7 @@ Write-Output "==================================================================
 Write-Output "Total VM target : $($vms.Count) VM"
 Write-Output "Documents Host  : $docsDir"
 
-# 1. Pastikan Master .mcr asli utuh & aman di Vault
-if (-not (Test-IsRealGbMacro $realMacro)) {
-    if (Test-IsRealGbMacro $vaultMacro) {
-        $null = Replace-FileSafe $vaultMacro $realMacro
-        Write-Output "[RECOVER] Memulihkan $realMacro dari Permanent Vault."
-    } else {
-        Write-Output "[ERROR] $realMacro bukan Master .mcr asli dan tidak ada di Vault!"
-        exit 1
-    }
-}
-[System.IO.File]::WriteAllBytes($vaultMacro, (Read-AllBytesShared $realMacro))
-[System.IO.File]::WriteAllBytes($bakMacro, (Read-AllBytesShared $realMacro))
-$origSize = (Get-Item -LiteralPath $realMacro).Length
-Write-Output "Master .mcr OK  : $realMacro ($origSize bytes — aman di Vault!)"
-
-# 2. Cari SEMUA file _Single X-Code*.mcr yang nyasar di subfolder Documents (seperti FILE GB LENGKAP DISINI\3. Copy isi folder ke dokumen\)
+# 1. Cari SEMUA file _Single X-Code*.mcr yang nyasar di subfolder Documents dulu (seperti FILE GB LENGKAP DISINI\3. Copy isi folder ke dokumen\)
 $wrongMacros = New-Object 'System.Collections.Generic.List[string]'
 try {
     foreach ($f in @(Get-ChildItem -LiteralPath $docsDir -Filter "*.mcr" -Recurse -Depth 5 -EA SilentlyContinue)) {
@@ -351,8 +336,29 @@ try {
         }
     }
 } catch {}
-Write-Output "Path .mcr nyasar: $($wrongMacros.Count) file ditemukan:"
-foreach ($wm in $wrongMacros) { Write-Output "  -> $wm" }
+
+# 2. Pastikan Master .mcr asli utuh di Documents\_Single X-Code AIO.mcr & aman di Vault (auto-salin dari subfolder nyasar jika belum ada di Documents!)
+if (-not (Test-IsRealGbMacro $realMacro)) {
+    if (Test-IsRealGbMacro $vaultMacro) {
+        $null = Replace-FileSafe $vaultMacro $realMacro
+        [Console]::WriteLine("[RECOVER] Memulihkan $realMacro dari Permanent Vault.")
+    } else {
+        $bestSub = @($wrongMacros | Where-Object { Test-IsRealGbMacro $_ } | Sort-Object { (Get-Item -LiteralPath $_).Length } -Descending | Select-Object -First 1)
+        if ($bestSub.Count -gt 0) {
+            $null = Replace-FileSafe $bestSub[0] $realMacro
+            [Console]::WriteLine("[AUTO-COPY] Menyalin Master .mcr asli dari subfolder nyasar -> $realMacro")
+        } else {
+            [Console]::WriteLine("[ERROR] $realMacro tidak ditemukan dan tidak ada Master .mcr asli di Vault maupun subfolder!")
+            exit 1
+        }
+    }
+}
+[System.IO.File]::WriteAllBytes($vaultMacro, (Read-AllBytesShared $realMacro))
+[System.IO.File]::WriteAllBytes($bakMacro, (Read-AllBytesShared $realMacro))
+$origSize = (Get-Item -LiteralPath $realMacro).Length
+[Console]::WriteLine("Master .mcr OK  : $realMacro ($origSize bytes — aman di Vault!)")
+[Console]::WriteLine("Path .mcr nyasar: $($wrongMacros.Count) file ditemukan:")
+foreach ($wm in $wrongMacros) { [Console]::WriteLine("  -> $wm") }
 
 # 3. Bootstrap VMQueueAgent v3.9.13 + 1_KLIK_INSTALL_VM.bat + install_autostart.bat + config.ini
 $needVmExe = $true
