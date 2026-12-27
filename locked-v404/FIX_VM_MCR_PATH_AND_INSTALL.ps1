@@ -172,7 +172,7 @@ function Force-KillAndCleanSingleVmx([string]$VmxPath) {
 function Stop-VmsAllSafe([string]$VmrunExe, [string[]]$VmxList) {
     $ok = 0; $fail = 0; $total = $VmxList.Count
     if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
-    Write-Output "      [SHUTDOWN] Mematikan semua $total VM (8 paralel, Anti-SSD)..."
+    [Console]::WriteLine("      [SHUTDOWN] Mematikan semua $total VM (8 paralel, Anti-SSD)...")
     for ($i = 0; $i -lt $total; $i += 8) {
         $endIdx = [Math]::Min($i + 7, $total - 1)
         $batch = @($VmxList[$i..$endIdx])
@@ -203,7 +203,7 @@ function Stop-VmsAllSafe([string]$VmrunExe, [string[]]$VmxList) {
                 try { $p2.Dispose() } catch {}
             }
         }
-        Write-Output ("      [SHUTDOWN] Progres: {0}/{1} mati (gagal={2})" -f $ok, $total, $fail)
+        [Console]::WriteLine(("      [SHUTDOWN] Progres: {0}/{1} mati (gagal={2})" -f $ok, $total, $fail))
     }
     Start-Sleep -Seconds 4
     return [PSCustomObject]@{ Ok = $ok; Fail = $fail }
@@ -217,7 +217,7 @@ function Start-VmsStaged([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize =
     for ($w = 0; $w -lt $totalWaves; $w++) {
         $sI = $w * $WaveSize; $eI = [Math]::Min($sI + $WaveSize - 1, $total - 1)
         $wave = @($sorted[$sI..$eI]); $wNum = $w + 1
-        Write-Output "      [GELOMBANG $wNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($sI + 1)-$($eI + 1), nogui)..."
+        [Console]::WriteLine("      [GELOMBANG $wNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($sI + 1)-$($eI + 1), nogui)...")
         foreach ($vx in $wave) {
             $started = $false
             for ($try = 1; $try -le 2; $try++) {
@@ -236,17 +236,17 @@ function Start-VmsStaged([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize =
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (Test-VmxIsAlive $vx)) { $started = $true; break }
                 Start-Sleep -Milliseconds 3000
             }
-            if ($started) { $ok++ } else { $fail++; Write-Output "      [WARN] Start gagal sementara: $([System.IO.Path]::GetFileNameWithoutExtension($vx))" }
+            if ($started) { $ok++ } else { $fail++; [Console]::WriteLine("      [WARN] Start gagal sementara: $([System.IO.Path]::GetFileNameWithoutExtension($vx))") }
             Start-Sleep -Milliseconds $StaggerMs
         }
-        Write-Output "      [GELOMBANG $wNum/$totalWaves SELESAI] Total menyala: $ok/$total VM (gagal=$fail)"
+        [Console]::WriteLine("      [GELOMBANG $wNum/$totalWaves SELESAI] Total menyala: $ok/$total VM (gagal=$fail)")
         if ($wNum -lt $totalWaves) { Start-Sleep -Seconds $WaveDelaySec }
     }
     # Post-verify sweep 1x (tangkap VM yg sempat premature exit)
     Start-Sleep -Seconds 12
     $dropped = @($sorted | Where-Object { -not (Test-VmxIsAlive $_) })
     if ($dropped.Count -gt 0) {
-        Write-Output "      [POST-VERIFY] Menyalakan ulang $($dropped.Count) VM yang sempat tertinggal..."
+        [Console]::WriteLine("      [POST-VERIFY] Menyalakan ulang $($dropped.Count) VM yang sempat tertinggal...")
         foreach ($dv in $dropped) {
             try {
                 $vd = Split-Path -Parent $dv
@@ -821,32 +821,29 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
     exit 1
 }
 
-# Tata GUI Workstation SOP v9.0 (hard timeout 110s) sebelum menyalakan VM tahap akhir!
-$aliveNow = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
-if ($aliveNow -eq 0) {
-    $tmpSop = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "OPEN_VM_V90_FIXPATH.ps1"
-    try {
-        $wc = New-Object System.Net.WebClient
-        $wc.DownloadFile($OpenVmV8Url, $tmpSop)
-        $wc.Dispose()
-        $psiSop = New-Object System.Diagnostics.ProcessStartInfo
-        $psiSop.FileName = "powershell.exe"
-        $psiSop.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tmpSop`" -SkipStartVm -NoPrompt"
-        $psiSop.UseShellExecute = $false; $psiSop.CreateNoWindow = $true
-        $psiSop.RedirectStandardOutput = $true; $psiSop.RedirectStandardError = $true
-        $pSop = [System.Diagnostics.Process]::Start($psiSop)
-        $null = $pSop.StandardOutput.ReadToEndAsync(); $null = $pSop.StandardError.ReadToEndAsync()
-        $exSop = $pSop.WaitForExit(110000)
-        if (-not $exSop) { try { $pSop.Kill() } catch {} }
-        Write-Output "      [WORKSTATION SOP v9.0] Selesai (Exited=$exSop)"
-        try { $pSop.Dispose() } catch {}
-    } catch {}
-    Safe-DeleteFile $tmpSop
-}
+# TAHAP 5: Nyalakan kembali seluruh VM bertahap Anti-SSD (9 VM / gelombang, jeda 30s) SEBELUM membuka GUI Workstation (cegah lock vmrun di VMware 10!), lalu tata GUI via -FixViewOnly!
+[Console]::WriteLine("[5/5] Menyalakan $($vms.Count) VM bertahap (9 VM/gelombang, Anti-SSD) untuk jalan GB normal...")
+$r2 = Start-VmsStaged -VmrunExe $vmrun -VmxList $vms -WaveSize 9 -WaveDelaySec 30 -StaggerMs 2200
 
-# TAHAP 5: Nyalakan kembali seluruh VM bertahap Anti-SSD (9 VM / gelombang, jeda 35s) untuk mulai GB normal!
-Write-Output "[5/5] Menyalakan $($vms.Count) VM bertahap (9 VM/gelombang, Anti-SSD) untuk jalan GB normal..."
-$r2 = Start-VmsStaged -VmrunExe $vmrun -VmxList $vms -WaveSize 9 -WaveDelaySec 35 -StaggerMs 2500
+# Tata GUI Workstation SOP v9.0 (-FixViewOnly, 0% restart VM, hard timeout 110s) setelah semua VM menyala!
+$tmpSop = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "OPEN_VM_V90_FIXPATH.ps1"
+try {
+    $wc = New-Object System.Net.WebClient
+    $wc.DownloadFile($OpenVmV8Url, $tmpSop)
+    $wc.Dispose()
+    $psiSop = New-Object System.Diagnostics.ProcessStartInfo
+    $psiSop.FileName = "powershell.exe"
+    $psiSop.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tmpSop`" -FixViewOnly -NoPrompt"
+    $psiSop.UseShellExecute = $false; $psiSop.CreateNoWindow = $true
+    $psiSop.RedirectStandardOutput = $true; $psiSop.RedirectStandardError = $true
+    $pSop = [System.Diagnostics.Process]::Start($psiSop)
+    $null = $pSop.StandardOutput.ReadToEndAsync(); $null = $pSop.StandardError.ReadToEndAsync()
+    $exSop = $pSop.WaitForExit(110000)
+    if (-not $exSop) { try { $pSop.Kill() } catch {} }
+    [Console]::WriteLine("      [WORKSTATION SOP v9.0 -FixViewOnly] Selesai (Exited=$exSop)")
+    try { $pSop.Dispose() } catch {}
+} catch {}
+Safe-DeleteFile $tmpSop
 
 $finalPongs = @(Get-ChildItem -LiteralPath $pongsDir -Filter "*.pong" -EA SilentlyContinue | Where-Object { $_.LastWriteTime -ge (Get-Date).AddMinutes(-20) }).Count
 $remBatch = @(Get-ChildItem -LiteralPath (Join-Path $rootDir "queue\batch_cmds") -Filter "*.batch" -EA SilentlyContinue).Count
