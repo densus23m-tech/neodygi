@@ -18,6 +18,8 @@ param(
     [int]$RestoreMcrClan = 1,
     [int]$RestartVms = 1,
     [int]$RenameVms = 1,
+    [int]$MasmedMode = 0,
+    [int]$StopExtraVms = 0,
     [string]$ClanOverride = "",
     [string]$ClanOverrideB64 = "",
     [string]$HubHttpUrl = "",
@@ -71,8 +73,16 @@ function Get-PrimaryIdFromBackupVm([object]$bv) {
     return $safe.ToUpperInvariant()
 }
 
-function Build-RestoredVmDisplayName([object]$pair) {
+function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false) {
     $primaryId = Get-PrimaryIdFromBackupVm $pair.BackupVm
+    if ($isMasmed1v1) {
+        if ($pair.IsTb) {
+            if ($primaryId) { return "VM TB $($pair.TargetRoomIdx) $primaryId" }
+            return "VM TB $($pair.TargetRoomIdx)"
+        }
+        if ($primaryId) { return "VM $($pair.TargetRoomIdx) $primaryId" }
+        return "VM $($pair.TargetRoomIdx)"
+    }
     if (-not $primaryId) { return "" }
     if ($pair.IsTb) {
         return "VM TB $primaryId"
@@ -246,8 +256,8 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.6 HYBRID ($env:COMPUTERNAME <- $BackupId)"
-Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
+Write-Output "  RESTORE SNAPSHOT PC v1.7 HYBRID ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Masmed=$MasmedMode | StopExtra=$StopExtraVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
 
 # 1. Unduh payload backup resmi dari PB Command Center Server
@@ -515,13 +525,85 @@ if ($liveVms.Count -eq 0) {
     exit 1
 }
 
-# Petakan tiap Room arsip -> Room lokal (mendukung VM bernama "TB" tanpa angka maupun VM 1..27/1..36!)
+# Petakan tiap Room arsip -> Room lokal (mendukung Normal 9 VM/Room maupun PC MASMED 1 JOB + 1 TB hingga 16 Room!)
 $bakRoomNums = @($bakVms | ForEach-Object { [int]$_.roomIndex } | Sort-Object -Unique)
+$isMasmedArchive = ($MasmedMode -eq 1) -or (([string]$bak.stage).Trim().ToUpperInvariant() -eq "MASMED")
+if (-not $isMasmedArchive -and $bakRoomNums.Count -ge 2) {
+    $maxJobInAnyRoom = 0
+    $hasMasmedCode = $false
+    foreach ($brChk in $bakRoomNums) {
+        $rmListChk = @($bakVms | Where-Object { [int]$_.roomIndex -eq $brChk })
+        $jCntChk = @($rmListChk | Where-Object { $_.role -notlike "TB*" }).Count
+        if ($jCntChk -gt $maxJobInAnyRoom) { $maxJobInAnyRoom = $jCntChk }
+        foreach ($vv in $rmListChk) {
+            if (([string]$vv.kode) -match '(?i)\bmasmed\b') { $hasMasmedCode = $true }
+        }
+    }
+    if ($bakRoomNums.Count -gt 4 -or ($hasMasmedCode -and $maxJobInAnyRoom -le 1)) {
+        $isMasmedArchive = $true
+    }
+}
+
 $restorePairs = @()
 $usedLocalVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $allNamedTbs  = @($liveVms | Where-Object { $_.IsTbHint } | Sort-Object VmNum, VmxPath)
 $allNamedJobs = @($liveVms | Where-Object { -not $_.IsTbHint } | Sort-Object VmNum, VmxPath)
 
+if ($isMasmedArchive) {
+    $usePreSeparatedM = ($allNamedTbs.Count -ge $bakRoomNums.Count -and $allNamedJobs.Count -ge $bakRoomNums.Count)
+    $mStrat = if ($usePreSeparatedM) { "TERPISAH (JOB & TB eksisting)" } else { "BERPASANGAN URUT (2 VM/Room: VM ganjil=JOB, VM genap=TB)" }
+    Write-Output "      [MASMED 1v1] Mode PC MASMED aktif ($($bakRoomNums.Count) Room | 1 JOB + 1 TB/Room | Strategi: $mStrat)"
+    $localRoomCursor = 0
+    $seqCursor = 0
+    foreach ($br in $bakRoomNums) {
+        $localRoomCursor++
+        $bakRoomVms = @($bakVms | Where-Object { [int]$_.roomIndex -eq $br } | Sort-Object vmNum)
+        $bakTbs  = @($bakRoomVms | Where-Object { $_.role -like "TB*" })
+        $bakJobs = @($bakRoomVms | Where-Object { $_.role -notlike "TB*" })
+
+        $locJobs = @()
+        $locTbs  = @()
+        if ($usePreSeparatedM) {
+            if ($bakJobs.Count -gt 0 -and ($localRoomCursor - 1) -lt $allNamedJobs.Count) {
+                $candJ = $allNamedJobs[$localRoomCursor - 1]
+                if ($usedLocalVmx.Add($candJ.VmxPath)) { $locJobs += $candJ }
+            }
+            if ($bakTbs.Count -gt 0 -and ($localRoomCursor - 1) -lt $allNamedTbs.Count) {
+                $candT = $allNamedTbs[$localRoomCursor - 1]
+                if ($usedLocalVmx.Add($candT.VmxPath)) { $locTbs += $candT }
+            }
+        } else {
+            if ($bakJobs.Count -gt 0) {
+                while ($seqCursor -lt $liveVms.Count -and $usedLocalVmx.Contains($liveVms[$seqCursor].VmxPath)) { $seqCursor++ }
+                if ($seqCursor -lt $liveVms.Count) {
+                    $candJ = $liveVms[$seqCursor]; $seqCursor++
+                    if ($usedLocalVmx.Add($candJ.VmxPath)) { $locJobs += $candJ }
+                }
+            }
+            if ($bakTbs.Count -gt 0) {
+                while ($seqCursor -lt $liveVms.Count -and $usedLocalVmx.Contains($liveVms[$seqCursor].VmxPath)) { $seqCursor++ }
+                if ($seqCursor -lt $liveVms.Count) {
+                    $candT = $liveVms[$seqCursor]; $seqCursor++
+                    if ($usedLocalVmx.Add($candT.VmxPath)) { $locTbs += $candT }
+                }
+            }
+        }
+
+        if ($locJobs.Count -eq 0 -and $locTbs.Count -eq 0) {
+            Write-Output "      [WARN] Masmed Room #$br dilewati karena slot VM di PC tujuan sudah habis."
+            continue
+        }
+        for ($ji = 0; $ji -lt [Math]::Min($bakJobs.Count, $locJobs.Count); $ji++) {
+            $restorePairs += [PSCustomObject]@{ LocalVm = $locJobs[$ji]; BackupVm = $bakJobs[$ji]; TargetRoomIdx = $localRoomCursor; SlotInRoom = 1; IsTb = $false }
+        }
+        for ($ti = 0; $ti -lt [Math]::Min($bakTbs.Count, $locTbs.Count); $ti++) {
+            $restorePairs += [PSCustomObject]@{ LocalVm = $locTbs[$ti]; BackupVm = $bakTbs[$ti]; TargetRoomIdx = $localRoomCursor; SlotInRoom = 2; IsTb = $true }
+        }
+        $jNameShow = if ($locJobs.Count -gt 0) { $locJobs[0].BaseName } else { "-" }
+        $tNameShow = if ($locTbs.Count -gt 0) { $locTbs[0].BaseName } else { "-" }
+        Write-Output "      [MAP MASMED] Room #$localRoomCursor -> JOB=$jNameShow | TB=$tNameShow"
+    }
+} else {
 $localRoomCursor = 0
 foreach ($br in $bakRoomNums) {
     $localRoomCursor++
@@ -590,6 +672,7 @@ foreach ($br in $bakRoomNums) {
         $restorePairs += [PSCustomObject]@{ LocalVm = $locTbs[$ti]; BackupVm = $bakTbs[$ti]; TargetRoomIdx = $localRoomCursor; SlotInRoom = 9; IsTb = $true }
     }
     Write-Output "      [MAP] Arsip Room #$br -> Lokal Room #$localRoomCursor ($minL..$maxL): $([Math]::Min($bakJobs.Count, $locJobs.Count)) JOB + $([Math]::Min($bakTbs.Count, $locTbs.Count)) TB"
+}
 }
 
 if ($restorePairs.Count -eq 0) {
@@ -879,25 +962,39 @@ if ($stoppedPairs.Count -gt 0) {
     }
 }
 
-# 5. METODE ANTI-SSD 100%: Matikan semua VM target dulu -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
+# 5. METODE ANTI-SSD 100%: Matikan semua VM target (+ VM sisa jika mode PC MASMED!) dulu -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
 if ($RestartVms -eq 1) {
-    $vmxTargets = @($restorePairs | Sort-Object TargetRoomIdx, { $_.LocalVm.VmNum } | ForEach-Object { $_.LocalVm.VmxPath })
-    $isMasmed = $false
-    foreach ($rp in $restorePairs) {
-        if (([string]$rp.BackupVm.kode) -match '(?i)\bmasmed\b' -or ([string]$rp.LocalVm.VmxPath) -match '(?i)masmed') {
-            $isMasmed = $true; break
+    $vmxTargets = @($restorePairs | Sort-Object TargetRoomIdx, { $_.SlotInRoom }, { $_.LocalVm.VmNum } | ForEach-Object { $_.LocalVm.VmxPath })
+    $isMasmed = $isMasmedArchive
+    if (-not $isMasmed) {
+        foreach ($rp in $restorePairs) {
+            if (([string]$rp.BackupVm.kode) -match '(?i)\bmasmed\b' -or ([string]$rp.LocalVm.VmxPath) -match '(?i)masmed') {
+                $isMasmed = $true; break
+            }
         }
     }
+    $extraRunningToStop = @()
+    if ($StopExtraVms -eq 1 -or $isMasmedArchive) {
+        $targetSetCheck = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($tx in $vmxTargets) { $null = $targetSetCheck.Add($tx) }
+        foreach ($lv in $liveVms) {
+            if ($lv.IsRunning -and (-not $targetSetCheck.Contains($lv.VmxPath))) {
+                $extraRunningToStop += $lv.VmxPath
+            }
+        }
+    }
+    $allShutdownList = @($vmxTargets) + @($extraRunningToStop)
     $waveSize = if ($isMasmed) { 6 } else { 9 }
     $waveDelaySec = if ($isMasmed) { 30 } else { 35 }
     $modeLbl = if ($isMasmed) { "MASMED (6 VM/gelombang)" } else { "NORMAL (1 Room = 9 VM/gelombang)" }
+    $extraMsg = if ($extraRunningToStop.Count -gt 0) { " (+ $($extraRunningToStop.Count) VM sisa dimatikan agar sesuai kapasitas CPU Masmed)" } else { "" }
 
-    Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($vmxTargets.Count) VM target dulu -> Nyalakan bertahap ($modeLbl)..."
-    # Phase A: Stop all target VMs (8 parallel)
+    Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($allShutdownList.Count) VM$extraMsg -> Nyalakan bertahap $($vmxTargets.Count) VM target ($modeLbl)..."
+    # Phase A: Stop all target VMs (+ surplus VMs if Masmed) (8 parallel)
     $stpOk = 0; $stpFail = 0
-    for ($i = 0; $i -lt $vmxTargets.Count; $i += 8) {
-        $endIdx = [Math]::Min($i + 7, $vmxTargets.Count - 1)
-        $bVmx = @($vmxTargets[$i..$endIdx])
+    for ($i = 0; $i -lt $allShutdownList.Count; $i += 8) {
+        $endIdx = [Math]::Min($i + 7, $allShutdownList.Count - 1)
+        $bVmx = @($allShutdownList[$i..$endIdx])
         $sJobs = @()
         foreach ($vx in $bVmx) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -945,7 +1042,7 @@ if ($RestartVms -eq 1) {
                 try { $p2.Dispose() } catch {}
             }
         }
-        Write-Output ("      [SHUTDOWN] Progres matikan VM: {0}/{1} mati (gagal={2})" -f $stpOk, $vmxTargets.Count, $stpFail)
+        Write-Output ("      [SHUTDOWN] Progres matikan VM: {0}/{1} mati (gagal={2})" -f $stpOk, $allShutdownList.Count, $stpFail)
     }
     Start-Sleep -Seconds 4
 
@@ -963,7 +1060,7 @@ if ($RestartVms -eq 1) {
         $renameList = @()
         $renameByNorm = @{}
         foreach ($rp in $restorePairs) {
-            $newNm = Build-RestoredVmDisplayName $rp
+            $newNm = Build-RestoredVmDisplayName -pair $rp -isMasmed1v1 $isMasmedArchive
             if ($newNm) {
                 $vp = [string]$rp.LocalVm.VmxPath
                 $norm = try { [System.IO.Path]::GetFullPath($vp).ToLowerInvariant() } catch { $vp.ToLowerInvariant() }

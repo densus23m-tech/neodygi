@@ -790,8 +790,54 @@ try {
     $addedVmxSet      = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $hasIdChange      = $false
 
+    $jobTopology = if ($job.topology) { ([string]$job.topology).Trim().ToUpperInvariant() } else { "" }
+    $stopExtraVms = if ($null -ne $job.stopExtraVms) { [bool]$job.stopExtraVms } else { $false }
+    $isMasmed1v1 = ($jobTopology -eq "MASMED_1V1")
+    if (-not $isMasmed1v1 -and $roomsList.Count -gt 4) {
+        $allMasmedHints = $true
+        foreach ($rmCheck in $roomsList) {
+            if (([string]$rmCheck.kodeJobBaru) -notmatch '(?i)\bmasmed\b' -and ([string]$rmCheck.kodeTbBaru) -notmatch '(?i)\bmasmed\b') {
+                $allMasmedHints = $false; break
+            }
+        }
+        if ($allMasmedHints) { $isMasmed1v1 = $true }
+    }
+
+    # Pre-build Masmed 1v1 pairing map (1 JOB + 1 TB per room, mendukung 1..16 Room!)
+    $masmedRoomPairs = @{}
+    if ($isMasmed1v1) {
+        $sortedAllCat = @($catalog | Sort-Object { try { [int](Get-VmxSortOrder ([string]$_.VmxPath)) } catch { 9999 } }, VmNum, VmxPath)
+        $namedTbsM  = @($sortedAllCat | Where-Object { Test-IsTbVm $_ })
+        $namedJobsM = @($sortedAllCat | Where-Object { -not (Test-IsTbVm $_) })
+        $maxRoomIdxReq = $roomsList.Count
+        foreach ($rmM in $roomsList) {
+            $rNumTry = 0
+            if ($rmM.roomIndex -and [int]$rmM.roomIndex -ge 1) { $rNumTry = [int]$rmM.roomIndex }
+            elseif (([string]$rmM.roomTarget).Trim() -match '(?i)^ROOM\s*(\d{1,2})(?:\b|\s|\()') { $rNumTry = [int]$Matches[1] }
+            if ($rNumTry -gt $maxRoomIdxReq) { $maxRoomIdxReq = $rNumTry }
+        }
+        $usePreSeparated = ($namedTbsM.Count -ge $maxRoomIdxReq -and $namedJobsM.Count -ge $maxRoomIdxReq)
+        $pairStrategy = if ($usePreSeparated) { "TERPISAH (JOB & TB eksisting)" } else { "BERPASANGAN URUT (2 VM/Room: VM ganjil=JOB, VM genap=TB)" }
+        Write-Output "      [MASMED 1v1] Mode PC MASMED aktif ($($roomsList.Count) Room | 1 JOB + 1 TB/Room | Strategi: $pairStrategy | Total katalog=$($sortedAllCat.Count) VM)"
+        for ($ri = 1; $ri -le $maxRoomIdxReq; $ri++) {
+            $jPick = $null; $tPick = $null
+            if ($usePreSeparated) {
+                $jPick = $namedJobsM[$ri - 1]
+                $tPick = $namedTbsM[$ri - 1]
+            } else {
+                $jIdx = ($ri - 1) * 2
+                $tIdx = $jIdx + 1
+                if ($jIdx -lt $sortedAllCat.Count) { $jPick = $sortedAllCat[$jIdx] }
+                if ($tIdx -lt $sortedAllCat.Count) { $tPick = $sortedAllCat[$tIdx] }
+            }
+            $masmedRoomPairs[$ri] = @{ Job = $jPick; Tb = $tPick }
+        }
+    }
+
     $peekedAllOnce = $false
+    $rmLoopIdx = 0
     foreach ($rm in $roomsList) {
+        $rmLoopIdx++
         $rtRaw     = ([string]$rm.roomTarget).Trim()
         $rtUp      = $rtRaw.ToUpperInvariant()
         $modeAksi  = if ($rm.modeAksi) { ([string]$rm.modeAksi).Trim().ToUpperInvariant() } else { "GANTI_KODE" }
@@ -811,7 +857,16 @@ try {
         $matchedJobs = @()
         $matchedTbs  = @()
 
-        if ($rtUp -in @("ALL","SEMUA","*")) {
+        if ($isMasmed1v1) {
+            $rIdxM = $rmLoopIdx
+            if ($rm.roomIndex -and [int]$rm.roomIndex -ge 1) { $rIdxM = [int]$rm.roomIndex }
+            elseif ($rtUp -match '^ROOM\s*(\d{1,2})(?:\b|\s|\()') { $rIdxM = [int]$Matches[1] }
+            if ($masmedRoomPairs.ContainsKey($rIdxM)) {
+                $pr = $masmedRoomPairs[$rIdxM]
+                if ($pr.Job) { $matchedJobs = @($pr.Job) }
+                if ($pr.Tb)  { $matchedTbs  = @($pr.Tb) }
+            }
+        } elseif ($rtUp -in @("ALL","SEMUA","*")) {
             foreach ($v in $catalog) {
                 if (-not $v.IsRunning) { continue }
                 if (Test-IsTbVm $v) { $matchedTbs += $v } else { $matchedJobs += $v }
@@ -1001,10 +1056,18 @@ try {
         Write-Output "      [OK] Direct C:\ Kode selesai: $($dkRes.Ok)/$($directKodeItems.Count) VM langsung rapi tepat 1 kode (fallback .batch=$($dkRes.Fail))"
     }
 
-    # 4. METODE ANTI-SSD 100%: Matikan semua VM target dulu -> Timpa .mcr jika diminta -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
+    # 4. METODE ANTI-SSD 100%: Matikan semua VM target dulu (+ VM sisa jika mode PC MASMED!) -> Timpa .mcr jika diminta -> Nyalakan bertahap per Room (9 VM) / Masmed (6 VM)!
     $allTargetVmx = New-Object 'System.Collections.Generic.List[string]'
     foreach ($vx in $targetRunningVmx) { $allTargetVmx.Add($vx) }
     foreach ($vx in $targetDeadVmx) { $allTargetVmx.Add($vx) }
+    $extraRunningToStop = New-Object 'System.Collections.Generic.List[string]'
+    if ($stopExtraVms) {
+        foreach ($cv in $catalog) {
+            if ($cv.IsRunning -and (-not $addedVmxSet.Contains($cv.VmxPath))) {
+                $extraRunningToStop.Add($cv.VmxPath)
+            }
+        }
+    }
     $codeHints = @()
     foreach ($rr in @($job.rooms)) {
         if ($rr.kodeJobBaru) { $codeHints += [string]$rr.kodeJobBaru }
@@ -1012,10 +1075,15 @@ try {
     }
     $waveCfg = Detect-StagedWaveConfig -VmxList $allTargetVmx.ToArray() -CodeHints $codeHints -PongsDir (Join-Path $qDir "pongs")
 
-    Write-Output "[4/5] Metode Anti-SSD 100%: Matikan $($targetRunningVmx.Count) VM target -> Nyalakan bertahap ($($waveCfg.ModeLabel))..."
-    if ($targetRunningVmx.Count -gt 0) {
-        $stp = Stop-VmsAllSafe -VmrunExe $vmrun -VmxList $targetRunningVmx.ToArray()
-        Write-Output "      [OK] Shutdown selesai: $($stp.Ok)/$($targetRunningVmx.Count) VM dimatikan (gagal=$($stp.Fail))"
+    $allToShutdown = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($vx in $targetRunningVmx) { $allToShutdown.Add($vx) }
+    foreach ($vx in $extraRunningToStop) { $allToShutdown.Add($vx) }
+
+    $extraNote = if ($extraRunningToStop.Count -gt 0) { " (+ $($extraRunningToStop.Count) VM sisa dimatikan agar sesuai kapasitas CPU Masmed)" } else { "" }
+    Write-Output "[4/5] Metode Anti-SSD 100%: Matikan $($allToShutdown.Count) VM$extraNote -> Nyalakan bertahap $($allTargetVmx.Count) VM target ($($waveCfg.ModeLabel))..."
+    if ($allToShutdown.Count -gt 0) {
+        $stp = Stop-VmsAllSafe -VmrunExe $vmrun -VmxList $allToShutdown.ToArray()
+        Write-Output "      [OK] Shutdown selesai: $($stp.Ok)/$($allToShutdown.Count) VM dimatikan (gagal=$($stp.Fail))"
     }
     if ($job.mcrUpdate) {
         Apply-McrUpdateIfRequested -mcrInfo $job.mcrUpdate -docsDir $docsDir -botRoot $botRoot
