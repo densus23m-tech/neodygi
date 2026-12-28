@@ -42,22 +42,22 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "d9c494218ce2950221c48fd237745974ba4bcb4945215dee1414199c0368b2b1"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/31f91a97c0ce2ef218e48a0e800494597c768368/locked-v404/HostSheetBridge_v4127.exe"
+$HOST_SHA  = "11ebd8175c1d938c269d45c8a89afa10599b9379a63406cf25a7bdb08070c02e"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/34a79ba17319521e432381b9b76a3085dc5f2a10/locked-v404/HostSheetBridge_v4130.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
 $PAWN_SHA  = "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
 $PAWN_URL  = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
 
-$WD_SHA    = "8902c3f82f8488d6bc56eeb7452b5ea8ef5074630adea5e0f008777e362361fb"
-$WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404/VMwareWatchdog_v4110.exe"
+$WD_SHA    = "e63fc05e91e239418be5c8a0314323e3ddff2109d44f42c7f16d5f10c8d68d01"
+$WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/b375ec8a78a08bf310e8275c0d263cadb6e84a7c/locked-v404/VMwareWatchdog_v4111.exe"
 
 $VM_SHA    = "8b9d04d091e942d23950e7e47829926b6baf26952e075db144c4e80e9afb5b22"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/VMQueueAgent_v3913.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/efd67bbf49e00c656e4277ea69406617d3ef8193/locked-v404/TEST_OPEN_VM_V8.ps1"
-$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/dd8b3e59852973d5699f7b87efe1e9461d4064d6/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/bb8700a0978af53fad82c105a3aa1f23699d1bf5/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
 $RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d5911ffd0c8b9c97a46c6922fc8ece047f706e/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
@@ -373,7 +373,7 @@ $stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
 $stVm   = Join-Path $stageDir "VMQueueAgent.exe"
 
 if ($needHost) {
-    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4125.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4130.exe","HostSheetBridge_v4125.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
     Write-Host "  [OK] HostSheetBridge v4.1.25 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
     Write-Host "  [OK] HostSheetBridge sudah v4.1.25" -ForegroundColor Green
@@ -415,7 +415,7 @@ try {
     Write-Host "  [WARN] PawnIO dilewati ($($_.Exception.Message))" -ForegroundColor Yellow
 }
 if ($needWd) {
-    $r = Resolve-LocalOrDownload -LocalNames @("VMwareWatchdog_v4110.exe","VMwareWatchdog.exe") -Url $WD_URL -DestPath $stWd -ExpectedSha $WD_SHA
+    $r = Resolve-LocalOrDownload -LocalNames @("VMwareWatchdog_v4111.exe","VMwareWatchdog_v4110.exe","VMwareWatchdog.exe") -Url $WD_URL -DestPath $stWd -ExpectedSha $WD_SHA
     Write-Host "  [OK] VMwareWatchdog v4.1.10 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
     Write-Host "  [OK] VMwareWatchdog sudah v4.1.10" -ForegroundColor Green
