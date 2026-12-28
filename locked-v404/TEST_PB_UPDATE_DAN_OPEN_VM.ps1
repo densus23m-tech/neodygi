@@ -29,7 +29,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "efd67bbf49e00c656e4277ea69406617d3ef8193"
+$V83_COMMIT = "63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

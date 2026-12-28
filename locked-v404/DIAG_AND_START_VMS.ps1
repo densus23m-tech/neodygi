@@ -154,7 +154,7 @@ if ($stopped.Count -gt 0 -and $vmrun) {
         $tmpSop = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "OPEN_VM_V90_DIAG.ps1"
         try {
             $wc = New-Object System.Net.WebClient
-            $wc.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/efd67bbf49e00c656e4277ea69406617d3ef8193/locked-v404/TEST_OPEN_VM_V8.ps1", $tmpSop)
+            $wc.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1", $tmpSop)
             $wc.Dispose()
             $psiSop = New-Object System.Diagnostics.ProcessStartInfo
             $psiSop.FileName = "powershell.exe"
