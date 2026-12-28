@@ -23,10 +23,10 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$PB_OPEN_COMMIT = "dd8b3e59852973d5699f7b87efe1e9461d4064d6"
+$PB_OPEN_COMMIT = "bb8700a0978af53fad82c105a3aa1f23699d1bf5"
 $PB_OPEN_SHORT  = $PB_OPEN_COMMIT.Substring(0,7)
 $PB_OPEN_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$PB_OPEN_COMMIT/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$V83_COMMIT     = "efd67bbf49e00c656e4277ea69406617d3ef8193"
+$V83_COMMIT     = "63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6"
 $V83_SHORT      = $V83_COMMIT.Substring(0,7)
 $V83_URL        = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 $SAFE_HOST_SHAS = @(
@@ -35,7 +35,9 @@ $SAFE_HOST_SHAS = @(
     "c6b925d36a4c31767dfb49cf571ff8ea358d9a96d340ed28507675ebf27ec842", # v4.1.14
     "344248508214794af70917ffc8d8c8fc9e3f4b0bec7996e2e232de566328423a", # v4.1.15
     "7b8d98e811f30ffdbd4234da8b1e7e595976491c17938054e34c909e9a6fdc1c", # v4.1.25
-    "d9c494218ce2950221c48fd237745974ba4bcb4945215dee1414199c0368b2b1"  # v4.1.27
+    "d9c494218ce2950221c48fd237745974ba4bcb4945215dee1414199c0368b2b1", # v4.1.27
+    "cda92289b8372be2f2799a9236298a76e0d35807caf1170a3841a3d616055684", # v4.1.29
+    "11ebd8175c1d938c269d45c8a89afa10599b9379a63406cf25a7bdb08070c02e"  # v4.1.30
 )
 
 $DOCS_DIR   = [Environment]::GetFolderPath("MyDocuments")
