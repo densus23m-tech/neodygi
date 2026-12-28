@@ -792,8 +792,10 @@ try {
 
     $jobTopology = if ($job.topology) { ([string]$job.topology).Trim().ToUpperInvariant() } else { "" }
     $stopExtraVms = if ($null -ne $job.stopExtraVms) { [bool]$job.stopExtraVms } else { $false }
-    $isMasmed1v1 = ($jobTopology -eq "MASMED_1V1")
-    if (-not $isMasmed1v1 -and $roomsList.Count -gt 4) {
+    $isMasmed1v1   = ($jobTopology -eq "MASMED_1V1")
+    $isClanJob8Vm  = ($jobTopology -eq "CLAN_JOB_8VM")
+    $isClanTb4Vm   = ($jobTopology -eq "CLAN_TB_4VM")
+    if (-not $isMasmed1v1 -and -not $isClanJob8Vm -and -not $isClanTb4Vm -and $roomsList.Count -gt 4) {
         $allMasmedHints = $true
         foreach ($rmCheck in $roomsList) {
             if (([string]$rmCheck.kodeJobBaru) -notmatch '(?i)\bmasmed\b' -and ([string]$rmCheck.kodeTbBaru) -notmatch '(?i)\bmasmed\b') {
@@ -803,10 +805,11 @@ try {
         if ($allMasmedHints) { $isMasmed1v1 = $true }
     }
 
+    $sortedAllCat = @($catalog | Sort-Object { try { [int](Get-VmxSortOrder ([string]$_.VmxPath)) } catch { 9999 } }, VmNum, VmxPath)
+
     # Pre-build Masmed 1v1 pairing map (1 JOB + 1 TB per room, mendukung 1..16 Room!)
     $masmedRoomPairs = @{}
     if ($isMasmed1v1) {
-        $sortedAllCat = @($catalog | Sort-Object { try { [int](Get-VmxSortOrder ([string]$_.VmxPath)) } catch { 9999 } }, VmNum, VmxPath)
         $namedTbsM  = @($sortedAllCat | Where-Object { Test-IsTbVm $_ })
         $namedJobsM = @($sortedAllCat | Where-Object { -not (Test-IsTbVm $_) })
         $maxRoomIdxReq = $roomsList.Count
@@ -833,6 +836,11 @@ try {
             $masmedRoomPairs[$ri] = @{ Job = $jPick; Tb = $tPick }
         }
     }
+    if ($isClanJob8Vm) {
+        Write-Output "      [CLAN JOB 8VM] Mode PC JOB CLAN aktif ($($roomsList.Count) Room | 8 VM/Room: VM 1-2 pakai 3R, VM 3-8 tanpa 3R | Total katalog=$($sortedAllCat.Count) VM)"
+    } elseif ($isClanTb4Vm) {
+        Write-Output "      [CLAN TB 4VM] Mode PC TB CLAN aktif ($($roomsList.Count) Room | 4 VM/Room: VM 1 pakai TB1 3R, VM 2-4 pakai TB2 tanpa 3R | Total katalog=$($sortedAllCat.Count) VM)"
+    }
 
     $peekedAllOnce = $false
     $rmLoopIdx = 0
@@ -845,7 +853,9 @@ try {
         $sumberId  = if ($rm.sumberId) { ([string]$rm.sumberId).Trim().ToUpperInvariant() } else { "MANUAL_LIST" }
         $idPerVm   = if ($rm.idPerVm -and [int]$rm.idPerVm -ge 1) { [int]$rm.idPerVm } else { 3 }
         $kodeJob   = ([string]$rm.kodeJobBaru).Trim()
+        $kodeJobSec = if ($rm.kodeJobSecondaryBaru) { ([string]$rm.kodeJobSecondaryBaru).Trim() } else { "" }
         $kodeTb    = ([string]$rm.kodeTbBaru).Trim()
+        $kodeTb2   = if ($rm.kodeTb2Baru) { ([string]$rm.kodeTb2Baru).Trim() } else { "" }
         $batchId   = if ($rm.batchId) { ([string]$rm.batchId).Trim() } else { $cmdId }
         $stage     = ([string]$rm.stage).Trim()
         $refillFrm = ([string]$rm.refillFrom).Trim()
@@ -853,6 +863,96 @@ try {
         $tbAcc     = $rm.tbAccount
 
         if ($modeAksi -eq "GANTI_ID" -or $modeAksi -eq "GANTI_ID_DAN_KODE") { $hasIdChange = $true }
+
+        # Jalur khusus GB CLAN JOB (8 VM/Room: slot 1-2 = kodeJob [3R], slot 3-8 = kodeJobSec [tanpa 3R])
+        if ($isClanJob8Vm) {
+            $rIdxC = $rmLoopIdx
+            if ($rm.roomIndex -and [int]$rm.roomIndex -ge 1) { $rIdxC = [int]$rm.roomIndex }
+            elseif ($rtUp -match '^ROOM\s*(\d{1,2})(?:\b|\s|\()') { $rIdxC = [int]$Matches[1] }
+            $startOff = ($rIdxC - 1) * 8
+            $sliceVms = @()
+            for ($si = 0; $si -lt 8; $si++) {
+                if (($startOff + $si) -lt $sortedAllCat.Count) { $sliceVms += $sortedAllCat[$startOff + $si] }
+            }
+            $effJob3R  = $kodeJob
+            $effJobStd = if ($kodeJobSec) { $kodeJobSec } else { (($kodeJob -replace '(?i)\b3R\b', '') -replace '\s{2,}', ' ').Trim() }
+            Write-Output "      [CLAN JOB] ROOM $rIdxC ($rtRaw) -> $($sliceVms.Count) VM (VM 1-2=3R | VM 3-8=Non-3R)"
+            for ($vi = 0; $vi -lt $sliceVms.Count; $vi++) {
+                $jv = $sliceVms[$vi]
+                $vmCode = if ($vi -lt 2) { $effJob3R } else { $effJobStd }
+                if ([string]::IsNullOrWhiteSpace($vmCode)) { continue }
+                $sb = New-Object System.Text.StringBuilder
+                [void]$sb.AppendLine("CmdId=$cmdId")
+                [void]$sb.AppendLine("BatchId=$batchId")
+                [void]$sb.AppendLine("RowNum=0")
+                [void]$sb.AppendLine("RoomLabel=$rtRaw")
+                [void]$sb.AppendLine("Role=JOB")
+                [void]$sb.AppendLine("TipeRoom=$tipeRoom")
+                [void]$sb.AppendLine("ModeAksi=$modeAksi")
+                [void]$sb.AppendLine("SumberId=$sumberId")
+                [void]$sb.AppendLine("IdPerVm=$idPerVm")
+                [void]$sb.AppendLine("NewCode=$vmCode")
+                [void]$sb.AppendLine("Stage=$stage")
+                [void]$sb.AppendLine("RefillFrom=$refillFrm")
+                [void]$sb.AppendLine("[ManualAccounts]")
+                $fName = if ($jv.Mac) { "MAC_$($jv.Mac).batch" } else { "VM_$($jv.VmNum).batch" }
+                $fPath = Join-Path $batchDir $fName
+                [System.IO.File]::WriteAllText($fPath, $sb.ToString(), $utf8NoBom)
+                $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $jv.BaseName; Role = if ($vi -lt 2) { "JOB_3R" } else { "JOB" }; Room = $rtRaw }
+                if ($jv.IsRunning) {
+                    $directKodeItems.Add([PSCustomObject]@{ VmxPath = $jv.VmxPath; BaseName = $jv.BaseName; NewCode = $vmCode; BatchPath = $fPath; NeedBatchForId = $false })
+                }
+                if ($addedVmxSet.Add($jv.VmxPath)) {
+                    if ($jv.IsRunning) { $targetRunningVmx.Add($jv.VmxPath) } else { $targetDeadVmx.Add($jv.VmxPath) }
+                }
+            }
+            continue
+        }
+
+        # Jalur khusus GB CLAN TB (4 VM/Room: slot 1 = kodeTb [tb1 3R], slot 2-4 = kodeTb2 [tb2 tanpa 3R])
+        if ($isClanTb4Vm) {
+            $rIdxT = $rmLoopIdx
+            if ($rm.roomIndex -and [int]$rm.roomIndex -ge 1) { $rIdxT = [int]$rm.roomIndex }
+            elseif ($rtUp -match '^ROOM\s*(\d{1,2})(?:\b|\s|\()') { $rIdxT = [int]$Matches[1] }
+            $startOff = ($rIdxT - 1) * 4
+            $sliceVms = @()
+            for ($si = 0; $si -lt 4; $si++) {
+                if (($startOff + $si) -lt $sortedAllCat.Count) { $sliceVms += $sortedAllCat[$startOff + $si] }
+            }
+            $effTb1 = $kodeTb
+            $effTb2 = if ($kodeTb2) { $kodeTb2 } else { ((($kodeTb -replace '(?i)\btb1\b', 'tb2') -replace '(?i)\b3R\b', '') -replace '\s{2,}', ' ').Trim() }
+            Write-Output "      [CLAN TB] ROOM $rIdxT ($rtRaw) -> $($sliceVms.Count) VM (VM 1=TB1 3R | VM 2-4=TB2)"
+            for ($vi = 0; $vi -lt $sliceVms.Count; $vi++) {
+                $tv = $sliceVms[$vi]
+                $vmCode = if ($vi -eq 0) { $effTb1 } else { $effTb2 }
+                if ([string]::IsNullOrWhiteSpace($vmCode)) { continue }
+                $sb = New-Object System.Text.StringBuilder
+                [void]$sb.AppendLine("CmdId=$cmdId")
+                [void]$sb.AppendLine("BatchId=$batchId")
+                [void]$sb.AppendLine("RowNum=0")
+                [void]$sb.AppendLine("RoomLabel=$rtRaw")
+                [void]$sb.AppendLine("Role=TB")
+                [void]$sb.AppendLine("TipeRoom=$tipeRoom")
+                [void]$sb.AppendLine("ModeAksi=$modeAksi")
+                [void]$sb.AppendLine("SumberId=MANUAL_LIST")
+                [void]$sb.AppendLine("IdPerVm=1")
+                [void]$sb.AppendLine("NewCode=$vmCode")
+                [void]$sb.AppendLine("Stage=$stage")
+                [void]$sb.AppendLine("RefillFrom=$refillFrm")
+                [void]$sb.AppendLine("[ManualAccounts]")
+                $fName = if ($tv.Mac) { "MAC_$($tv.Mac).batch" } else { "VM_$($tv.VmNum).batch" }
+                $fPath = Join-Path $batchDir $fName
+                [System.IO.File]::WriteAllText($fPath, $sb.ToString(), $utf8NoBom)
+                $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $tv.BaseName; Role = if ($vi -eq 0) { "TB1_3R" } else { "TB2" }; Room = $rtRaw }
+                if ($tv.IsRunning) {
+                    $directKodeItems.Add([PSCustomObject]@{ VmxPath = $tv.VmxPath; BaseName = $tv.BaseName; NewCode = $vmCode; BatchPath = $fPath; NeedBatchForId = $false })
+                }
+                if ($addedVmxSet.Add($tv.VmxPath)) {
+                    if ($tv.IsRunning) { $targetRunningVmx.Add($tv.VmxPath) } else { $targetDeadVmx.Add($tv.VmxPath) }
+                }
+            }
+            continue
+        }
 
         $matchedJobs = @()
         $matchedTbs  = @()
