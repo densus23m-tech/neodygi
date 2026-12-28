@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v9.0 (ANTI-HANG keybd_event + UIA TIMEOUT + VMW10 1-WIN + 3 KONDISI)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.1 (WIN32 DIRECT-CHILD FOLDER + ANTI-COLLISION + VMW10 1-WIN + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -165,8 +165,17 @@ public static class VmHybridOpenerV8
     [DllImport("user32.dll", CharSet = CharSet.Auto)] private static extern int GetMenuString(IntPtr hMenu, uint uIDItem, StringBuilder lpString, int nMaxCount, uint uFlag);
     [DllImport("user32.dll")] private static extern bool GetMenuItemRect(IntPtr hWnd, IntPtr hMenu, uint uItem, out RECT lprcItem);
     [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr hMenu, uint uId, uint uFlags);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr lpAddress, uint dwSize, uint flAllocationType, uint flProtect);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr lpAddress, uint dwSize, uint dwFreeType);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, uint nSize, out UIntPtr lpNumberOfBytesRead);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, uint nSize, out UIntPtr lpNumberOfBytesWritten);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsWow64Process(IntPtr hProcess, out bool wow64Process);
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X; public int Y; }
 
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const byte VK_BACK = 0x08;
@@ -1402,6 +1411,8 @@ public static class VmHybridOpenerV8
         {
             RECT fr; if (!GetWindowRect(frameHwnd, out fr)) return false;
             List<TabButtonInfo> tabs = FindVmwareTabs(frameHwnd);
+            // Jika ada beberapa tab bernama sama (mis. Folder 'VM 1' dan VM 'VM 1'), tab Folder selalu paling KIRI!
+            TabButtonInfo bestTab = null;
             foreach (TabButtonInfo tab in tabs)
             {
                 if (tab.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase))
@@ -1413,14 +1424,297 @@ public static class VmHybridOpenerV8
                         tr.Left >= fr.Left + 6 && tr.Right <= fr.Right - 42 &&
                         tr.Top >= fr.Top + 40 && tr.Top <= fr.Top + 145)
                     {
-                        ClickPoint((tr.Left + tr.Right) / 2, (tr.Top + tr.Bottom) / 2);
-                        Thread.Sleep(tabDelayMs);
-                        return true;
+                        if (bestTab == null || tr.Left < bestTab.Rect.Left)
+                            bestTab = tab;
                     }
                 }
             }
+            if (bestTab != null)
+            {
+                RECT tr = bestTab.Rect;
+                ClickPoint((tr.Left + tr.Right) / 2, (tr.Top + tr.Bottom) / 2);
+                Thread.Sleep(tabDelayMs);
+                return true;
+            }
         }
         catch { }
+        return false;
+    }
+
+    private static string ReadRemoteTreeViewItemText(IntPtr hTree, IntPtr hItem, out int cChildrenOut)
+    {
+        cChildrenOut = 0;
+        const uint PROCESS_VM_OPERATION = 0x0008;
+        const uint PROCESS_VM_READ = 0x0010;
+        const uint PROCESS_VM_WRITE = 0x0020;
+        const uint PROCESS_QUERY_INFORMATION = 0x0400;
+        const uint MEM_COMMIT = 0x1000;
+        const uint MEM_RELEASE = 0x8000;
+        const uint PAGE_READWRITE = 0x04;
+        const uint TVM_GETITEMW = 0x113E;
+        const uint TVIF_TEXT = 0x0001;
+        const uint TVIF_CHILDREN = 0x0040;
+
+        IntPtr hProc = IntPtr.Zero;
+        IntPtr remoteItem = IntPtr.Zero;
+        IntPtr remoteText = IntPtr.Zero;
+        try
+        {
+            uint pid;
+            GetWindowThreadProcessId(hTree, out pid);
+            if (pid == 0) return "";
+            hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero) return "";
+
+            bool isTarget32 = (IntPtr.Size == 4);
+            if (IntPtr.Size == 8)
+            {
+                bool wow64 = false;
+                if (IsWow64Process(hProc, out wow64) && wow64) isTarget32 = true;
+            }
+
+            remoteText = VirtualAllocEx(hProc, IntPtr.Zero, 520, MEM_COMMIT, PAGE_READWRITE);
+            remoteItem = VirtualAllocEx(hProc, IntPtr.Zero, 64, MEM_COMMIT, PAGE_READWRITE);
+            if (remoteText == IntPtr.Zero || remoteItem == IntPtr.Zero) return "";
+
+            byte[] buf;
+            if (isTarget32)
+            {
+                // TVITEMW 32-bit (40 bytes): mask(0), hItem(4), state(8), stateMask(12), pszText(16), cchTextMax(20), iImage(24), iSelectedImage(28), cChildren(32), lParam(36)
+                buf = new byte[40];
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)(TVIF_TEXT | TVIF_CHILDREN)), 0, buf, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)hItem.ToInt64()), 0, buf, 4, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)remoteText.ToInt64()), 0, buf, 16, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(250), 0, buf, 20, 4);
+            }
+            else
+            {
+                // TVITEMW 64-bit (56 bytes): mask(0), pad(4), hItem(8), state(16), stateMask(20), pszText(24), cchTextMax(32), iImage(36), iSelectedImage(40), cChildren(44), lParam(48)
+                buf = new byte[56];
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)(TVIF_TEXT | TVIF_CHILDREN)), 0, buf, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes((ulong)hItem.ToInt64()), 0, buf, 8, 8);
+                Buffer.BlockCopy(BitConverter.GetBytes((ulong)remoteText.ToInt64()), 0, buf, 24, 8);
+                Buffer.BlockCopy(BitConverter.GetBytes(250), 0, buf, 32, 4);
+            }
+
+            UIntPtr written;
+            if (!WriteProcessMemory(hProc, remoteItem, buf, (uint)buf.Length, out written)) return "";
+            SendMessage(hTree, TVM_GETITEMW, IntPtr.Zero, remoteItem);
+
+            byte[] itemOut = new byte[buf.Length];
+            UIntPtr readItem;
+            if (ReadProcessMemory(hProc, remoteItem, itemOut, (uint)itemOut.Length, out readItem))
+            {
+                cChildrenOut = BitConverter.ToInt32(itemOut, isTarget32 ? 32 : 44);
+            }
+
+            byte[] textBytes = new byte[500];
+            UIntPtr readBytes;
+            if (!ReadProcessMemory(hProc, remoteText, textBytes, (uint)textBytes.Length, out readBytes)) return "";
+            string s = Encoding.Unicode.GetString(textBytes);
+            int nul = s.IndexOf('\0');
+            return (nul >= 0 ? s.Substring(0, nul) : s).Trim();
+        }
+        catch { return ""; }
+        finally
+        {
+            if (hProc != IntPtr.Zero)
+            {
+                if (remoteItem != IntPtr.Zero) VirtualFreeEx(hProc, remoteItem, 0, MEM_RELEASE);
+                if (remoteText != IntPtr.Zero) VirtualFreeEx(hProc, remoteText, 0, MEM_RELEASE);
+                CloseHandle(hProc);
+            }
+        }
+    }
+
+    private static bool GetRemoteTreeViewItemScreenCenter(IntPtr hTree, IntPtr hItem, out int screenX, out int screenY)
+    {
+        screenX = 0; screenY = 0;
+        const uint PROCESS_VM_OPERATION = 0x0008;
+        const uint PROCESS_VM_READ = 0x0010;
+        const uint PROCESS_VM_WRITE = 0x0020;
+        const uint PROCESS_QUERY_INFORMATION = 0x0400;
+        const uint MEM_COMMIT = 0x1000;
+        const uint MEM_RELEASE = 0x8000;
+        const uint PAGE_READWRITE = 0x04;
+        const uint TVM_GETITEMRECT = 0x1104;
+
+        IntPtr hProc = IntPtr.Zero;
+        IntPtr remoteRect = IntPtr.Zero;
+        try
+        {
+            uint pid;
+            GetWindowThreadProcessId(hTree, out pid);
+            if (pid == 0) return false;
+            hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero) return false;
+
+            bool isTarget32 = (IntPtr.Size == 4);
+            if (IntPtr.Size == 8)
+            {
+                bool wow64 = false;
+                if (IsWow64Process(hProc, out wow64) && wow64) isTarget32 = true;
+            }
+
+            remoteRect = VirtualAllocEx(hProc, IntPtr.Zero, 32, MEM_COMMIT, PAGE_READWRITE);
+            if (remoteRect == IntPtr.Zero) return false;
+
+            byte[] buf = new byte[16];
+            if (isTarget32) Buffer.BlockCopy(BitConverter.GetBytes((uint)hItem.ToInt64()), 0, buf, 0, 4);
+            else Buffer.BlockCopy(BitConverter.GetBytes((ulong)hItem.ToInt64()), 0, buf, 0, 8);
+
+            UIntPtr written;
+            if (!WriteProcessMemory(hProc, remoteRect, buf, 16, out written)) return false;
+            IntPtr ok = SendMessage(hTree, TVM_GETITEMRECT, (IntPtr)1, remoteRect);
+            if (ok == IntPtr.Zero) return false;
+
+            byte[] rBytes = new byte[16];
+            UIntPtr readBytes;
+            if (!ReadProcessMemory(hProc, remoteRect, rBytes, 16, out readBytes)) return false;
+            int left = BitConverter.ToInt32(rBytes, 0);
+            int top = BitConverter.ToInt32(rBytes, 4);
+            int right = BitConverter.ToInt32(rBytes, 8);
+            int bottom = BitConverter.ToInt32(rBytes, 12);
+            if (bottom <= top) return false;
+
+            POINT pt = new POINT();
+            pt.X = left + Math.Min(35, Math.Max(10, (right - left) / 2));
+            pt.Y = (top + bottom) / 2;
+            ClientToScreen(hTree, ref pt);
+            screenX = pt.X;
+            screenY = pt.Y;
+            return true;
+        }
+        catch { return false; }
+        finally
+        {
+            if (hProc != IntPtr.Zero)
+            {
+                if (remoteRect != IntPtr.Zero) VirtualFreeEx(hProc, remoteRect, 0, MEM_RELEASE);
+                CloseHandle(hProc);
+            }
+        }
+    }
+
+    // V9.1 ANTI-COLLISION: Walk HANYA direct-children di bawah "My Computer" via Win32 SysTreeView32!
+    // Mencegah 100% tabrakan nama Folder 'VM 2' dengan VM leaf 'VM 2' di dalam Folder 'VM 1'!
+    private static bool TrySelectDirectChildFolderWin32(
+        IntPtr frameHwnd, IntPtr hTree, string targetName, int tabDelayMs,
+        out int clickedX, out int clickedY, out string diag)
+    {
+        clickedX = 0; clickedY = 0; diag = "";
+        if (hTree == IntPtr.Zero) return false;
+
+        const uint TVM_EXPAND = 0x1102;
+        const uint TVM_GETNEXTITEM = 0x110A;
+        const uint TVM_SELECTITEM = 0x110B;
+        const uint TVM_ENSUREVISIBLE = 0x1114;
+        const int TVGN_ROOT = 0;
+        const int TVGN_NEXT = 1;
+        const int TVGN_CHILD = 4;
+        const int TVGN_CARET = 9;
+        const int TVE_COLLAPSE = 1;
+        const int TVE_EXPAND = 2;
+
+        try
+        {
+            IntPtr hRoot = SendMessage(hTree, TVM_GETNEXTITEM, (IntPtr)TVGN_ROOT, IntPtr.Zero);
+            if (hRoot == IntPtr.Zero) return false;
+
+            // 1) Cari node "My Computer" di root level
+            IntPtr hMc = IntPtr.Zero;
+            IntPtr cur = hRoot;
+            int guard = 0;
+            while (cur != IntPtr.Zero && guard++ < 40)
+            {
+                int cc;
+                string txt = ReadRemoteTreeViewItemText(hTree, cur, out cc);
+                if (txt.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+                {
+                    hMc = cur;
+                    break;
+                }
+                cur = SendMessage(hTree, TVM_GETNEXTITEM, (IntPtr)TVGN_NEXT, cur);
+            }
+            if (hMc == IntPtr.Zero) hMc = hRoot;
+
+            IntPtr hTarget = IntPtr.Zero;
+            if (targetName.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+            {
+                hTarget = hMc;
+            }
+            else
+            {
+                // Expand "My Computer" agar semua direct child folder terdaftar di TreeView
+                SendMessage(hTree, TVM_EXPAND, (IntPtr)TVE_EXPAND, hMc);
+                Thread.Sleep(250);
+
+                // Walk HANYA level-1 direct children dari "My Computer" (TIDAK PERNAH turun ke isi VM di dalam folder lain!)
+                IntPtr child = SendMessage(hTree, TVM_GETNEXTITEM, (IntPtr)TVGN_CHILD, hMc);
+                IntPtr bestExactFolder = IntPtr.Zero;
+                IntPtr bestExactAny = IntPtr.Zero;
+                List<string> lvl1Names = new List<string>();
+                List<IntPtr> siblingsToCollapse = new List<IntPtr>();
+                int cg = 0;
+                while (child != IntPtr.Zero && cg++ < 200)
+                {
+                    int cCh;
+                    string cTxt = ReadRemoteTreeViewItemText(hTree, child, out cCh);
+                    IntPtr grandChild = SendMessage(hTree, TVM_GETNEXTITEM, (IntPtr)TVGN_CHILD, child);
+                    bool isFolderNode = (cCh > 0 || grandChild != IntPtr.Zero);
+                    if (lvl1Names.Count < 16 && !string.IsNullOrEmpty(cTxt))
+                        lvl1Names.Add("'" + cTxt + "'" + (isFolderNode ? "(F)" : "(V)"));
+
+                    if (!string.IsNullOrEmpty(cTxt))
+                    {
+                        if (cTxt.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (isFolderNode && bestExactFolder == IntPtr.Zero) bestExactFolder = child;
+                            if (bestExactAny == IntPtr.Zero) bestExactAny = child;
+                        }
+                        else if (isFolderNode)
+                        {
+                            siblingsToCollapse.Add(child);
+                        }
+                    }
+                    child = SendMessage(hTree, TVM_GETNEXTITEM, (IntPtr)TVGN_NEXT, child);
+                }
+
+                diag = "Win32Lvl1=[" + string.Join(", ", lvl1Names.ToArray()) + "]";
+
+                // Collapse folder sibling lain (mis. tutup 'VM 1' saat memilih 'VM 2') agar item target pasti di atas & 0% bentrok UIA!
+                if (bestExactFolder != IntPtr.Zero || bestExactAny != IntPtr.Zero)
+                {
+                    foreach (IntPtr sib in siblingsToCollapse)
+                    {
+                        try { SendMessage(hTree, TVM_EXPAND, (IntPtr)TVE_COLLAPSE, sib); } catch { }
+                    }
+                    if (siblingsToCollapse.Count > 0) Thread.Sleep(180);
+                }
+
+                hTarget = (bestExactFolder != IntPtr.Zero) ? bestExactFolder : bestExactAny;
+            }
+
+            if (hTarget == IntPtr.Zero) return false;
+
+            SendMessage(hTree, TVM_ENSUREVISIBLE, IntPtr.Zero, hTarget);
+            SendMessage(hTree, TVM_SELECTITEM, (IntPtr)TVGN_CARET, hTarget);
+            Thread.Sleep(220);
+
+            int sx, sy;
+            if (GetRemoteTreeViewItemScreenCenter(hTree, hTarget, out sx, out sy))
+            {
+                clickedX = sx; clickedY = sy;
+                FocusWindow(frameHwnd);
+                ClickPoint(sx, sy);
+                Thread.Sleep(tabDelayMs);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            diag = "Win32Err=" + ex.Message;
+        }
         return false;
     }
 
@@ -1505,12 +1799,51 @@ public static class VmHybridOpenerV8
             {
                 try
                 {
+                    string prePop = DismissAnyVmwarePopupIfPresent();
+                    if (!string.IsNullOrEmpty(prePop)) Log("  [TAB POPUP AUTO-DISMISSED]: " + prePop, ConsoleColor.Yellow);
+
                     if (hT == IntPtr.Zero)
                     {
                         EnsureLibraryVisible(frameHwnd, true);
                         Thread.Sleep(550);
                         FindLibraryAndListControls(frameHwnd, out hE, out hT, out tr, out hL, out lr, out hasHdr);
                     }
+
+                    // PRIORITAS 1 (v9.1 Anti-Collision): Win32 SysTreeView32 Direct-Child Walk!
+                    // 100% membedakan Folder 'VM 2' (level-1 di bawah My Computer) dari VM 'VM 2' di dalam Folder 'VM 1'!
+                    if (hT != IntPtr.Zero)
+                    {
+                        int wx, wy; string wDiag;
+                        if (TrySelectDirectChildFolderWin32(frameHwnd, hT, targetName, tabDelayMs, out wx, out wy, out wDiag))
+                        {
+                            string pPop1 = DismissAnyVmwarePopupIfPresent();
+                            if (!string.IsNullOrEmpty(pPop1)) Log("  [TAB POPUP]: " + pPop1, ConsoleColor.Yellow);
+                            FolderViewState stWin32 = DetectActiveFolderView(frameHwnd, targetName);
+                            if (!stWin32.Active)
+                            {
+                                PressVk(VK_RETURN);
+                                Thread.Sleep(450);
+                                stWin32 = DetectActiveFolderView(frameHwnd, targetName);
+                            }
+                            if (!stWin32.Active && wx > 0 && wy > 0)
+                            {
+                                DoubleClickPoint(wx, wy);
+                                Thread.Sleep(tabDelayMs);
+                                stWin32 = DetectActiveFolderView(frameHwnd, targetName);
+                            }
+                            if (stWin32.Active)
+                            {
+                                folderOpened = true;
+                                Log("  [TAB] OK! Folder '" + targetName + "' terbuka aktif (Win32-DirectChild -> " + stWin32.ActiveReason + ", attempt " + attempt + ").", ConsoleColor.Green);
+                                break;
+                            }
+                            else
+                            {
+                                Log("  [TAB] Win32 klik '" + targetName + "' (" + wx + "," + wy + ") belum aktif (" + wDiag + ") -> lanjut fallback UIA folder-only...", ConsoleColor.DarkYellow);
+                            }
+                        }
+                    }
+
                     AutomationElement tree = null;
                     RunWithTimeout(3500, delegate()
                     {
@@ -1545,7 +1878,7 @@ public static class VmHybridOpenerV8
                             catch { }
                         }
 
-                        bool hasTargetYet = false;
+                        bool hasTargetFolderYet = false;
                         int items0Count = 0;
                         Rect mcRect = Rect.Empty;
                         bool expandedViaUia = false;
@@ -1557,10 +1890,9 @@ public static class VmHybridOpenerV8
                             foreach (AutomationElement it0 in items0)
                             {
                                 string n0 = (it0.Current.Name ?? "").Trim();
-                                if (n0.Equals(targetName, StringComparison.OrdinalIgnoreCase)) hasTargetYet = true;
                                 if (n0.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) mcElem = it0;
                             }
-                            if (!hasTargetYet && mcElem != null)
+                            if (mcElem != null)
                             {
                                 object ecPat;
                                 if (mcElem.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecPat))
@@ -1574,14 +1906,26 @@ public static class VmHybridOpenerV8
                                             Thread.Sleep(550);
                                             expandedViaUia = (ecp.Current.ExpandCollapseState != ExpandCollapseState.Collapsed);
                                         }
+                                        else
+                                        {
+                                            expandedViaUia = true;
+                                        }
                                     }
                                     catch { }
                                 }
                                 if (!expandedViaUia) mcRect = mcElem.Current.BoundingRectangle;
+
+                                // Cek apakah target folder sudah ada sebagai direct child / folder node
+                                AutomationElementCollection mcKids = mcElem.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                                foreach (AutomationElement k0 in mcKids)
+                                {
+                                    string kn = (k0.Current.Name ?? "").Trim();
+                                    if (kn.Equals(targetName, StringComparison.OrdinalIgnoreCase)) { hasTargetFolderYet = true; break; }
+                                }
                             }
                         });
 
-                        if (!hasTargetYet && !expandedViaUia && !mcRect.IsEmpty && mcRect.Width > 4)
+                        if (!hasTargetFolderYet && !expandedViaUia && !mcRect.IsEmpty && mcRect.Width > 4)
                         {
                             FocusWindow(frameHwnd);
                             int mcx = (int)(mcRect.Left + Math.Min(35, mcRect.Width / 2));
@@ -1604,20 +1948,101 @@ public static class VmHybridOpenerV8
                         }
                     }
 
-                    // 2) Cari exact folder target di Library Tree (timeout-guarded!)
+                    // 2) Fallback UIA Folder-Only (v9.1 Anti-Collision):
+                    //    Hanya cari direct children "My Computer" ATAU node yang mendukung ExpandCollapsePattern (Folder),
+                    //    serta collapse folder sibling lain agar VM leaf bernama sama (mis. VM 'VM 2' di Folder 'VM 1') 0% bisa terklik!
                     Rect matchedRect = Rect.Empty;
                     bool foundMatched = false;
                     List<string> seenTreeNames = new List<string>();
                     RunWithTimeout(4500, delegate()
                     {
-                        AutomationElementCollection items = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
-                        AutomationElement matched = null;
-                        foreach (AutomationElement it in items)
+                        AutomationElementCollection allItems = tree.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                        AutomationElement mcElem = null;
+                        foreach (AutomationElement it in allItems)
                         {
                             string tnm = (it.Current.Name ?? "").Trim();
-                            if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + tnm + "'");
-                            if (tnm.Equals(targetName, StringComparison.OrdinalIgnoreCase)) { matched = it; break; }
+                            if (tnm.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) { mcElem = it; break; }
                         }
+
+                        AutomationElement matched = null;
+                        if (targetName.Equals("My Computer", StringComparison.OrdinalIgnoreCase))
+                        {
+                            matched = mcElem;
+                        }
+                        else
+                        {
+                            // Collapse folder sibling lain dulu agar target folder tidak tergulung jauh di bawah
+                            if (mcElem != null)
+                            {
+                                AutomationElementCollection directKids = mcElem.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+                                foreach (AutomationElement dk in directKids)
+                                {
+                                    string dnm = (dk.Current.Name ?? "").Trim();
+                                    object ecObj;
+                                    bool isFolderCap = dk.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecObj);
+                                    if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + dnm + "'" + (isFolderCap ? "(F)" : "(V)"));
+                                    if (!dnm.Equals(targetName, StringComparison.OrdinalIgnoreCase) && isFolderCap)
+                                    {
+                                        try
+                                        {
+                                            ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecObj;
+                                            if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Expanded) ecp.Collapse();
+                                        }
+                                        catch { }
+                                    }
+                                    if (dnm.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (matched == null || isFolderCap) matched = dk;
+                                    }
+                                }
+                                if (matched != null) Thread.Sleep(180);
+                            }
+
+                            // Jika UIA VMware menyajikan TreeItem secara datar (directKids kosong), saring KETAT: hanya Folder (ExpandCollapsePattern) / direct child My Computer!
+                            if (matched == null)
+                            {
+                                AutomationElement bestPrio1 = null; // direct child of mcElem + folder
+                                AutomationElement bestPrio2 = null; // folder (ExpandCollapsePattern)
+                                AutomationElement bestPrio3 = null; // direct child of mcElem
+                                foreach (AutomationElement it in allItems)
+                                {
+                                    string tnm = (it.Current.Name ?? "").Trim();
+                                    if (tnm.Equals("My Computer", StringComparison.OrdinalIgnoreCase)) continue;
+                                    object ecObj;
+                                    bool isFolderCap = it.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out ecObj);
+                                    if (seenTreeNames.Count < 12) seenTreeNames.Add("'" + tnm + "'" + (isFolderCap ? "(F)" : "(V)"));
+                                    if (!tnm.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (isFolderCap)
+                                        {
+                                            try
+                                            {
+                                                ExpandCollapsePattern ecp = (ExpandCollapsePattern)ecObj;
+                                                if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Expanded) ecp.Collapse();
+                                            }
+                                            catch { }
+                                        }
+                                        continue;
+                                    }
+                                    bool isDirectChild = false;
+                                    try
+                                    {
+                                        if (mcElem != null)
+                                        {
+                                            AutomationElement par = TreeWalker.ControlViewWalker.GetParent(it);
+                                            if (par != null && Automation.Compare(par, mcElem)) isDirectChild = true;
+                                        }
+                                    }
+                                    catch { }
+                                    if (isDirectChild && isFolderCap && bestPrio1 == null) bestPrio1 = it;
+                                    else if (isFolderCap && bestPrio2 == null) bestPrio2 = it;
+                                    else if (isDirectChild && bestPrio3 == null) bestPrio3 = it;
+                                }
+                                matched = bestPrio1 ?? bestPrio2 ?? bestPrio3;
+                                if (matched != null) Thread.Sleep(180);
+                            }
+                        }
+
                         if (matched != null)
                         {
                             foundMatched = true;
@@ -1636,6 +2061,8 @@ public static class VmHybridOpenerV8
                         int cy = (int)(matchedRect.Top + matchedRect.Height / 2);
                         ClickPoint(cx, cy);
                         Thread.Sleep(tabDelayMs);
+                        string postPop = DismissAnyVmwarePopupIfPresent();
+                        if (!string.IsNullOrEmpty(postPop)) Log("  [TAB POPUP]: " + postPop, ConsoleColor.Yellow);
                         FolderViewState stAfter = DetectActiveFolderView(frameHwnd, targetName);
                         if (!stAfter.Active)
                         {
