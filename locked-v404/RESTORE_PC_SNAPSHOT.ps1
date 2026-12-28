@@ -344,9 +344,28 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.7 HYBRID ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  RESTORE SNAPSHOT PC v1.8 ANTI-MISS ($env:COMPUTERNAME <- $BackupId)"
 Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Masmed=$MasmedMode | StopExtra=$StopExtraVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
+
+# Buat lock file agar CB Auto-Fix / Auto-Heal di HostSheetBridge TIDAK bentrok mematikan VM di tengah proses restore!
+$restoreLockPath = Join-Path $hostDir "restore_in_progress.lock"
+try {
+    $lockBody = "PID=$PID`r`nBackupId=$BackupId`r`nStartedAt=$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
+    [System.IO.File]::WriteAllText($restoreLockPath, $lockBody, [System.Text.Encoding]::UTF8)
+} catch {}
+$cbTrigDir = Join-Path $botRoot "queue\cb_restart"
+function Clear-RestoreLockAndStaleCb {
+    try { if (Test-Path -LiteralPath $restoreLockPath) { Remove-Item -LiteralPath $restoreLockPath -Force -EA SilentlyContinue } } catch {}
+    try {
+        if (Test-Path -LiteralPath $cbTrigDir) {
+            foreach ($tf in @(Get-ChildItem -LiteralPath $cbTrigDir -Filter "*.trig" -File -EA SilentlyContinue)) {
+                Remove-Item -LiteralPath $tf.FullName -Force -EA SilentlyContinue
+            }
+        }
+    } catch {}
+}
+trap { Clear-RestoreLockAndStaleCb; break }
 
 # 1. Unduh payload backup resmi dari PB Command Center Server
 Write-Output "[1/5] Mengunduh arsip backup $BackupId dari Server..."
@@ -582,25 +601,79 @@ if ($liveVms.Count -lt $bakVms.Count) {
             }
         }
         $nonIgnF = @($byFolder.Values | Where-Object { -not $_.IsIgnored })
-        $stopToAdd = @()
-        if ($nonIgnF.Count -gt 0) {
-            $runF = @($nonIgnF | Where-Object { $_.RunningCount -gt 0 })
-            $pickF = if ($runF.Count -gt 0 -and $runningSet.Count -ge 6) { $runF } else { $nonIgnF }
-            foreach ($fg in $pickF) {
-                foreach ($it in $fg.Items) {
-                    if (-not $it.IsRunning -and (-not (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath))) { $stopToAdd += $it }
-                }
+        $stopToAdd = New-Object 'System.Collections.Generic.List[object]'
+        $seenStop = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $addStopItem = {
+            param([object]$it)
+            if (-not $it.IsRunning -and (-not (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath)) -and $seenStop.Add($it.VmxPath)) {
+                $stopToAdd.Add($it)
             }
-        } else {
-            foreach ($it in $rootItems) {
-                if (-not $it.IsRunning -and (-not (Test-IsIgnoredVmName $it.DisplayName $it.VmxPath))) { $stopToAdd += $it }
+        }
+        # Prioritas 1: folder non-ignored yang sedang punya VM menyala
+        $runF = @($nonIgnF | Where-Object { $_.RunningCount -gt 0 })
+        foreach ($fg in $runF) {
+            foreach ($it in $fg.Items) { & $addStopItem $it }
+        }
+        # Prioritas 2: SELALU lengkapi dari folder non-ignored lain (mis. 'VM KE 2' Room 4 yang sedang mati!) bila jumlah VM belum memenuhi target arsip!
+        if (($liveVms.Count + $stopToAdd.Count) -lt $bakVms.Count) {
+            foreach ($fg in $nonIgnF) {
+                if ($fg.RunningCount -gt 0) { continue }
+                foreach ($it in $fg.Items) { & $addStopItem $it }
             }
+        }
+        # Prioritas 3: lengkapi dari rootItems (VM langsung di bawah My Computer) bila masih kurang dari target arsip!
+        if (($liveVms.Count + $stopToAdd.Count) -lt $bakVms.Count) {
+            foreach ($it in $rootItems) { & $addStopItem $it }
         }
         foreach ($st in $stopToAdd) {
             if ($seenVmx.Add($st.VmxPath)) {
                 $liveVms += (New-LocalVmRecord -VmxPath $st.VmxPath -IsRunning $false)
             }
         }
+        if ($nonIgnF.Count -gt 0) {
+            $fSummary = ($nonIgnF | ForEach-Object { "'$($_.Key)'=$($_.Items.Count)($($_.RunningCount) run)" }) -join ", "
+            Write-Output "      [INVENTORY] Folder aktif: $fSummary | Root=$($rootItems.Count)"
+        }
+    }
+}
+
+# 3C. Fallback Disk Scan jika running + inventory.vmls masih kurang dari target arsip (mis. PC 4 Room baru clone / VM KE 2 belum terdaftar di inventory!)
+if ($liveVms.Count -lt $bakVms.Count) {
+    $scanDirs = New-Object 'System.Collections.Generic.List[string]'
+    $seenScan = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $addScanDir = {
+        param([string]$d)
+        if ([string]::IsNullOrWhiteSpace($d)) { return }
+        $full = try { [System.IO.Path]::GetFullPath($d.Trim()) } catch { $d.Trim() }
+        if ($full -and (Test-Path -LiteralPath $full) -and $seenScan.Add($full)) { $scanDirs.Add($full) }
+    }
+    if (Test-Path -LiteralPath $cfgPath) {
+        foreach ($ln in [System.IO.File]::ReadAllLines($cfgPath, [System.Text.Encoding]::UTF8)) {
+            if ($ln.Trim() -match '^ScanFolders\s*=\s*(.+)$') {
+                foreach ($sd in ($Matches[1] -split '[;|]+')) { & $addScanDir $sd }
+            }
+        }
+    }
+    foreach ($pr in (Get-OperatorProfileDirs)) { & $addScanDir (Join-Path $pr "Documents\Virtual Machines") }
+    foreach ($defD in @("D:\Virtual Machines", "E:\Virtual Machines", "C:\Virtual Machines")) { & $addScanDir $defD }
+    $diskAdded = 0
+    foreach ($sd in $scanDirs) {
+        if ($liveVms.Count -ge $bakVms.Count) { break }
+        try {
+            foreach ($vf in @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 3 -File -EA SilentlyContinue)) {
+                $fp = try { [System.IO.Path]::GetFullPath($vf.FullName) } catch { $vf.FullName }
+                if (-not $fp -or $seenVmx.Contains($fp)) { continue }
+                $pDirNm = Split-Path -Leaf (Split-Path -Parent $fp)
+                if ((Test-IsIgnoredFolderName $pDirNm) -or (Test-IsIgnoredVmName $vf.BaseName $fp)) { continue }
+                if ($seenVmx.Add($fp)) {
+                    $liveVms += (New-LocalVmRecord -VmxPath $fp -IsRunning $false)
+                    $diskAdded++
+                }
+            }
+        } catch {}
+    }
+    if ($diskAdded -gt 0) {
+        Write-Output "      [DISK SCAN FALLBACK] Menemukan +$diskAdded VM tambahan dari disk (total kini $($liveVms.Count) VM)."
     }
 }
 
@@ -775,28 +848,103 @@ New-Item -ItemType Directory -Path $tmpWork -Force | Out-Null
 $hostVbs = Join-Path $tmpWork "pb_restore_vm.vbs"
 $vbsRestore = @'
 On Error Resume Next
-Dim fso, rx, args, doIdpw, doKode, kodeName, rootFld, f, nm, lowNm, ext, skip, tsOut
+Dim fso, sh, rx, args, doIdpw, doKode, kodeName, expectedId, rootFld, f, nm, lowNm, ext, skip, tsOut, tsIn
 Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh  = CreateObject("WScript.Shell")
 Set args = WScript.Arguments
-doIdpw = 0 : doKode = 0 : kodeName = ""
+doIdpw = 0 : doKode = 0 : kodeName = "" : expectedId = ""
 If args.Count >= 1 Then doIdpw = CInt(args(0))
 If args.Count >= 2 Then doKode = CInt(args(1))
 If args.Count >= 3 Then kodeName = Trim(args(2))
+If args.Count >= 4 Then expectedId = Trim(args(3))
 
 If Not fso.FolderExists("C:\VMQueueAgent") Then fso.CreateFolder("C:\VMQueueAgent")
 If Not fso.FolderExists("C:\ID") Then fso.CreateFolder("C:\ID")
 
-Dim logTxt
+Dim logTxt, fatalErr
 logTxt = "RESTORE_AT=" & Now & vbCrLf
+fatalErr = 0
 
-If doIdpw = 1 And fso.FileExists("C:\Windows\Temp\_restore_idpw.txt") Then
-  If fso.FileExists("C:\ID\idpw.txt") Then
-    fso.CopyFile "C:\ID\idpw.txt", "C:\ID\idpw.pre_restore.bak", True
+' WAJIB: Tutup paksa MacroRecorder & Notepad SEBELUM tulis idpw.txt agar Notepad yang sedang membuka idpw.txt lama
+' TIDAK bisa menekan Ctrl+S dan menimpa balik ID lama (mis. pebe86) di atas ID restore baru!
+If doIdpw = 1 Then
+  sh.Run "taskkill /F /IM MacroRecorder.exe /IM MacroRecorder64.exe /IM notepad.exe /IM PointBlank.exe /IM PBlackout.exe /T", 0, True
+  WScript.Sleep 350
+  ' Bersihkan sisa file flag error lama di C:\Ssc agar tidak langsung menandai id_ERROR saat boot baru
+  Dim staleFlags, sf
+  staleFlags = Array("C:\Ssc\iDPwErr", "C:\Ssc\DEL", "C:\Ssc\RDNT", "C:\Ssc\NON", "C:\Ssc\MINPOIN")
+  For Each sf In staleFlags
+    If fso.FileExists(sf) Then
+      Err.Clear
+      fso.DeleteFile sf, True
+    End If
+  Next
+End If
+
+If doIdpw = 1 Then
+  If Not fso.FileExists("C:\Windows\Temp\_restore_idpw.txt") Then
+    logTxt = logTxt & "IDPW=FAIL_SRC_MISSING" & vbCrLf
+    fatalErr = 11
+  Else
+    Dim srcText
+    Err.Clear
+    Set tsIn = fso.OpenTextFile("C:\Windows\Temp\_restore_idpw.txt", 1)
+    srcText = ""
+    If Not tsIn.AtEndOfStream Then srcText = tsIn.ReadAll
+    tsIn.Close
+    If Trim(Replace(Replace(srcText, vbCr, ""), vbLf, "")) = "" Then
+      logTxt = logTxt & "IDPW=FAIL_SRC_EMPTY" & vbCrLf
+      fatalErr = 12
+    Else
+      ' Hapus atribut ReadOnly / Hidden / System pada file tujuan jika ada
+      If fso.FileExists("C:\ID\idpw.txt") Then
+        Set f = fso.GetFile("C:\ID\idpw.txt")
+        If (f.Attributes And 7) <> 0 Then f.Attributes = 0
+        Err.Clear
+        fso.CopyFile "C:\ID\idpw.txt", "C:\ID\idpw.pre_restore.bak", True
+      End If
+      If fso.FileExists("C:\ID\idpw.last_backup.txt") Then
+        Set f = fso.GetFile("C:\ID\idpw.last_backup.txt")
+        If (f.Attributes And 7) <> 0 Then f.Attributes = 0
+      End If
+
+      ' Tulis langsung konten terverifikasi ke C:\ID\idpw.txt dan C:\ID\idpw.last_backup.txt (retry 2x)
+      Dim wOk, wTry, verifyTxt
+      wOk = False
+      For wTry = 1 To 2
+        Err.Clear
+        Set tsOut = fso.CreateTextFile("C:\ID\idpw.txt", True)
+        tsOut.Write srcText
+        tsOut.Close
+        If Err.Number = 0 And fso.FileExists("C:\ID\idpw.txt") Then
+          Set tsIn = fso.OpenTextFile("C:\ID\idpw.txt", 1)
+          verifyTxt = ""
+          If Not tsIn.AtEndOfStream Then verifyTxt = tsIn.ReadAll
+          tsIn.Close
+          If Len(Trim(verifyTxt)) > 0 Then
+            If expectedId = "" Or InStr(1, LCase(verifyTxt), LCase(expectedId), 1) > 0 Then
+              wOk = True
+              Exit For
+            End If
+          End If
+        End If
+        WScript.Sleep 400
+      Next
+
+      If wOk Then
+        Err.Clear
+        Set tsOut = fso.CreateTextFile("C:\ID\idpw.last_backup.txt", True)
+        tsOut.Write srcText
+        tsOut.Close
+        Err.Clear
+        fso.DeleteFile "C:\Windows\Temp\_restore_idpw.txt", True
+        logTxt = logTxt & "IDPW=VERIFIED_OK (expected=" & expectedId & ", bytes=" & Len(verifyTxt) & ")" & vbCrLf
+      Else
+        logTxt = logTxt & "IDPW=FAIL_VERIFY (err=" & Err.Number & ", expected=" & expectedId & ")" & vbCrLf
+        fatalErr = 13
+      End If
+    End If
   End If
-  fso.CopyFile "C:\Windows\Temp\_restore_idpw.txt", "C:\ID\idpw.txt", True
-  fso.CopyFile "C:\Windows\Temp\_restore_idpw.txt", "C:\ID\idpw.last_backup.txt", True
-  fso.DeleteFile "C:\Windows\Temp\_restore_idpw.txt", True
-  logTxt = logTxt & "IDPW=OK" & vbCrLf
 End If
 
 If doKode = 1 And kodeName <> "" Then
@@ -851,15 +999,23 @@ If doKode = 1 And kodeName <> "" Then
   Next
 
   ' 3) Buat TEPAT 1 file kode restore di C:\ (baik awalnya 0 file, 1 file, maupun >1 file!)
+  Err.Clear
   Set tsOut = fso.CreateTextFile("C:\" & kodeName, True)
   tsOut.WriteLine kodeName
   tsOut.Close
-  logTxt = logTxt & "KODE=OK (cleaned=" & delCnt & ", active=" & kodeName & ")" & vbCrLf
+  If fso.FileExists("C:\" & kodeName) Then
+    logTxt = logTxt & "KODE=OK (cleaned=" & delCnt & ", active=" & kodeName & ")" & vbCrLf
+  Else
+    logTxt = logTxt & "KODE=FAIL (err=" & Err.Number & ", target=" & kodeName & ")" & vbCrLf
+    If fatalErr = 0 Then fatalErr = 14
+  End If
 End If
 
 Set tsOut = fso.CreateTextFile("C:\VMQueueAgent\restore_ok.log", True)
 tsOut.Write logTxt
 tsOut.Close
+WScript.Sleep 350
+If fatalErr <> 0 Then WScript.Quit fatalErr
 '@
 [System.IO.File]::WriteAllText($hostVbs, $vbsRestore, [System.Text.Encoding]::Default)
 
@@ -948,46 +1104,137 @@ function Invoke-InjectChunkDirect([object[]]$chunk) {
         $doId = if ($j.HasIdpw) { 1 } else { 0 }
         $kodeClean = ([string]$bv.kode).Trim()
         $doKd = if ($RestoreKode -eq 1 -and $kodeClean) { 1 } else { 0 }
+        $expId = if ($j.HasIdpw) { Get-PrimaryIdFromBackupVm $bv } else { "" }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $vmrun
-        $psi.Arguments = "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($lv.VmxPath)`" `"C:\Windows\System32\cscript.exe`" //nologo `"C:\Windows\Temp\_pb_restore_vm.vbs`" $doId $doKd `"$kodeClean`""
+        $psi.Arguments = "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($lv.VmxPath)`" `"C:\Windows\System32\cscript.exe`" //nologo `"C:\Windows\Temp\_pb_restore_vm.vbs`" $doId $doKd `"$kodeClean`" `"$expId`""
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $pr = [System.Diagnostics.Process]::Start($psi)
         $runJobs += [PSCustomObject]@{ Pair = $j.Pair; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
     }
     foreach ($rj in $runJobs) {
-        $ex = $rj.Proc.WaitForExit(14000)
+        $ex = $rj.Proc.WaitForExit(18000)
         if (-not $ex) { try { $rj.Proc.Kill() } catch {} }
         $ec = if ($ex) { $rj.Proc.ExitCode } else { -99 }
         try { $rj.Proc.Dispose() } catch {}
-        if ($ec -eq 0) { $okPairs += $rj.Pair } else { $failedPairs += $rj.Pair }
+        if ($ec -eq 0) {
+            $okPairs += $rj.Pair
+            # Hapus sisa file .batch lama agar VMQueueAgent tidak menimpa balik idpw.txt saat boot baru!
+            try {
+                if ($rj.Pair.LocalVm.Mac) {
+                    $staleB = Join-Path $batchDir ("MAC_" + $rj.Pair.LocalVm.Mac + ".batch")
+                    if (Test-Path -LiteralPath $staleB) { Remove-Item -LiteralPath $staleB -Force -EA SilentlyContinue }
+                }
+            } catch {}
+        } else {
+            $failedPairs += $rj.Pair
+        }
     }
     return [PSCustomObject]@{ Ok = $okPairs; Failed = $failedPairs }
+}
+
+function Stop-VmxBatchCleanSafe([string[]]$VmxPaths, [int]$SoftTimeoutMs = 32000) {
+    $okC = 0; $failC = 0
+    $sJobs = @()
+    foreach ($vx in $VmxPaths) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws stop `"$vx`" soft"
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $sJobs += [PSCustomObject]@{ Vmx = $vx; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
+    }
+    $swS = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($swS.ElapsedMilliseconds -lt $SoftTimeoutMs) {
+        $anyLeft = $false
+        foreach ($sj in $sJobs) { if (-not $sj.Proc.HasExited) { $anyLeft = $true; break } }
+        if (-not $anyLeft) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    $swS.Stop()
+    # Beri 1.5s agar proses vmware-vmx.exe benar-benar selesai flush disk (.vmdk) pasca soft-shutdown!
+    Start-Sleep -Milliseconds 1500
+    $aliveCmds = @()
+    try { $aliveCmds = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue) } catch {}
+    foreach ($sj in $sJobs) {
+        $ex = $sj.Proc.HasExited
+        if (-not $ex) { try { $sj.Proc.Kill() } catch {} }
+        try { $sj.Proc.Dispose() } catch {}
+        $stillUp = $false
+        foreach ($pp in $aliveCmds) {
+            if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($sj.Vmx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $stillUp = $true; break
+            }
+        }
+        if (-not $stillUp) {
+            $okC++
+            continue
+        }
+        # Hanya pakai stop hard bila VM BENAR-BENAR masih menyala setelah soft-shutdown habis timeout!
+        $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+        $psi2.FileName = $vmrun
+        $psi2.Arguments = "-T ws stop `"$($sj.Vmx)`" hard"
+        $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
+        $p2 = [System.Diagnostics.Process]::Start($psi2)
+        if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) {
+            $okC++
+        } else {
+            try { if (-not $p2.HasExited) { $p2.Kill() } } catch {}
+            $fkOk = $false
+            try {
+                foreach ($pp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+                    if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($sj.Vmx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        Stop-Process -Id ([int]$pp.ProcessId) -Force -EA SilentlyContinue
+                        & taskkill.exe /F /PID ([int]$pp.ProcessId) 2>&1 | Out-Null
+                        $fkOk = $true
+                    }
+                }
+                $vd = Split-Path -Parent $sj.Vmx
+                if ($vd -and (Test-Path -LiteralPath $vd)) {
+                    foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                        Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                    }
+                }
+            } catch {}
+            if ($fkOk) { $okC++ } else { $failC++ }
+        }
+        try { $p2.Dispose() } catch {}
+    }
+    return [PSCustomObject]@{ Ok = $okC; Fail = $failC }
 }
 
 $runningPairs = @($restorePairs | Where-Object { $_.LocalVm.IsRunning })
 $stoppedPairs = @($restorePairs | Where-Object { -not $_.LocalVm.IsRunning })
 
-# 4A. Inject langsung ke VM yang sedang NYALA (6 paralel!)
+# 4A. Inject langsung ke VM yang sedang NYALA (6 paralel + 1x auto-retry anti-CPU-spike + readback verify!)
 if ($runningPairs.Count -gt 0) {
-    Write-Output "      [4A] Mengisi $($runningPairs.Count) VM yang sedang NYALA (6 paralel)..."
+    Write-Output "      [4A] Mengisi $($runningPairs.Count) VM yang sedang NYALA (6 paralel, kill Macro/Notepad + verifikasi baca balik)..."
     for ($i = 0; $i -lt $runningPairs.Count; $i += 6) {
         $endIdx = [Math]::Min($i + 5, $runningPairs.Count - 1)
         $chunk = @($runningPairs[$i..$endIdx])
         $res = Invoke-InjectChunkDirect $chunk
         $directOk += $res.Ok.Count
-        foreach ($fp in $res.Failed) {
+        $remFailed = @($res.Failed)
+        if ($remFailed.Count -gt 0) {
+            Start-Sleep -Seconds 3
+            $res2 = Invoke-InjectChunkDirect $remFailed
+            $directOk += $res2.Ok.Count
+            $remFailed = @($res2.Failed)
+        }
+        foreach ($fp in $remFailed) {
             if (Write-BatchFallbackForPair $fp) { $batchFallback++ } else { $failVms += $fp.LocalVm.BaseName }
         }
         Write-Output ("      Batch Nyala {0}-{1}/{2}: direct_ok={3} batch_fallback={4} fail={5}" -f ($i + 1), ($endIdx + 1), $runningPairs.Count, $directOk, $batchFallback, $failVms.Count)
     }
+    # Jeda 4 detik sebelum shutdown agar NTFS write-cache guest benar-benar tersimpan ke .vmdk!
+    Start-Sleep -Seconds 4
 }
 
-# 4B. Untuk VM yang awalnya MATI -> bangunkan ringan 6 VM/batch -> inject langsung -> matikan bersih (0% race condition!)
+# 4B. Untuk VM yang awalnya MATI -> bangunkan ringan 6 VM/batch -> inject + readback verify -> soft-shutdown bersih paralel (0% NTFS hilang!)
 if ($stoppedPairs.Count -gt 0) {
     $offBatchSz = 6
     $totOffB = [int][Math]::Ceiling($stoppedPairs.Count / [double]$offBatchSz)
-    Write-Output "      [4B] Mengisi $($stoppedPairs.Count) VM yang awalnya MATI (Rolling Batch $offBatchSz VM x $totOffB gelombang, Anti-SSD)..."
+    Write-Output "      [4B] Mengisi $($stoppedPairs.Count) VM yang awalnya MATI (Rolling Batch $offBatchSz VM x $totOffB gelombang, Anti-SSD + Soft-Flush)..."
     for ($bi = 0; $bi -lt $totOffB; $bi++) {
         $sI = $bi * $offBatchSz
         $eI = [Math]::Min($sI + $offBatchSz - 1, $stoppedPairs.Count - 1)
@@ -1015,37 +1262,26 @@ if ($stoppedPairs.Count -gt 0) {
             $booted += $bp
             Start-Sleep -Milliseconds 1500
         }
-        Start-Sleep -Seconds 8
+        Start-Sleep -Seconds 12
         $swB = [System.Diagnostics.Stopwatch]::StartNew()
         $pendB = @($booted)
-        while ($pendB.Count -gt 0 -and $swB.Elapsed.TotalSeconds -lt 65) {
+        while ($pendB.Count -gt 0 -and $swB.Elapsed.TotalSeconds -lt 85) {
             $res = Invoke-InjectChunkDirect $pendB
             if ($res.Ok.Count -gt 0) {
                 $directOk += $res.Ok.Count
-                Write-Output ("        -> Terisi langsung {0}/{1} VM pada batch {2} ({3}s)" -f ($booted.Count - $res.Failed.Count), $booted.Count, ($bi + 1), [int]$swB.Elapsed.TotalSeconds)
+                Write-Output ("        -> Terisi & terverifikasi {0}/{1} VM pada batch {2} ({3}s)" -f ($booted.Count - $res.Failed.Count), $booted.Count, ($bi + 1), [int]$swB.Elapsed.TotalSeconds)
             }
             $pendB = @($res.Failed)
-            if ($pendB.Count -gt 0) { Start-Sleep -Seconds 3 }
+            if ($pendB.Count -gt 0) { Start-Sleep -Seconds 4 }
         }
         $swB.Stop()
         foreach ($fp in $pendB) {
             if (Write-BatchFallbackForPair $fp) { $batchFallback++ } else { $failVms += $fp.LocalVm.BaseName }
         }
-        # Matikan kembali batch ini secara bersih sebelum lanjut Rename + Gelombang Nyala Akhir
-        foreach ($bp in $booted) {
-            $vx = $bp.LocalVm.VmxPath
-            $pS = Start-Process -FilePath $vmrun -ArgumentList "-T ws stop `"$vx`" soft" -WindowStyle Hidden -PassThru
-            $null = $pS.WaitForExit(10000)
-            $pH = Start-Process -FilePath $vmrun -ArgumentList "-T ws stop `"$vx`" hard" -WindowStyle Hidden -PassThru
-            $null = $pH.WaitForExit(12000)
-            try {
-                foreach ($pp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
-                    if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($vx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                        Stop-Process -Id ([int]$pp.ProcessId) -Force -EA SilentlyContinue
-                    }
-                }
-            } catch {}
-        }
+        # Beri jeda 3s agar NTFS write-cache guest commit ke disk, lalu matikan batch secara PARALEL (soft-first 30s!)
+        Start-Sleep -Seconds 3
+        $bVmxStop = @($booted | ForEach-Object { $_.LocalVm.VmxPath })
+        $null = Stop-VmxBatchCleanSafe -VmxPaths $bVmxStop -SoftTimeoutMs 30000
         Start-Sleep -Seconds 2
     }
 }
@@ -1077,59 +1313,15 @@ if ($RestartVms -eq 1) {
     $modeLbl = if ($isMasmed) { "MASMED (6 VM/gelombang)" } else { "NORMAL (1 Room = 9 VM/gelombang)" }
     $extraMsg = if ($extraRunningToStop.Count -gt 0) { " (+ $($extraRunningToStop.Count) VM sisa dimatikan agar sesuai kapasitas CPU Masmed)" } else { "" }
 
-    Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($allShutdownList.Count) VM$extraMsg -> Nyalakan bertahap $($vmxTargets.Count) VM target ($modeLbl)..."
-    # Phase A: Stop all target VMs (+ surplus VMs if Masmed) (8 parallel)
+    Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($allShutdownList.Count) VM$extraMsg (soft-first 32s anti-korup NTFS) -> Nyalakan bertahap $($vmxTargets.Count) VM target ($modeLbl)..."
+    # Phase A: Stop all target VMs (+ surplus VMs if Masmed) (6 parallel, soft-first 32s agar NTFS commit sempurna!)
     $stpOk = 0; $stpFail = 0
-    for ($i = 0; $i -lt $allShutdownList.Count; $i += 8) {
-        $endIdx = [Math]::Min($i + 7, $allShutdownList.Count - 1)
+    for ($i = 0; $i -lt $allShutdownList.Count; $i += 6) {
+        $endIdx = [Math]::Min($i + 5, $allShutdownList.Count - 1)
         $bVmx = @($allShutdownList[$i..$endIdx])
-        $sJobs = @()
-        foreach ($vx in $bVmx) {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $vmrun
-            $psi.Arguments = "-T ws stop `"$vx`" soft"
-            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-            $pr = [System.Diagnostics.Process]::Start($psi)
-            $sJobs += [PSCustomObject]@{ Vmx = $vx; Proc = $pr; Out = $pr.StandardOutput.ReadToEndAsync(); Err = $pr.StandardError.ReadToEndAsync() }
-        }
-        foreach ($sj in $sJobs) {
-            $ex = $sj.Proc.WaitForExit(16000)
-            if (-not $ex) { try { $sj.Proc.Kill() } catch {} }
-            $out = if ($ex) { try { (($sj.Out.GetAwaiter().GetResult()) + " " + ($sj.Err.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "" }
-            $ec = if ($ex) { $sj.Proc.ExitCode } else { -99 }
-            try { $sj.Proc.Dispose() } catch {}
-            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'not running|is not powered on') { $stpOk++ }
-            else {
-                $psi2 = New-Object System.Diagnostics.ProcessStartInfo
-                $psi2.FileName = $vmrun
-                $psi2.Arguments = "-T ws stop `"$($sj.Vmx)`" hard"
-                $psi2.UseShellExecute = $false; $psi2.CreateNoWindow = $true
-                $p2 = [System.Diagnostics.Process]::Start($psi2)
-                if ($p2.WaitForExit(15000) -and $p2.ExitCode -eq 0) {
-                    $stpOk++
-                } else {
-                    # Anti-Busy fail-safe: force-kill PID & clear .lck/.vmss untuk VM yang nyangkut!
-                    $fkOk = $false
-                    try {
-                        foreach ($pp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
-                            if ([string]$pp.CommandLine -and ([string]$pp.CommandLine).IndexOf($sj.Vmx, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                                Stop-Process -Id ([int]$pp.ProcessId) -Force -EA SilentlyContinue
-                                & taskkill.exe /F /PID ([int]$pp.ProcessId) 2>&1 | Out-Null
-                                $fkOk = $true
-                            }
-                        }
-                        $vd = Split-Path -Parent $sj.Vmx
-                        if ($vd -and (Test-Path -LiteralPath $vd)) {
-                            foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
-                                Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
-                            }
-                        }
-                    } catch {}
-                    if ($fkOk) { $stpOk++ } else { $stpFail++ }
-                }
-                try { $p2.Dispose() } catch {}
-            }
-        }
+        $sRes = Stop-VmxBatchCleanSafe -VmxPaths $bVmx -SoftTimeoutMs 32000
+        $stpOk += $sRes.Ok
+        $stpFail += $sRes.Fail
         Write-Output ("      [SHUTDOWN] Progres matikan VM: {0}/{1} mati (gagal={2})" -f $stpOk, $allShutdownList.Count, $stpFail)
     }
     Start-Sleep -Seconds 4
@@ -1458,6 +1650,7 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
 }
 
 try { if ([System.IO.Directory]::Exists($tmpWork)) { [System.IO.Directory]::Delete($tmpWork, $true) } } catch {}
+Clear-RestoreLockAndStaleCb
 
 Write-Output "======================================================================"
 Write-Output "  [RESTORE SELESAI!] Direct=$directOk | BatchFallback=$batchFallback | Fail=$($failVms.Count) / $($restorePairs.Count) VM"
