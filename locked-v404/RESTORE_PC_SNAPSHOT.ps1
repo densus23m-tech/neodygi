@@ -18,6 +18,7 @@ param(
     [int]$RestoreMcrClan = 1,
     [int]$RestartVms = 1,
     [int]$RenameVms = 1,
+    [int]$IncludeIdInVmName = -1,
     [int]$MasmedMode = 0,
     [int]$StopExtraVms = 0,
     [string]$ClanOverride = "",
@@ -73,8 +74,8 @@ function Get-PrimaryIdFromBackupVm([object]$bv) {
     return $safe.ToUpperInvariant()
 }
 
-function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false) {
-    $primaryId = Get-PrimaryIdFromBackupVm $pair.BackupVm
+function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false, [bool]$includeId = $false) {
+    $primaryId = if ($includeId) { Get-PrimaryIdFromBackupVm $pair.BackupVm } else { "" }
     if ($isMasmed1v1) {
         if ($pair.IsTb) {
             if ($primaryId) { return "VM TB $($pair.TargetRoomIdx) $primaryId" }
@@ -83,12 +84,92 @@ function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false)
         if ($primaryId) { return "VM $($pair.TargetRoomIdx) $primaryId" }
         return "VM $($pair.TargetRoomIdx)"
     }
-    if (-not $primaryId) { return "" }
     if ($pair.IsTb) {
-        return "VM TB $primaryId"
+        if ($primaryId) { return "VM TB $primaryId" }
+        return "VM TB $($pair.TargetRoomIdx)"
     }
     $slotNum = (($pair.TargetRoomIdx - 1) * 9) + [int]$pair.SlotInRoom
-    return "VM $slotNum $primaryId"
+    if ($primaryId) { return "VM $slotNum $primaryId" }
+    return "VM $slotNum"
+}
+
+function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [string]$pcLabel, [bool]$isMasmed1v1) {
+    try {
+        if (-not $pairs -or $pairs.Count -eq 0) { return }
+        $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        $entries = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($rp in $pairs) {
+            $slotNum = if ($isMasmed1v1) {
+                if ($rp.IsTb) { 100 + [int]$rp.TargetRoomIdx } else { [int]$rp.TargetRoomIdx }
+            } else {
+                if ($rp.IsTb) { ([int]$rp.TargetRoomIdx) * 9 } else { (([int]$rp.TargetRoomIdx - 1) * 9) + [int]$rp.SlotInRoom }
+            }
+            $slotKey = if ($rp.IsTb) { "VM TB $($rp.TargetRoomIdx)" } else { "VM $slotNum" }
+            $idList = New-Object 'System.Collections.Generic.List[string]'
+            if ($rp.BackupVm -and $rp.BackupVm.accounts) {
+                foreach ($ac in @($rp.BackupVm.accounts)) {
+                    $aid = ([string]$ac.id).Trim()
+                    if ($aid -and (-not $idList.Contains($aid))) { $idList.Add($aid) }
+                }
+            }
+            if ($idList.Count -eq 0) {
+                $pid1 = Get-PrimaryIdFromBackupVm $rp.BackupVm
+                if ($pid1) { $idList.Add($pid1) }
+            }
+            if ($idList.Count -eq 0) { continue }
+            $entries.Add([PSCustomObject]@{
+                slotKey   = $slotKey
+                slotNum   = $slotNum
+                vmName    = [string]$rp.LocalVm.DisplayName
+                role      = if ($rp.IsTb) { "TB" } else { "JOB" }
+                primaryId = $idList[0]
+                ids       = $idList.ToArray()
+                stage     = if ($isMasmed1v1) { "MASMED" } else { "" }
+                source    = "RESTORE"
+                updatedAt = $nowStr
+            })
+        }
+        if ($entries.Count -eq 0) { return }
+        $sorted = @($entries | Sort-Object slotNum, slotKey)
+
+        # 1. Simpan live_vm_ids.json untuk HostSheetBridge v4.1.30 (otomatis disinkronkan ke Dashboard Hub)
+        $jsonPath = Join-Path $hostDirPath "live_vm_ids.json"
+        $jsonPayload = ([PSCustomObject]@{
+            pcName    = $pcLabel
+            updatedAt = $nowStr
+            slots     = $sorted
+        }) | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText($jsonPath, $jsonPayload, [System.Text.Encoding]::UTF8)
+
+        # 2. Simpan DAFTAR_ID_VM_LIVE.txt di Desktop user aktif (mudah Ctrl+F tanpa buka VM!)
+        $txt = New-Object 'System.Collections.Generic.List[string]'
+        $txt.Add("======================================================================")
+        $txt.Add("  DAFTAR ID VM LIVE - $pcLabel")
+        $txt.Add("  Update Terakhir: $nowStr (Total $($sorted.Count) VM)")
+        $txt.Add("  Tips: Tekan Ctrl+F untuk cari ID akun tanpa harus buka VM!")
+        $txt.Add("======================================================================")
+        foreach ($e in $sorted) {
+            $idJoined = ($e.ids -join ", ")
+            $txt.Add(("{0,-10} | {1,-4} | {2}" -f $e.slotKey, $e.role, $idJoined))
+        }
+        $txtBody = ($txt.ToArray() -join "`r`n") + "`r`n"
+        $writtenDesk = $false
+        foreach ($pr in (Get-OperatorProfileDirs)) {
+            $desk = Join-Path $pr "Desktop"
+            if (Test-Path -LiteralPath $desk) {
+                try {
+                    [System.IO.File]::WriteAllText((Join-Path $desk "DAFTAR_ID_VM_LIVE.txt"), $txtBody, [System.Text.Encoding]::UTF8)
+                    $writtenDesk = $true
+                    break
+                } catch {}
+            }
+        }
+        if ($writtenDesk) {
+            Write-Output "      [LIVE ID MAP] DAFTAR_ID_VM_LIVE.txt (Desktop) & live_vm_ids.json diperbarui ($($sorted.Count) VM)."
+        }
+    } catch {
+        Write-Output ("      [WARN] Gagal tulis DAFTAR_ID_VM_LIVE.txt: " + $_.Exception.Message)
+    }
 }
 
 function Update-VmxDisplayName([string]$VmxPath, [string]$NewName) {
@@ -237,15 +318,22 @@ $cfgPath  = Join-Path $hostDir "config.ini"
 $batchDir = Join-Path $botRoot "queue\batch_cmds"
 if (-not (Test-Path -LiteralPath $batchDir)) { New-Item -ItemType Directory -Path $batchDir -Force | Out-Null }
 
-$cfgHubWs = ""; $cfgSecret = ""
+$cfgHubWs = ""; $cfgSecret = ""; $cfgPcName = ""
 if (Test-Path -LiteralPath $cfgPath) {
     foreach ($ln in [System.IO.File]::ReadAllLines($cfgPath, [System.Text.Encoding]::UTF8)) {
         $t = $ln.Trim()
         if ($t -match '^HubWsUrl\s*=\s*(.+)$') { $cfgHubWs = $Matches[1].Trim() }
+        elseif ($t -match '^PcName\s*=\s*(.+)$') { $cfgPcName = $Matches[1].Trim() }
         elseif ($t -match '^(HubSecret|SecretToken)\s*=\s*(.+)$') {
             if (-not $cfgSecret -or $Matches[1] -eq "HubSecret") { $cfgSecret = $Matches[2].Trim() }
         }
     }
+}
+$effectivePcLabel = if ($cfgPcName) { $cfgPcName } else { $env:COMPUTERNAME }
+$effectiveIncludeIdInVmName = if ($IncludeIdInVmName -ge 0) {
+    $IncludeIdInVmName -eq 1
+} else {
+    ($effectivePcLabel -match '(?i)CUSTOMER')
 }
 if (-not $HubSecret) { $HubSecret = $cfgSecret }
 if (-not $HubHttpUrl -and $cfgHubWs) {
@@ -1055,12 +1143,16 @@ if ($RestartVms -eq 1) {
         }
     }
 
-    # Phase A2: Rename nama VM (.vmx displayName + inventory.vmls) sesuai ID masing-masing (VM 1 <ID>, VM TB <ID>) saat semua VM mati (0% lock!)
+    # Phase A2: Rename nama VM (.vmx displayName + inventory.vmls) saat semua VM mati (0% lock!)
+    # Aturan baru: ID hanya ditulis di nama VM khusus PC CUSTOMER; non-CUSTOMER pakai nama slot bersih tanpa ID (VM 1, VM TB 1, dst.)!
+    if ($RestoreIdpw -eq 1) {
+        Write-LiveVmIdsArtifacts -pairs $restorePairs -hostDirPath $hostDir -pcLabel $effectivePcLabel -isMasmed1v1 $isMasmedArchive
+    }
     if ($RenameVms -eq 1) {
         $renameList = @()
         $renameByNorm = @{}
         foreach ($rp in $restorePairs) {
-            $newNm = Build-RestoredVmDisplayName -pair $rp -isMasmed1v1 $isMasmedArchive
+            $newNm = Build-RestoredVmDisplayName -pair $rp -isMasmed1v1 $isMasmedArchive -includeId $effectiveIncludeIdInVmName
             if ($newNm) {
                 $vp = [string]$rp.LocalVm.VmxPath
                 $norm = try { [System.IO.Path]::GetFullPath($vp).ToLowerInvariant() } catch { $vp.ToLowerInvariant() }
@@ -1092,7 +1184,8 @@ if ($RestartVms -eq 1) {
                 }
             }
             $invUpd = Update-VmwareInventoryDisplayNames -RenameByVmxNorm $renameByNorm
-            Write-Output ("      [RENAME VM] Nama VM diperbarui sesuai ID: {0}/{1} .vmx sukses (gagal={2}, inventory={3}) | Contoh: {4}" -f $renOk, $renameList.Count, $renFail, $invUpd, ($samples -join ", "))
+            $renModeTxt = if ($effectiveIncludeIdInVmName) { "DENGAN ID (PC CUSTOMER)" } else { "SLOT BERSIH TANPA ID (NON-CUSTOMER)" }
+            Write-Output ("      [RENAME VM - {5}] Nama VM diperbarui: {0}/{1} .vmx sukses (gagal={2}, inventory={3}) | Contoh: {4}" -f $renOk, $renameList.Count, $renFail, $invUpd, ($samples -join ", "), $renModeTxt)
         }
     }
 
