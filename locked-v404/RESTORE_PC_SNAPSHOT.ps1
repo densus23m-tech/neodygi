@@ -174,6 +174,7 @@ function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [strin
 
 function Update-VmxDisplayName([string]$VmxPath, [string]$NewName) {
     if (-not $VmxPath -or -not $NewName -or -not (Test-Path -LiteralPath $VmxPath)) { return $false }
+    if ([System.IO.Path]::GetExtension($VmxPath) -ine ".vmx") { return $false }
     try {
         $raw = [System.IO.File]::ReadAllText($VmxPath, [System.Text.Encoding]::Default)
         $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -661,6 +662,7 @@ if ($liveVms.Count -lt $bakVms.Count) {
         if ($liveVms.Count -ge $bakVms.Count) { break }
         try {
             foreach ($vf in @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 3 -File -EA SilentlyContinue)) {
+                if ($vf.Extension -ine ".vmx") { continue }
                 $fp = try { [System.IO.Path]::GetFullPath($vf.FullName) } catch { $vf.FullName }
                 if (-not $fp -or $seenVmx.Contains($fp)) { continue }
                 $pDirNm = Split-Path -Leaf (Split-Path -Parent $fp)
@@ -1511,8 +1513,9 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         } catch {}
         return $false
     }
-    # Pre-Start Lock Cleanup (100% safe since all target VMs are powered off: prevents 'A file access error occurred'!)
+    # Pre-Start Lock & .vmxf XML Self-Healer (100% safe since all target VMs are powered off!)
     $preLocks = 0
+    $healedVmxf = 0
     foreach ($vxClean in $vmxTargets) {
         if (& $testAlive $vxClean) { continue }
         try {
@@ -1522,11 +1525,22 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                     Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
                     $preLocks++
                 }
+                foreach ($xf in @(Get-ChildItem -LiteralPath $vdC -File -Force -EA SilentlyContinue | Where-Object { $_.Extension -ieq '.vmxf' })) {
+                    $xRaw = [System.IO.File]::ReadAllText($xf.FullName, [System.Text.Encoding]::UTF8)
+                    $xIdx = $xRaw.IndexOf("</Foundry>", [System.StringComparison]::OrdinalIgnoreCase)
+                    if ($xIdx -gt 0) {
+                        $xClean = $xRaw.Substring(0, $xIdx + "</Foundry>".Length) + "`r`n"
+                        if ($xRaw.Trim() -ne $xClean.Trim()) {
+                            [System.IO.File]::WriteAllText($xf.FullName, $xClean, (New-Object System.Text.UTF8Encoding($false)))
+                            $healedVmxf++
+                        }
+                    }
+                }
             }
         } catch {}
     }
-    if ($preLocks -gt 0) {
-        Write-Output "      [PRE-START CLEAN] Dibersihkan $preLocks file/folder lock (.lck/.vmss) sisa sebelum menyalakan VM."
+    if ($preLocks -gt 0 -or $healedVmxf -gt 0) {
+        Write-Output "      [PRE-START CLEAN] Dibersihkan $preLocks lock (.lck/.vmss) & diperbaiki $healedVmxf file .vmxf korup."
     }
 
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)

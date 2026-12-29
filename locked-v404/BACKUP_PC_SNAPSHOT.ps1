@@ -926,6 +926,7 @@ if (-not $RunningOnly) {
         foreach ($sd in $dirScanList) {
             try {
                 foreach ($vf in @(Get-ChildItem -LiteralPath $sd -Filter "*.vmx" -Recurse -Depth 2 -EA SilentlyContinue)) {
+                    if ($vf.Extension -ine ".vmx") { continue }
                     $vp = Normalize-FullPath $vf.FullName
                     if (-not $vp -or $seenVmx.Contains($vp)) { continue }
                     if ($vp -match '(?i)\\(\$RECYCLE\.BIN|System Volume Information|recycle|trash)\\') { continue }
