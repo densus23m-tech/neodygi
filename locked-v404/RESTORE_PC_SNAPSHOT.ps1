@@ -1389,8 +1389,65 @@ if ($RestartVms -eq 1) {
         }
     }
 
+    # RULE PATEN ANTI-BLACKSCREEN:
+    # Bersihkan .lck/.vmss yatim & sembuhkan .vmxf XML korup WAJIB SEBELUM membuka vmware.exe (WORKSTATION SOP)!
+    # DILARANG menghapus *.vmx.lck SETELAH vmware.exe membuka tab (memutus tab ownership -> semua thumbnail jadi BLACK SCREEN!).
+    $testAlive = {
+        param([string]$VmxPath)
+        try {
+            foreach ($pr0 in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+                if ([string]$pr0.CommandLine -and ([string]$pr0.CommandLine).IndexOf($VmxPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+            }
+        } catch {}
+        return $false
+    }
+    $aliveBeforeClean = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    if ($aliveBeforeClean -eq 0) {
+        $guiPre = @(Get-Process -Name "vmware" -EA SilentlyContinue)
+        if ($guiPre.Count -gt 0) {
+            foreach ($gp in $guiPre) { try { $null = $gp.CloseMainWindow() } catch {} }
+            Start-Sleep -Seconds 2
+            foreach ($gp in @(Get-Process -Name "vmware", "vmware-tray" -EA SilentlyContinue)) {
+                try { Stop-Process -Id $gp.Id -Force -EA SilentlyContinue } catch {}
+            }
+            Start-Sleep -Milliseconds 800
+        }
+    }
+    $guiStillOpen = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
+    $preLocks = 0
+    $healedVmxf = 0
+    foreach ($vxClean in $vmxTargets) {
+        if (& $testAlive $vxClean) { continue }
+        try {
+            $vdC = Split-Path -Parent $vxClean
+            if ($vdC -and (Test-Path -LiteralPath $vdC)) {
+                foreach ($lf in @(Get-ChildItem -LiteralPath $vdC -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                    if ($guiStillOpen -and $lf.Name -match '(?i)\.vmx\.lck$') { continue }
+                    Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                    $preLocks++
+                }
+                foreach ($xf in @(Get-ChildItem -LiteralPath $vdC -File -Force -EA SilentlyContinue | Where-Object { $_.Extension -ieq '.vmxf' })) {
+                    $xRaw = [System.IO.File]::ReadAllText($xf.FullName, [System.Text.Encoding]::UTF8)
+                    $xIdx = $xRaw.IndexOf("</Foundry>", [System.StringComparison]::OrdinalIgnoreCase)
+                    if ($xIdx -gt 0) {
+                        $xClean = $xRaw.Substring(0, $xIdx + "</Foundry>".Length) + "`r`n"
+                        if ($xRaw.Trim() -ne $xClean.Trim()) {
+                            [System.IO.File]::WriteAllText($xf.FullName, $xClean, (New-Object System.Text.UTF8Encoding($false)))
+                            $healedVmxf++
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    if ($preLocks -gt 0 -or $healedVmxf -gt 0) {
+        Write-Output "      [PRE-GUI CLEAN] Dibersihkan $preLocks lock (.lck/.vmss) & diperbaiki $healedVmxf file .vmxf korup SEBELUM buka GUI VMware."
+    }
+
     # Phase A3: SOP Tampilan Workstation Owner v9.0 (saat 0 VM menyala -> Anti-Hang 110s Hard Timeout + Auto-Bridge Session 1!):
     # 2 Jendela (70%|30% jika 2 folder VMware 11/12+) atau 1 Jendela Full (VMware 10 / 1 folder) -> Pre-Open All Tabs -> Tutup Library -> Small Thumbnails -> Resize Edge-to-Edge!
+    $sopGuiReady = $false
+    $sopScriptPath = ""
     $aliveBeforeGui = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
     if ($aliveBeforeGui -eq 0) {
         $curSessId = try { (Get-Process -Id $PID).SessionId } catch { 1 }
@@ -1453,6 +1510,7 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                         $swSop.Stop()
                         if ($sopDone) {
                             $flagVal = try { (Get-Content -LiteralPath $sopDoneFlag -Raw -EA SilentlyContinue).Trim() } catch { "OK" }
+                            $sopGuiReady = $true
                             Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation di Session 1 selesai dalam $([int]$swSop.Elapsed.TotalSeconds)s ($flagVal) -> siap menyalakan VM!"
                         } else {
                             Write-Output "      [WORKSTATION SOP TIMEOUT ${sopTimeoutSec}s] Session-1 task melebihi batas -> hentikan SOP & lanjut menyalakan semua VM!"
@@ -1487,7 +1545,8 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                     if ($exSop) {
                         $sopEc = $pSop.ExitCode
                         try { $pSop.Dispose() } catch {}
-                        Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation selesai dalam $([int]$swSop.Elapsed.TotalSeconds)s (Exit=$sopEc) -> siap menyalakan VM di background (nogui)!"
+                        if ($sopEc -eq 0) { $sopGuiReady = $true }
+                        Write-Output "      [WORKSTATION SOP OK] Penataan GUI Workstation selesai dalam $([int]$swSop.Elapsed.TotalSeconds)s (Exit=$sopEc) -> siap menyalakan VM (tab ter-attach, thumbnail LIVE)!"
                     } else {
                         try { $pSop.Kill() } catch {}
                         try { $pSop.Dispose() } catch {}
@@ -1509,46 +1568,7 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         }
     }
 
-    # Phase B: Staged wave start (nogui, preserves Small Thumbnails, 45s timeout + auto-sweep retry!)
-    $testAlive = {
-        param([string]$VmxPath)
-        try {
-            foreach ($pr0 in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
-                if ([string]$pr0.CommandLine -and ([string]$pr0.CommandLine).IndexOf($VmxPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-            }
-        } catch {}
-        return $false
-    }
-    # Pre-Start Lock & .vmxf XML Self-Healer (100% safe since all target VMs are powered off!)
-    $preLocks = 0
-    $healedVmxf = 0
-    foreach ($vxClean in $vmxTargets) {
-        if (& $testAlive $vxClean) { continue }
-        try {
-            $vdC = Split-Path -Parent $vxClean
-            if ($vdC -and (Test-Path -LiteralPath $vdC)) {
-                foreach ($lf in @(Get-ChildItem -LiteralPath $vdC -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
-                    Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
-                    $preLocks++
-                }
-                foreach ($xf in @(Get-ChildItem -LiteralPath $vdC -File -Force -EA SilentlyContinue | Where-Object { $_.Extension -ieq '.vmxf' })) {
-                    $xRaw = [System.IO.File]::ReadAllText($xf.FullName, [System.Text.Encoding]::UTF8)
-                    $xIdx = $xRaw.IndexOf("</Foundry>", [System.StringComparison]::OrdinalIgnoreCase)
-                    if ($xIdx -gt 0) {
-                        $xClean = $xRaw.Substring(0, $xIdx + "</Foundry>".Length) + "`r`n"
-                        if ($xRaw.Trim() -ne $xClean.Trim()) {
-                            [System.IO.File]::WriteAllText($xf.FullName, $xClean, (New-Object System.Text.UTF8Encoding($false)))
-                            $healedVmxf++
-                        }
-                    }
-                }
-            }
-        } catch {}
-    }
-    if ($preLocks -gt 0 -or $healedVmxf -gt 0) {
-        Write-Output "      [PRE-START CLEAN] Dibersihkan $preLocks lock (.lck/.vmss) & diperbaiki $healedVmxf file .vmxf korup."
-    }
-
+    # Phase B: Staged wave start (nogui pada tab yang sudah ter-attach oleh WORKSTATION SOP -> Small Thumbnails LIVE, 0% hapus .vmx.lck!)
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
     $stOk = 0; $stFail = 0
     $failedStart = New-Object 'System.Collections.Generic.List[object]'
@@ -1687,6 +1707,66 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                 Write-Output "      [POST-VERIFY WARN #$vRound] $dnm gagal: $errClean"
             }
             Start-Sleep -Seconds 5
+        }
+    }
+
+    # Phase C — RULE PATEN GUI LIVE THUMBNAIL GUARD:
+    # Pastikan GUI vmware.exe WAJIB terbuka & semua VM yang menyala terlihat LIVE di Small Thumbnails (TIDAK PERNAH black screen / headless)!
+    $guiOpenFinal = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
+    $needPostGuiAttach = (-not $sopGuiReady) -or (-not $guiOpenFinal)
+    if ($needPostGuiAttach) {
+        Write-Output "      [RULE PATEN GUI LIVE] GUI Workstation belum siap (sopGuiReady=$sopGuiReady, guiOpen=$guiOpenFinal) -> jalankan FixViewOnly (0 VM restart) agar semua VM tampil LIVE..."
+        if (-not $sopScriptPath) {
+            $localSopC = Join-Path $hostDir "OPEN_VM_V85.ps1"
+            if (Test-Path -LiteralPath $localSopC) { $sopScriptPath = $localSopC }
+        }
+        if ($sopScriptPath -and (Test-Path -LiteralPath $sopScriptPath)) {
+            try {
+                $curSessC = try { (Get-Process -Id $PID).SessionId } catch { 1 }
+                if ($curSessC -eq 0) {
+                    $activeUserC = ""
+                    try {
+                        foreach ($exp in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue)) {
+                            $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -EA SilentlyContinue
+                            if ($own -and $own.User) {
+                                $activeUserC = if ($own.Domain) { "$($own.Domain)\$($own.User)" } else { [string]$own.User }
+                                break
+                            }
+                        }
+                    } catch {}
+                    if ($activeUserC) {
+                        $fvFlag = Join-Path $tmpWork "fv_done.flag"
+                        $fvWrap = Join-Path $tmpWork "run_fv_s1.ps1"
+                        [System.IO.File]::WriteAllText($fvWrap, "& `"$sopScriptPath`" -FixViewOnly -NoPrompt`r`nSet-Content -LiteralPath `"$fvFlag`" -Value `"OK`" -Encoding UTF8 -Force", [System.Text.Encoding]::UTF8)
+                        $tnC = "PB_Restore_FixView_Temp"
+                        try { Unregister-ScheduledTask -TaskName $tnC -Confirm:$false -EA SilentlyContinue } catch {}
+                        $actC = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$fvWrap`""
+                        $princC = New-ScheduledTaskPrincipal -UserId $activeUserC -LogonType Interactive -RunLevel Highest
+                        $settC = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+                        Register-ScheduledTask -TaskName $tnC -Action $actC -Principal $princC -Settings $settC -Force | Out-Null
+                        Start-ScheduledTask -TaskName $tnC
+                        $swC = [System.Diagnostics.Stopwatch]::StartNew()
+                        while ($swC.Elapsed.TotalSeconds -lt 110) {
+                            if (Test-Path -LiteralPath $fvFlag) { break }
+                            Start-Sleep -Seconds 2
+                        }
+                        try { Unregister-ScheduledTask -TaskName $tnC -Confirm:$false -EA SilentlyContinue } catch {}
+                        Write-Output "      [RULE PATEN GUI LIVE OK] FixViewOnly Session 1 selesai dalam $([int]$swC.Elapsed.TotalSeconds)s."
+                    }
+                } else {
+                    $psiFv = New-Object System.Diagnostics.ProcessStartInfo
+                    $psiFv.FileName = "powershell.exe"
+                    $psiFv.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sopScriptPath`" -FixViewOnly -NoPrompt"
+                    $psiFv.UseShellExecute = $false; $psiFv.CreateNoWindow = $true
+                    $pFv = [System.Diagnostics.Process]::Start($psiFv)
+                    $exFv = $pFv.WaitForExit(110000)
+                    if (-not $exFv) { try { $pFv.Kill() } catch {} }
+                    try { $pFv.Dispose() } catch {}
+                    Write-Output "      [RULE PATEN GUI LIVE OK] FixViewOnly selesai (Exited=$exFv)."
+                }
+            } catch {
+                Write-Output "      [RULE PATEN GUI WARN] FixViewOnly gagal: $($_.Exception.Message)"
+            }
         }
     }
 } else {
