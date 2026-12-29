@@ -19,7 +19,7 @@ param(
     [int]$WaitInstallSec = 120,
     [string]$PreferredSourceSubpath = "",
     [switch]$ArchiveWrongMacroIfAllFixed,
-    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19c803e948f351e25c5e38adfb3641c4cbdbbb8c/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
@@ -193,6 +193,18 @@ function Force-KillAndCleanSingleVmx([string]$VmxPath) {
 function Stop-VmsAllSafe([string]$VmrunExe, [string[]]$VmxList) {
     $ok = 0; $fail = 0; $total = $VmxList.Count
     if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
+    $aliveBefore = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    if ($aliveBefore -eq 0) {
+        Log "      [SHUTDOWN] Semua $total VM sudah dalam kondisi MATI (0 vmware-vmx) -> bersihkan .lck yatim & tutup GUI kosong..."
+        foreach ($vx in $VmxList) { Clear-DeadVmxLocksOnly $vx }
+        $guis = @(Get-Process -Name "vmware" -EA SilentlyContinue)
+        if ($guis.Count -gt 0) {
+            Log "      [GUI-CLEAN] Menutup $($guis.Count) jendela vmware.exe sementara (nanti dibuka rapi lagi di Tahap 5)..."
+            foreach ($g in $guis) { try { Stop-Process -Id $g.Id -Force -EA SilentlyContinue } catch {} }
+            Start-Sleep -Seconds 2
+        }
+        return [PSCustomObject]@{ Ok = $total; Fail = 0 }
+    }
     Log "      [SHUTDOWN] Mematikan semua $total VM (8 paralel, Anti-SSD)..."
     for ($i = 0; $i -lt $total; $i += 8) {
         $endIdx = [Math]::Min($i + 7, $total - 1)
@@ -1010,22 +1022,29 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
 Log "[5/5] Menyalakan $($vms.Count) VM bertahap (9 VM/gelombang, Anti-SSD) untuk jalan GB normal..."
 $r2 = Start-VmsStaged -VmrunExe $vmrun -VmxList $vms -WaveSize 9 -WaveDelaySec 30 -StaggerMs 2200
 
-# Tata GUI Workstation SOP v9.0 (-FixViewOnly, 0% restart VM, hard timeout 110s) setelah semua VM menyala!
-$tmpSop = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "OPEN_VM_V90_FIXPATH.ps1"
+# Tata GUI Workstation SOP v9.2 (-FixViewOnly, 0% restart VM, hard timeout 140s) setelah semua VM menyala!
+$localSop = Join-Path $hostDir "OPEN_VM_V85.ps1"
+$tmpSop = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "OPEN_VM_V92_FIXPATH.ps1"
+$sopToRun = ""
 try {
-    $wc = New-Object System.Net.WebClient
-    $wc.DownloadFile($OpenVmV8Url, $tmpSop)
-    $wc.Dispose()
+    if (Test-Path -LiteralPath $localSop) {
+        $sopToRun = $localSop
+    } else {
+        $wc = New-Object System.Net.WebClient
+        $wc.DownloadFile($OpenVmV8Url, $tmpSop)
+        $wc.Dispose()
+        $sopToRun = $tmpSop
+    }
     $psiSop = New-Object System.Diagnostics.ProcessStartInfo
     $psiSop.FileName = "powershell.exe"
-    $psiSop.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tmpSop`" -FixViewOnly -NoPrompt"
+    $psiSop.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sopToRun`" -FixViewOnly -NoPrompt"
     $psiSop.UseShellExecute = $false; $psiSop.CreateNoWindow = $true
     $psiSop.RedirectStandardOutput = $true; $psiSop.RedirectStandardError = $true
     $pSop = [System.Diagnostics.Process]::Start($psiSop)
     $null = $pSop.StandardOutput.ReadToEndAsync(); $null = $pSop.StandardError.ReadToEndAsync()
-    $exSop = $pSop.WaitForExit(110000)
+    $exSop = $pSop.WaitForExit(140000)
     if (-not $exSop) { try { $pSop.Kill() } catch {} }
-    Log "      [WORKSTATION SOP v9.0 -FixViewOnly] Selesai (Exited=$exSop)"
+    Log "      [WORKSTATION SOP v9.2 -FixViewOnly] Selesai (Exited=$exSop | Script=$(Split-Path -Leaf $sopToRun))"
     try { $pSop.Dispose() } catch {}
 } catch {}
 Safe-DeleteFile $tmpSop
