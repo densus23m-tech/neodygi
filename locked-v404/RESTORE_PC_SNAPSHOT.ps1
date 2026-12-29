@@ -1742,11 +1742,11 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                         try { Unregister-ScheduledTask -TaskName $tnC -Confirm:$false -EA SilentlyContinue } catch {}
                         $actC = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$fvWrap`""
                         $princC = New-ScheduledTaskPrincipal -UserId $activeUserC -LogonType Interactive -RunLevel Highest
-                        $settC = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+                        $settC = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
                         Register-ScheduledTask -TaskName $tnC -Action $actC -Principal $princC -Settings $settC -Force | Out-Null
                         Start-ScheduledTask -TaskName $tnC
                         $swC = [System.Diagnostics.Stopwatch]::StartNew()
-                        while ($swC.Elapsed.TotalSeconds -lt 110) {
+                        while ($swC.Elapsed.TotalSeconds -lt 180) {
                             if (Test-Path -LiteralPath $fvFlag) { break }
                             Start-Sleep -Seconds 2
                         }
@@ -1759,7 +1759,7 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                     $psiFv.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sopScriptPath`" -FixViewOnly -NoPrompt"
                     $psiFv.UseShellExecute = $false; $psiFv.CreateNoWindow = $true
                     $pFv = [System.Diagnostics.Process]::Start($psiFv)
-                    $exFv = $pFv.WaitForExit(110000)
+                    $exFv = $pFv.WaitForExit(180000)
                     if (-not $exFv) { try { $pFv.Kill() } catch {} }
                     try { $pFv.Dispose() } catch {}
                     Write-Output "      [RULE PATEN GUI LIVE OK] FixViewOnly selesai (Exited=$exFv)."

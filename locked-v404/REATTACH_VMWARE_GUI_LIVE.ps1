@@ -95,11 +95,11 @@ if ($curSess -eq 0) {
     try { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -EA SilentlyContinue } catch {}
     $act = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wrap`""
     $princ = New-ScheduledTaskPrincipal -UserId $activeUser -LogonType Interactive -RunLevel Highest
-    $sett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+    $sett = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
     Register-ScheduledTask -TaskName $tn -Action $act -Principal $princ -Settings $sett -Force | Out-Null
     Start-ScheduledTask -TaskName $tn
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($sw.Elapsed.TotalSeconds -lt 115) {
+    while ($sw.Elapsed.TotalSeconds -lt 180) {
         if (Test-Path -LiteralPath $flag) { break }
         Start-Sleep -Seconds 2
     }
@@ -114,7 +114,7 @@ if ($curSess -eq 0) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $p = [System.Diagnostics.Process]::Start($psi)
     $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-    $ex = $p.WaitForExit(115000)
+    $ex = $p.WaitForExit(180000)
     $sw.Stop()
     if (-not $ex) { try { $p.Kill() } catch {} }
     $outTxt = if ($ex) { try { $tO.GetAwaiter().GetResult() } catch { "" } } else { "TIMEOUT" }
