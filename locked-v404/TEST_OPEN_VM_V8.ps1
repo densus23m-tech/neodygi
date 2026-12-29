@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v9.2 (GOLDEN INVENTORY GUARDIAN + EMPTY-TREE RETRY + WIN32 DIRECT-CHILD + 3 KONDISI)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.3 (ANTI TYPE_ALREADY_EXISTS + GOLDEN INVENTORY GUARDIAN + EMPTY-TREE RETRY + WIN32 DIRECT-CHILD + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -3465,5 +3465,17 @@ public static class VmHybridOpenerV8
 }
 '@
 
-Add-Type -TypeDefinition $csCode -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms", "System.Web.Extensions", "System.ServiceProcess", "System.Management", "WindowsBase", $uiaClient, $uiaTypes)
-[VmHybridOpenerV8]::RunTest([bool]$DryRun, [bool]$FixViewOnly, [bool]$SkipStartVm, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)
+# Anti TYPE_ALREADY_EXISTS (v9.3): gunakan nama class unik berbasis SHA256 isi $csCode
+# sehingga aman dijalankan berulang kali maupun setelah update skrip di jendela PowerShell yang sama.
+$csSha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $csTag = ([BitConverter]::ToString($csSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($csCode))) -replace '-', '').Substring(0, 10)
+} finally {
+    $csSha.Dispose()
+}
+$openerTypeName = "VmHybridOpenerV8_$csTag"
+if (-not ($openerTypeName -as [type])) {
+    $csCodeVersioned = $csCode.Replace("public static class VmHybridOpenerV8", "public static class $openerTypeName")
+    Add-Type -TypeDefinition $csCodeVersioned -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms", "System.Web.Extensions", "System.ServiceProcess", "System.Management", "WindowsBase", $uiaClient, $uiaTypes)
+}
+([type]$openerTypeName)::RunTest([bool]$DryRun, [bool]$FixViewOnly, [bool]$SkipStartVm, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)

@@ -804,14 +804,24 @@ public static class SmartVmRecoveryV1
 }
 '@
 
-Add-Type -TypeDefinition $csCode -ReferencedAssemblies @("System.Web.Extensions", "System.Management")
+$recSha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $recTag = ([BitConverter]::ToString($recSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($csCode))) -replace '-', '').Substring(0, 10)
+} finally {
+    $recSha.Dispose()
+}
+$recTypeName = "SmartVmRecoveryV1_$recTag"
+if (-not ($recTypeName -as [type])) {
+    $csCodeVersioned = $csCode.Replace("public static class SmartVmRecoveryV1", "public static class $recTypeName")
+    Add-Type -TypeDefinition $csCodeVersioned -ReferencedAssemblies @("System.Web.Extensions", "System.Management")
+}
 
 if ($Watch) {
     Write-Host "[MODE WATCH] Memantau VM mati setiap ${WatchIntervalSec} detik (Ctrl+C untuk stop)..." -ForegroundColor Cyan
     while ($true) {
-        [SmartVmRecoveryV1]::RunPass([bool]$DryRun, $false, $Folders, $MaxFolders, $TargetVm, $MaxRetriesPerHour, $MaxRamPct, $MaxRedoLogs, $DelaySec, $RoomDelaySec, $true)
+        ([type]$recTypeName)::RunPass([bool]$DryRun, $false, $Folders, $MaxFolders, $TargetVm, $MaxRetriesPerHour, $MaxRamPct, $MaxRedoLogs, $DelaySec, $RoomDelaySec, $true)
         Start-Sleep -Seconds ([Math]::Max(20, $WatchIntervalSec))
     }
 } else {
-    [SmartVmRecoveryV1]::RunPass([bool]$DryRun, [bool]$AuditHistoricalLogs, $Folders, $MaxFolders, $TargetVm, $MaxRetriesPerHour, $MaxRamPct, $MaxRedoLogs, $DelaySec, $RoomDelaySec, [bool]$NoPrompt)
+    ([type]$recTypeName)::RunPass([bool]$DryRun, [bool]$AuditHistoricalLogs, $Folders, $MaxFolders, $TargetVm, $MaxRetriesPerHour, $MaxRamPct, $MaxRedoLogs, $DelaySec, $RoomDelaySec, [bool]$NoPrompt)
 }
