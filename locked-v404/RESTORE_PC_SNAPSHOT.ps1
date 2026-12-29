@@ -149,6 +149,7 @@ function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [strin
                 slotKey   = $slotKey
                 slotNum   = $slotNum
                 vmName    = [string]$rp.LocalVm.DisplayName
+                vmxPath   = [string]$rp.LocalVm.VmxPath
                 role      = $roleStr
                 primaryId = $idList[0]
                 ids       = $idList.ToArray()
@@ -1647,6 +1648,28 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
     }
 
     # Phase B: Staged wave start (nogui pada tab yang sudah ter-attach oleh WORKSTATION SOP -> Small Thumbnails LIVE, 0% hapus .vmx.lck!)
+    # Anti-Zombie v1.9: timeout 90s-120s (jangan pernah bunuh vmrun di 45s saat Wave 4 RAM 99%!) + verifikasi vmware.log baru terisi!
+    $phaseBStart = Get-Date
+    $testLogFresh = {
+        param([string]$vPath, [datetime]$sinceDt)
+        try {
+            $vl = Join-Path (Split-Path -Parent $vPath) "vmware.log"
+            return ((Test-Path -LiteralPath $vl) -and ((Get-Item -LiteralPath $vl).LastWriteTime -ge $sinceDt.AddSeconds(-5)))
+        } catch { return $false }
+    }
+    $killZombieVmx = {
+        param([string]$vPath)
+        try {
+            $norm = [System.IO.Path]::GetFullPath($vPath)
+            foreach ($zp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+                $cl = [string]$zp.CommandLine
+                if ($cl -and $cl.IndexOf($norm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    Stop-Process -Id $zp.ProcessId -Force -EA SilentlyContinue
+                }
+            }
+        } catch {}
+    }
+
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
     $stOk = 0; $stFail = 0
     $failedStart = New-Object 'System.Collections.Generic.List[object]'
@@ -1655,25 +1678,33 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         $endIdx = [Math]::Min($startIdx + $waveSize - 1, $vmxTargets.Count - 1)
         $wave = @($vmxTargets[$startIdx..$endIdx])
         $waveNum = $w + 1
-        Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1), timeout 45s)..."
+        $waveTimeoutMs = if ($endIdx -ge 24) { 120000 } else { 90000 }
+        Write-Output "      [GELOMBANG $waveNum/$totalWaves] Menyalakan $($wave.Count) VM (slot $($startIdx + 1)-$($endIdx + 1), timeout $([int]($waveTimeoutMs/1000))s anti-zombie)..."
         foreach ($vx in $wave) {
             $started = $false; $lastErr = ""
             for ($try = 1; $try -le 2; $try++) {
-                if (& $testAlive $vx) { $started = $true; break }
+                if ((& $testAlive $vx) -and (& $testLogFresh $vx $phaseBStart)) { $started = $true; break }
+                $attemptStart = Get-Date
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $vmrun
                 $psi.Arguments = "-T ws start `"$vx`" nogui"
                 $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-                $ex = $p.WaitForExit(45000)
+                $ex = $p.WaitForExit($waveTimeoutMs)
                 if (-not $ex) { try { $p.Kill() } catch {} }
-                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($waveTimeoutMs/1000))s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') { $started = $true; break }
-                Start-Sleep -Milliseconds 1200
-                if (& $testAlive $vx) { $started = $true; break }
+                Start-Sleep -Milliseconds 1500
+                if ((& $testAlive $vx) -and (& $testLogFresh $vx $attemptStart)) { $started = $true; break }
+                # Anti-Zombie: jika vmrun di-kill timeout namun vmware-vmx.exe menggantung tanpa menulis vmware.log -> bersihkan zombie!
+                if ((-not $ex) -and (& $testAlive $vx) -and (-not (& $testLogFresh $vx $attemptStart))) {
+                    & $killZombieVmx $vx
+                    Start-Sleep -Milliseconds 2000
+                    $out = "$out (zombie vmx tanpa vmware.log dibersihkan)"
+                }
                 $lastErr = ($out -replace '\r?\n', ' ').Trim()
                 if ($try -eq 1) { Start-Sleep -Milliseconds 4000 }
             }
@@ -1700,10 +1731,14 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
             Start-Sleep -Seconds 18
             $stillFail = @()
             foreach ($fi in $pending) {
-                if (& $testAlive $fi.Vmx) {
+                if ((& $testAlive $fi.Vmx) -and (& $testLogFresh $fi.Vmx $phaseBStart)) {
                     $stOk++; $stFail = [Math]::Max(0, $stFail - 1)
                     Write-Output "      [OK RETRY] $($fi.Name) sudah menyala!"
                     continue
+                }
+                if ((& $testAlive $fi.Vmx) -and (-not (& $testLogFresh $fi.Vmx $phaseBStart))) {
+                    & $killZombieVmx $fi.Vmx
+                    Start-Sleep -Seconds 2
                 }
                 try {
                     $vd = Split-Path -Parent $fi.Vmx
@@ -1716,21 +1751,23 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                         }
                     }
                 } catch {}
+                $attemptStart = Get-Date
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $vmrun
                 $psi.Arguments = "-T ws start `"$($fi.Vmx)`" nogui"
                 $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-                $ex = $p.WaitForExit(95000)
+                $ex = $p.WaitForExit(120000)
                 if (-not $ex) { try { $p.Kill() } catch {} }
-                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 95s" }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 120s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
-                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $fi.Vmx)) {
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or ((& $testAlive $fi.Vmx) -and (& $testLogFresh $fi.Vmx $attemptStart))) {
                     $stOk++; $stFail = [Math]::Max(0, $stFail - 1)
                     Write-Output "      [OK RETRY] $($fi.Name) berhasil menyala ($stOk/$($vmxTargets.Count) VM)!"
                 } else {
+                    if ((-not $ex) -and (& $testAlive $fi.Vmx) -and (-not (& $testLogFresh $fi.Vmx $attemptStart))) { & $killZombieVmx $fi.Vmx }
                     $errClean = ($out -replace '\r?\n', ' ').Trim()
                     $stillFail += [PSCustomObject]@{ Vmx = $fi.Vmx; Name = $fi.Name; Err = $errClean }
                     Write-Output "      [WARN RETRY #$round] $($fi.Name) masih gagal: $errClean"
@@ -1741,20 +1778,24 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         }
     }
 
-    # Post-Start Verification Sweep (15s pasca-gelombang terakhir: tangkap VM yang sempat start lalu mati/premature exit!)
+    # Post-Start Verification Sweep (25s + cek vmware.log baru terisi -> tangkap VM zombie VMHS KeyLocator yang mati 60s kemudian!)
     for ($vRound = 1; $vRound -le 2; $vRound++) {
-        $waitSec = if ($vRound -eq 1) { 15 } else { 12 }
-        Write-Output "      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $($vmxTargets.Count) VM bertahan hidup..."
+        $waitSec = if ($vRound -eq 1) { 25 } else { 20 }
+        Write-Output "      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $($vmxTargets.Count) VM bertahan hidup + vmware.log aktif..."
         Start-Sleep -Seconds $waitSec
-        $dropped = @($vmxTargets | Where-Object { -not (& $testAlive $_) })
+        $dropped = @($vmxTargets | Where-Object { (-not (& $testAlive $_)) -or (-not (& $testLogFresh $_ $phaseBStart)) })
         if ($dropped.Count -eq 0) {
-            Write-Output "      [POST-VERIFY #$vRound OK] 100% ($($vmxTargets.Count)/$($vmxTargets.Count)) VM terverifikasi bertahan hidup!"
+            Write-Output "      [POST-VERIFY #$vRound OK] 100% ($($vmxTargets.Count)/$($vmxTargets.Count)) VM terverifikasi boot nyata & bertahan hidup!"
             break
         }
         $dropNames = ($dropped | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) -join ", "
-        Write-Output "      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM sempat start lalu mati lagi ($dropNames) -> bersihkan lock & nyalakan ulang..."
+        Write-Output "      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM mati/zombie belum boot ($dropNames) -> bersihkan & nyalakan ulang..."
         foreach ($dv in $dropped) {
-            if (& $testAlive $dv) { continue }
+            if ((& $testAlive $dv) -and (& $testLogFresh $dv $phaseBStart)) { continue }
+            if ((& $testAlive $dv) -and (-not (& $testLogFresh $dv $phaseBStart))) {
+                & $killZombieVmx $dv
+                Start-Sleep -Seconds 2
+            }
             $dnm = [System.IO.Path]::GetFileNameWithoutExtension($dv)
             try {
                 $vd = Split-Path -Parent $dv
@@ -1767,20 +1808,22 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                     }
                 }
             } catch {}
+            $attemptStart = Get-Date
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $vmrun
             $psi.Arguments = "-T ws start `"$dv`" nogui"
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
             $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-            $ex = $p.WaitForExit(95000)
+            $ex = $p.WaitForExit(120000)
             if (-not $ex) { try { $p.Kill() } catch {} }
-            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 95s" }
+            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 120s" }
             $ec = if ($ex) { $p.ExitCode } else { -99 }
             try { $p.Dispose() } catch {}
-            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $dv)) {
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or ((& $testAlive $dv) -and (& $testLogFresh $dv $attemptStart))) {
                 Write-Output "      [POST-VERIFY OK] $dnm berhasil dinyalakan ulang!"
             } else {
+                if ((-not $ex) -and (& $testAlive $dv) -and (-not (& $testLogFresh $dv $attemptStart))) { & $killZombieVmx $dv }
                 $errClean = ($out -replace '\r?\n', ' ').Trim()
                 Write-Output "      [POST-VERIFY WARN #$vRound] $dnm gagal: $errClean"
             }

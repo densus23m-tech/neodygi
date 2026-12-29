@@ -785,7 +785,7 @@ public static class SmartVmRecoveryV1
             SaveRetryState(retryMap);
 
             string outTxt;
-            int ec = RunVmrun(vmrunExe, string.Format("-T ws start \"{0}\" nogui", vm.VmxPath), 45000, out outTxt);
+            int ec = RunVmrun(vmrunExe, string.Format("-T ws start \"{0}\" nogui", vm.VmxPath), 120000, out outTxt);
             if (ec == 0 && outTxt.IndexOf("Error:", StringComparison.OrdinalIgnoreCase) < 0)
             {
                 okCount++;

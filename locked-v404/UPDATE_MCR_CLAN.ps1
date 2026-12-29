@@ -199,12 +199,30 @@ function Clear-DeadVmxLocksOnly([string]$VmxPath) {
 }
 
 function Start-VmsStagedAntiSsd {
-    param([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize = 9, [int]$WaveDelaySec = 35, [int]$StaggerMs = 2500, [string]$ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)", [int]$StartTimeoutMs = 45000)
+    param([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize = 9, [int]$WaveDelaySec = 35, [int]$StaggerMs = 2500, [string]$ModeLabel = "NORMAL (1 Room = 9 VM/gelombang)", [int]$StartTimeoutMs = 120000)
     $sorted = @($VmxList | Sort-Object @{ Expression = { try { [int](Get-VmxSortOrder ([string]$_)) } catch { 9999 } } }, @{ Expression = { [string]$_ } })
     $total = $sorted.Count
     if ($total -eq 0) { return [PSCustomObject]@{ Ok = 0; Fail = 0 } }
+    $phaseStart = Get-Date
+    $testLogFresh = {
+        param([string]$vPath, [datetime]$sinceDt)
+        try {
+            $vl = Join-Path (Split-Path -Parent $vPath) "vmware.log"
+            return ((Test-Path -LiteralPath $vl) -and ((Get-Item -LiteralPath $vl).LastWriteTime -ge $sinceDt.AddSeconds(-5)))
+        } catch { return $false }
+    }
+    $killZombieVmx = {
+        param([string]$vPath)
+        try {
+            $norm = [System.IO.Path]::GetFullPath($vPath)
+            foreach ($zp in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+                $cl = [string]$zp.CommandLine
+                if ($cl -and $cl.IndexOf($norm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { Stop-Process -Id $zp.ProcessId -Force -EA SilentlyContinue }
+            }
+        } catch {}
+    }
     $totalWaves = [int][Math]::Ceiling($total / [double]$WaveSize)
-    [Console]::WriteLine("      [ANTI-SSD 2/2] Menyalakan $total VM bertahap ($ModeLabel | $totalWaves gelombang | jeda=${WaveDelaySec}s | timeout=$([int]($StartTimeoutMs/1000))s, nogui)...")
+    [Console]::WriteLine("      [ANTI-SSD 2/2] Menyalakan $total VM bertahap ($ModeLabel | $totalWaves gelombang | jeda=${WaveDelaySec}s | timeout=$([int]($StartTimeoutMs/1000))s anti-zombie, nogui)...")
     $ok = 0; $fail = 0
     $failedList = New-Object 'System.Collections.Generic.List[object]'
     for ($w = 0; $w -lt $totalWaves; $w++) {
@@ -216,7 +234,8 @@ function Start-VmsStagedAntiSsd {
         foreach ($vmx in $wave) {
             $started = $false; $lastErr = ""
             for ($try = 1; $try -le 2; $try++) {
-                if (Test-VmxIsAlive $vmx) { $started = $true; break }
+                if ((Test-VmxIsAlive $vmx) -and (& $testLogFresh $vmx $phaseStart)) { $started = $true; break }
+                $attemptStart = Get-Date
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $VmrunExe
                 $psi.Arguments = "-T ws start `"$vmx`" nogui"
@@ -230,8 +249,9 @@ function Start-VmsStagedAntiSsd {
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on') { $started = $true; break }
-                Start-Sleep -Milliseconds 1200
-                if (Test-VmxIsAlive $vmx) { $started = $true; break }
+                Start-Sleep -Milliseconds 1500
+                if ((Test-VmxIsAlive $vmx) -and (& $testLogFresh $vmx $attemptStart)) { $started = $true; break }
+                if ((-not $ex) -and (Test-VmxIsAlive $vmx) -and (-not (& $testLogFresh $vmx $attemptStart))) { & $killZombieVmx $vmx; Start-Sleep -Milliseconds 2000; $out = "$out (zombie vmx dibersihkan)" }
                 $lastErr = ($out -replace '\r?\n', ' ').Trim()
                 if ($try -eq 1) { Start-Sleep -Milliseconds 4000 }
             }
@@ -262,12 +282,14 @@ function Start-VmsStagedAntiSsd {
             Start-Sleep -Seconds 18
             $stillFail = @()
             foreach ($fi in $pending) {
-                if (Test-VmxIsAlive $fi.Vmx) {
+                if ((Test-VmxIsAlive $fi.Vmx) -and (& $testLogFresh $fi.Vmx $phaseStart)) {
                     $ok++; $fail = [Math]::Max(0, $fail - 1)
                     [Console]::WriteLine("      [OK RETRY] $($fi.Name) sudah menyala!")
                     continue
                 }
+                if ((Test-VmxIsAlive $fi.Vmx) -and (-not (& $testLogFresh $fi.Vmx $phaseStart))) { & $killZombieVmx $fi.Vmx; Start-Sleep -Seconds 2 }
                 Clear-DeadVmxLocksOnly $fi.Vmx
+                $attemptStart = Get-Date
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = $VmrunExe
                 $psi.Arguments = "-T ws start `"$($fi.Vmx)`" nogui"
@@ -280,10 +302,11 @@ function Start-VmsStagedAntiSsd {
                 $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($StartTimeoutMs/1000))s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
-                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (Test-VmxIsAlive $fi.Vmx)) {
+                if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or ((Test-VmxIsAlive $fi.Vmx) -and (& $testLogFresh $fi.Vmx $attemptStart))) {
                     $ok++; $fail = [Math]::Max(0, $fail - 1)
                     [Console]::WriteLine("      [OK RETRY] $($fi.Name) berhasil menyala ($ok/$total VM)!")
                 } else {
+                    if ((-not $ex) -and (Test-VmxIsAlive $fi.Vmx) -and (-not (& $testLogFresh $fi.Vmx $attemptStart))) { & $killZombieVmx $fi.Vmx }
                     $errClean = ($out -replace '\r?\n', ' ').Trim()
                     $stillFail += [PSCustomObject]@{ Vmx = $fi.Vmx; Name = $fi.Name; Err = $errClean }
                     [Console]::WriteLine("      [WARN RETRY #$round] $($fi.Name) masih gagal: $errClean")
@@ -294,22 +317,24 @@ function Start-VmsStagedAntiSsd {
         }
     }
 
-    # Post-Start Verification Sweep (15s pasca-gelombang terakhir: tangkap VM yang sempat start lalu mati/premature exit!)
+    # Post-Start Verification Sweep (25s + cek vmware.log aktif: tangkap VM zombie VMHS KeyLocator!)
     for ($vRound = 1; $vRound -le 2; $vRound++) {
-        $waitSec = if ($vRound -eq 1) { 15 } else { 12 }
-        [Console]::WriteLine("      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $total VM bertahan hidup...")
+        $waitSec = if ($vRound -eq 1) { 25 } else { 20 }
+        [Console]::WriteLine("      [POST-VERIFY #$vRound] Menunggu ${waitSec}s untuk verifikasi semua $total VM bertahan hidup + vmware.log aktif...")
         Start-Sleep -Seconds $waitSec
-        $dropped = @($sorted | Where-Object { -not (Test-VmxIsAlive $_) })
+        $dropped = @($sorted | Where-Object { (-not (Test-VmxIsAlive $_)) -or (-not (& $testLogFresh $_ $phaseStart)) })
         if ($dropped.Count -eq 0) {
-            [Console]::WriteLine("      [POST-VERIFY #$vRound OK] 100% ($total/$total) VM terverifikasi bertahan hidup!")
+            [Console]::WriteLine("      [POST-VERIFY #$vRound OK] 100% ($total/$total) VM terverifikasi boot nyata & bertahan hidup!")
             break
         }
         $dropNames = ($dropped | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) -join ", "
-        [Console]::WriteLine("      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM sempat start lalu mati lagi ($dropNames) -> bersihkan lock & nyalakan ulang...")
+        [Console]::WriteLine("      [POST-VERIFY #$vRound] Terdeteksi $($dropped.Count) VM mati/zombie belum boot ($dropNames) -> bersihkan & nyalakan ulang...")
         foreach ($dv in $dropped) {
-            if (Test-VmxIsAlive $dv) { continue }
+            if ((Test-VmxIsAlive $dv) -and (& $testLogFresh $dv $phaseStart)) { continue }
+            if ((Test-VmxIsAlive $dv) -and (-not (& $testLogFresh $dv $phaseStart))) { & $killZombieVmx $dv; Start-Sleep -Seconds 2 }
             $dnm = [System.IO.Path]::GetFileNameWithoutExtension($dv)
             Clear-DeadVmxLocksOnly $dv
+            $attemptStart = Get-Date
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $VmrunExe
             $psi.Arguments = "-T ws start `"$dv`" nogui"
@@ -322,9 +347,10 @@ function Start-VmsStagedAntiSsd {
             $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout $([int]($StartTimeoutMs/1000))s" }
             $ec = if ($ex) { $p.ExitCode } else { -99 }
             try { $p.Dispose() } catch {}
-            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (Test-VmxIsAlive $dv)) {
+            if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or ((Test-VmxIsAlive $dv) -and (& $testLogFresh $dv $attemptStart))) {
                 [Console]::WriteLine("      [POST-VERIFY OK] $dnm berhasil dinyalakan ulang!")
             } else {
+                if ((-not $ex) -and (Test-VmxIsAlive $dv) -and (-not (& $testLogFresh $dv $attemptStart))) { & $killZombieVmx $dv }
                 $errClean = ($out -replace '\r?\n', ' ').Trim()
                 [Console]::WriteLine("      [POST-VERIFY WARN #$vRound] $dnm gagal: $errClean")
             }
