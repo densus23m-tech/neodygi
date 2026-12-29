@@ -162,7 +162,7 @@ function Clean-VmFolderSafe {
     # 4) Bersihkan checkpoint.vmState di .vmx jika ada state suspend/pause tertinggal
     $vmxTargets = @()
     if ($VmxFile -and (Test-Path -LiteralPath $VmxFile)) { $vmxTargets = @($VmxFile) }
-    else { $vmxTargets = @(Get-ChildItem -LiteralPath $VmDir -File -Filter "*.vmx" -EA SilentlyContinue | ForEach-Object { $_.FullName }) }
+    else { $vmxTargets = @(Get-ChildItem -LiteralPath $VmDir -File -Filter "*.vmx" -EA SilentlyContinue | Where-Object { $_.Extension -ieq ".vmx" } | ForEach-Object { $_.FullName }) }
 
     foreach ($vx in $vmxTargets) {
         try {
@@ -266,7 +266,8 @@ function Collect-AllKnownVmxPaths([string[]]$ExtraVmx = @()) {
     foreach ($rt in $roots) {
         if (-not $seenRoot.Add($rt)) { continue }
         try {
-            foreach ($vf in @(Get-ChildItem -LiteralPath $rt -Recurse -Depth 3 -Filter "*.vmx" -EA SilentlyContinue)) {
+            foreach ($vf in @(Get-ChildItem -LiteralPath $rt -Recurse -Depth 3 -File -Filter "*.vmx" -EA SilentlyContinue)) {
+                if ($vf.Extension -ine ".vmx") { continue }
                 $null = $set.Add($vf.FullName)
             }
         } catch {}

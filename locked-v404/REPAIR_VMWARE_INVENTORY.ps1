@@ -449,6 +449,7 @@ if ([string]::IsNullOrEmpty($newInvText)) {
     $bySlot = @{}
     foreach ($r in $roots) {
         foreach ($f in @(Get-ChildItem -LiteralPath $r -Filter "*.vmx" -File -Recurse -Depth 2 -EA SilentlyContinue)) {
+            if ($f.Extension -ine ".vmx") { continue }
             $full = [System.IO.Path]::GetFullPath($f.FullName)
             $base = [System.IO.Path]::GetFileNameWithoutExtension($full)
             $dirNm = Split-Path -Leaf (Split-Path -Parent $full)
