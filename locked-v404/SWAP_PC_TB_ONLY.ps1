@@ -1,9 +1,12 @@
 ﻿<#
 .SYNOPSIS
-    SWAP_PC_TB_ONLY.ps1 v1.0 — Ganti ID/PW KHUSUS VM TB (Tumbal) saja tanpa menyentuh/mematikan VM JOB!
+    SWAP_PC_TB_ONLY.ps1 v2.0 — Ganti ID/PW KHUSUS VM TB (Tumbal) saja tanpa menyentuh VM JOB & TANPA memutus thumbnail!
     - Tidak menyimpan password di script (diterima via -TbPairsB64 saat runtime).
     - Tulis C:\ID\idpw.txt & C:\ID\idpw.last_backup.txt via Native VBScript + vmrun (verifikasi baca balik!).
-    - Bersihkan flag error C:\Ssc\* & file .batch lama, lalu soft-restart KHUSUS VM TB (nogui, 0% sentuh VM JOB & GUI!).
+    - ANTI-LAYAR GELAP / ANTI-EXCLUSIVE-LOCK (v2.0):
+      Memakai IN-GUEST REBOOT (vmrun reset soft / shutdown /r) di dalam proses vmware-vmx.exe yang SAMA!
+      TIDAK PERNAH stop/hapus .lck/start nogui saat vmware.exe terbuka -> 0% thumbnail abu-abu/gelap,
+      0% error "Failed to get exclusive lock", 0% sentuh 32 VM JOB!
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -197,42 +200,19 @@ foreach ($item in $pairs) {
 }
 
 if (-not $NoRestart -and $swappedVms.Count -gt 0) {
-    Log ("[2/2] Soft-restart KHUSUS $($swappedVms.Count) VM TB (0% menyentuh 32 VM JOB & 0% sentuh GUI vmware.exe)...")
-    # Soft stop paralel
-    $sProcs = @()
+    Log ("[2/2] IN-GUEST REBOOT KHUSUS $($swappedVms.Count) VM TB (proses vmware-vmx.exe tetap hidup -> 0% layar gelap/exclusive lock, 0% sentuh VM JOB)...")
     foreach ($sv in $swappedVms) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $vmrun
-        $psi.Arguments = "-T ws stop `"$($sv.VmxPath)`" soft"
-        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-        $pr = [System.Diagnostics.Process]::Start($psi)
-        $sProcs += [PSCustomObject]@{ Sv = $sv; Proc = $pr }
-    }
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt 32000) {
-        if (-not ($sProcs | Where-Object { -not $_.Proc.HasExited })) { break }
-        Start-Sleep -Milliseconds 500
-    }
-    foreach ($sp in $sProcs) {
-        if (-not $sp.Proc.HasExited) {
-            try { $sp.Proc.Kill() } catch {}
-            Log "      [WARN] Soft-stop VM $($sp.Sv.Slot) lambat -> hard stop..."
-            $null = Invoke-Vmrun "-T ws stop `"$($sp.Sv.VmxPath)`" hard" 15000
+        # Prioritas 1: vmrun reset soft (reboot Windows di dalam proses vmware-vmx.exe yang SAMA -> MKS thumbnail tetap LIVE!)
+        $rr = Invoke-Vmrun "-T ws reset `"$($sv.VmxPath)`" soft" 30000
+        if ($rr.ExitCode -eq 0) {
+            Log "      [REBOOT OK] VM $($sv.Slot) ($($sv.NewId)) -> in-guest reset soft sukses (thumbnail tetap live!)"
+        } else {
+            # Fallback aman: perintah reboot langsung di dalam guest Windows (tetap di proses vmware-vmx.exe yang SAMA!)
+            Log "      [FALLBACK] reset soft EC=$($rr.ExitCode) -> kirim shutdown /r /t 1 /f ke dalam guest VM $($sv.Slot)..."
+            $rg = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($sv.VmxPath)`" `"C:\Windows\System32\shutdown.exe`" /r /t 1 /f" 20000
+            Log "      [REBOOT GUEST] VM $($sv.Slot) ($($sv.NewId)) -> EC=$($rg.ExitCode) $($rg.Output)"
         }
-        try { $sp.Proc.Dispose() } catch {}
-    }
-    Start-Sleep -Seconds 3
-
-    # Start kembali khusus 4 VM TB pakai nogui (aman Small Thumbnails & inventory.vmls!)
-    foreach ($sv in $swappedVms) {
-        $vd = Split-Path -Parent $sv.VmxPath
-        foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
-            try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
-        }
-        $rs = Invoke-Vmrun "-T ws start `"$($sv.VmxPath)`" nogui" 120000
-        Log "      [START] VM $($sv.Slot) ($($sv.NewId)) -> EC=$($rs.ExitCode) $($rs.Output)"
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 2
     }
 }
 

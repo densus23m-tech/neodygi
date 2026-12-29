@@ -19,6 +19,7 @@ param(
     [switch]$FixViewOnly,
     [switch]$StartVms,
     [switch]$TopUpMissingOnly,
+    [string]$ReattachSlots = "",
     [switch]$DryRun
 )
 
@@ -170,7 +171,185 @@ if ($oldSum) {
     Log "      Inventory SEBELUM: Size=$($oldSum.Size)B | BOM=$($oldSum.HasBom) | Folders=[$oldF] | InFolder=$($oldSum.InFolderVMs) | Root=$($oldSum.RootVMs) | Invalid=$($oldSum.Invalid)"
 }
 
+# MODE BEDAH -ReattachSlots "9,18,27,36":
+# Pulihkan VM yang thumbnailnya gelap/abu-abu ("Failed to get exclusive lock") TANPA menyentuh VM JOB lain!
+# Alur 100% aman:
+#   1) Soft-stop KHUSUS slot VM yang detached (0% sentuh VM sehat lain!)
+#   2) Tutup GUI vmware.exe -> bersihkan dead GUI lock (0% sentuh lock VM sehat!) + lock sisa slot yg mati
+#   3) Reset preferences.ini -> OPEN_VM_V85.ps1 -FixViewOnly (attach ulang VM hidup + buka tab baru bersih untuk slot mati)
+#   4) Start KHUSUS slot mati via vmrun start nogui (120s, TANPA hapus .lck!) -> thumbnail 100% LIVE & 0% exclusive lock!
+if (-not [string]::IsNullOrWhiteSpace($ReattachSlots)) {
+    $vmrun = @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe"
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $vmrun) { Log "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
+
+    $wantSlots = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($tok in ($ReattachSlots -split '[,;\s]+')) {
+        $n = 0
+        if ([int]::TryParse($tok.Trim(), [ref]$n) -and $n -gt 0) { $null = $wantSlots.Add($n) }
+    }
+    if ($wantSlots.Count -eq 0) { Log "[ERROR] -ReattachSlots kosong/tidak valid!"; exit 1 }
+
+    # Petakan semua VM dari inventory.vmls berdasarkan nomor slot (file/dir/displayName)
+    $slotToVmx = @{}
+    if (Test-Path -LiteralPath $invPath) {
+        $rawI = [System.IO.File]::ReadAllText($invPath, $ansiEnc)
+        $ent = @{}
+        foreach ($ln in ($rawI -split "`r?`n")) {
+            if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+                if (-not $ent.ContainsKey($Matches[1])) { $ent[$Matches[1]] = @{} }
+                $ent[$Matches[1]][$Matches[2]] = $Matches[3]
+            }
+        }
+        foreach ($p in $ent.Values) {
+            $cp = [string]$p["config"]
+            if ($cp -and $cp -like "*.vmx" -and (Test-Path -LiteralPath $cp)) {
+                $fp = [System.IO.Path]::GetFullPath($cp)
+                $bn = [System.IO.Path]::GetFileNameWithoutExtension($fp)
+                $dn = Split-Path -Leaf (Split-Path -Parent $fp)
+                $disp = [string]$p["DisplayName"]
+                $sl = Get-VmSlotNumber -displayName $disp -vmxBaseName $bn -dirName $dn
+                if ($sl -gt 0 -and (-not $slotToVmx.ContainsKey($sl))) { $slotToVmx[$sl] = $fp }
+            }
+        }
+    }
+
+    $targetVmxList = @()
+    foreach ($s in ($wantSlots | Sort-Object)) {
+        if ($slotToVmx.ContainsKey($s)) { $targetVmxList += [PSCustomObject]@{ Slot = $s; Path = $slotToVmx[$s] } }
+        else { Log "[WARN] Slot $s tidak ditemukan di inventory.vmls!" }
+    }
+    if ($targetVmxList.Count -eq 0) { Log "[ERROR] Tidak ada VM cocok untuk -ReattachSlots $ReattachSlots"; exit 1 }
+
+    Log "=========================================================================="
+    Log ("  REATTACH DETACHED VMS v1.2 | Target=$($targetVmxList.Count) VM ($ReattachSlots) | Hidup Awal=$vmxBefore")
+    Log "=========================================================================="
+
+    # 1) Soft-stop KHUSUS VM detached yang sedang berjalan
+    $toStop = @($targetVmxList | Where-Object { $runningVmxSet.Contains($_.Path) })
+    if ($toStop.Count -gt 0) {
+        Log "[1/4] Soft-stop KHUSUS $($toStop.Count) VM detached (0% menyentuh $($vmxBefore - $toStop.Count) VM sehat lain)..."
+        $sProcs = @()
+        foreach ($tv in $toStop) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws stop `"$($tv.Path)`" soft"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $pr = [System.Diagnostics.Process]::Start($psi)
+            $sProcs += [PSCustomObject]@{ Tv = $tv; Proc = $pr }
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 32000) {
+            if (-not ($sProcs | Where-Object { -not $_.Proc.HasExited })) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        foreach ($sp in $sProcs) {
+            if (-not $sp.Proc.HasExited) {
+                try { $sp.Proc.Kill() } catch {}
+                Log "      [WARN] Soft-stop slot $($sp.Tv.Slot) lambat -> hard stop..."
+                $psiH = New-Object System.Diagnostics.ProcessStartInfo
+                $psiH.FileName = $vmrun; $psiH.Arguments = "-T ws stop `"$($sp.Tv.Path)`" hard"
+                $psiH.UseShellExecute = $false; $psiH.CreateNoWindow = $true
+                $ph = [System.Diagnostics.Process]::Start($psiH); $null = $ph.WaitForExit(15000); $ph.Dispose()
+            }
+            try { $sp.Proc.Dispose() } catch {}
+        }
+        Start-Sleep -Seconds 3
+    }
+
+    # 2) Tutup GUI vmware.exe saja (0% mematikan VM sehat!) + bersihkan dead GUI lock & lock sisa slot mati
+    $aliveNow = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    Log "[2/4] Menutup GUI vmware.exe saja (VM sehat tetap hidup=$aliveNow) & membersihkan lock yatim..."
+    Get-Process -Name "vmware", "vmware-tray" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    # Refresh daftar running pasca stop
+    $stillRunSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue)) {
+        $m = [regex]::Match([string]$p.CommandLine, '"?([A-Za-z]:\\[^"\r\n]+?\.vmx)"?', 'IgnoreCase')
+        if ($m.Success) { try { $null = $stillRunSet.Add([System.IO.Path]::GetFullPath($m.Groups[1].Value)) } catch {} }
+    }
+    $cleanedGui = 0
+    foreach ($rv in $stillRunSet) {
+        $rc = Clear-DeadVmwareGuiLock "$rv.lck"
+        if ($rc -eq "cleaned_dir" -or $rc -eq "cleaned_files") { $cleanedGui++ }
+    }
+    foreach ($tv in $targetVmxList) {
+        if (-not $stillRunSet.Contains($tv.Path)) {
+            $vd = Split-Path -Parent $tv.Path
+            foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
+                try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
+            }
+        }
+    }
+    Log "      VM sehat tetap hidup=$($stillRunSet.Count) | Dead GUI locks dibersihkan=$cleanedGui"
+
+    # Reset preferences.ini agar tidak memulihkan state error/popup tab lama
+    try {
+        $kept = New-Object 'System.Collections.Generic.List[string]'
+        if (Test-Path -LiteralPath $prefPath) {
+            foreach ($raw in [System.IO.File]::ReadAllLines($prefPath, $ansiEnc)) {
+                $t = $raw.Trim()
+                if ($t -match '^(pref\.ws\.session\.|pref\.ws\.openedObj|pref\.openedObj|pref\.autoFit\s*=)') { continue }
+                $kept.Add($raw)
+            }
+        } else { $kept.Add('.encoding = "windows-1252"') }
+        $kept.Add('pref.autoFit = "FALSE"')
+        $kept.Add('pref.ws.session.window.count = "1"')
+        $kept.Add('pref.ws.session.window0.tab.count = "0"')
+        $kept.Add('pref.ws.session.window0.sidebar = "TRUE"')
+        $kept.Add('pref.ws.session.window0.sidebar.width = "220"')
+        $kept.Add('pref.ws.session.window0.statusBar = "TRUE"')
+        $kept.Add('pref.ws.session.window0.tabs = "TRUE"')
+        $kept.Add('pref.ws.session.window0.thumbnailBar = "FALSE"')
+        $tmpP = "$prefPath.new_tmp"
+        [System.IO.File]::WriteAllLines($tmpP, $kept.ToArray(), $ansiEnc)
+        [System.IO.File]::Copy($tmpP, $prefPath, $true)
+        [System.IO.File]::Delete($tmpP)
+    } catch {}
+
+    # 3) Buka ulang 2 jendela VMware + semua tab + Small Thumbnails (sebelum start 4 VM TB agar 100% ter-attach!)
+    $openVmScript = Join-Path $hostDir "OPEN_VM_V85.ps1"
+    if (Test-Path -LiteralPath $openVmScript) {
+        Log "[3/4] Menjalankan OPEN_VM_V85.ps1 -FixViewOnly (attach ulang VM sehat + pre-open tab bersih untuk $($targetVmxList.Count) VM TB)..."
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $openVmScript -FixViewOnly -NoPrompt
+        Log "      OPEN_VM_V85.ps1 -FixViewOnly selesai (Exit=$LASTEXITCODE)."
+    }
+    Start-Sleep -Seconds 3
+
+    # 4) Start KHUSUS VM TB dengan nogui (120s timeout, TANPA sentuh/hapus .lck milik vmware.exe!)
+    Log "[4/4] Menyalakan $($targetVmxList.Count) VM TB yang sudah ter-attach tab-nya (nogui, 120s timeout, 0% hapus .lck)..."
+    foreach ($tv in $targetVmxList) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws start `"$($tv.Path)`" nogui"
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $tO = $pr.StandardOutput.ReadToEndAsync(); $tE = $pr.StandardError.ReadToEndAsync()
+        $doneP = $pr.WaitForExit(120000)
+        if (-not $doneP) { try { $pr.Kill() } catch {} }
+        $outTxt = if ($doneP) { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } else { "TIMEOUT_120s" }
+        $ecVal = if ($doneP) { $pr.ExitCode } else { -99 }
+        Log "      [START ATTACHED] Slot $($tv.Slot) -> Exit=$ecVal $outTxt"
+        try { $pr.Dispose() } catch {}
+        Start-Sleep -Seconds 5
+    }
+
+    Start-Sleep -Seconds 8
+    $finalVmxCnt = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    $finalGuiCnt = @(Get-Process -Name "vmware" -EA SilentlyContinue).Count
+    Log "=========================================================================="
+    Log ("  [REATTACH SELESAI] vmware-vmx.exe=$finalVmxCnt | vmware.exe=$finalGuiCnt (0% restart VM sehat!)")
+    Log "=========================================================================="
+    exit 0
+}
+
 # MODE CEPAT -TopUpMissingOnly: 0% sentuh GUI / VM hidup! Hanya nyalakan VM dalam folder inventory.vmls yang mati (nogui)!
+# PENTING (v1.2): JANGAN PERNAH hapus *.vmx.lck saat vmware.exe sedang berjalan (merusak tab ownership -> layar gelap/exclusive lock!).
 if ($TopUpMissingOnly) {
     $vmrun = @(
         "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
@@ -212,7 +391,13 @@ if ($TopUpMissingOnly) {
     foreach ($m in $missing) {
         Log ("  -> Menyalakan VM mati: $($m.Name) ($($m.Path)) [nogui]...")
         $vd = Split-Path -Parent $m.Path
+        $guiAlive = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
         foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
+            # JANGAN PERNAH hapus *.vmx.lck milik vmware.exe yang masih berjalan -> memicu "Failed to get exclusive lock" & thumbnail gelap!
+            if ($guiAlive -and $lf.Name -match '(?i)\.vmx\.lck$') {
+                $null = Clear-DeadVmwareGuiLock $lf.FullName
+                continue
+            }
             try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
         }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
