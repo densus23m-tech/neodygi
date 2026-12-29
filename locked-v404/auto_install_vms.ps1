@@ -832,8 +832,21 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
 
 # 5. Nyalakan semua VM bertahap per Room (9 VM) / Masmed (6 VM) supaya langsung GB mulus tanpa SSD 100%!
 Write-Host "[5/5] Menyalakan $($vms.Count) VM bertahap ($($waveCfg.ModeLabel)) untuk mulai GB normal..." -ForegroundColor Yellow
+$rpScriptAi = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("rp_gui_ai_" + (Get-Date -Format "HHmmss") + ".ps1")
+try {
+    $wcRpA = New-Object System.Net.WebClient
+    $wcRpA.Headers.Add("User-Agent", "PB-Command-Center/AutoInstallRulePaten")
+    try { $wcRpA.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1", $rpScriptAi) } finally { $wcRpA.Dispose() }
+} catch {}
+if (Test-Path -LiteralPath $rpScriptAi) {
+    try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptAi -Phase PreStart } catch {}
+}
 $r2 = Start-VmsStagedAntiSsd -VmrunExe $vmrun -VmxList $vms -WaveSize $waveCfg.WaveSize -WaveDelaySec $waveCfg.WaveDelaySec -StaggerMs $waveCfg.StaggerMs -ModeLabel $waveCfg.ModeLabel
 Write-Host "      [OK] Penyalaan tahap 2 selesai: $($r2.Ok)/$($vms.Count) VM (gagal=$($r2.Fail))" -ForegroundColor Green
+if (Test-Path -LiteralPath $rpScriptAi) {
+    try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptAi -Phase PostStart -TimeoutSec 240 } catch {}
+    try { Remove-Item -LiteralPath $rpScriptAi -Force -EA SilentlyContinue } catch {}
+}
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green

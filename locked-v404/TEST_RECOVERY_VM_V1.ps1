@@ -427,8 +427,18 @@ public static class SmartVmRecoveryV1
         {
             string d = Path.GetDirectoryName(vmxPath);
             if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) return 0;
-            foreach (string ld in Directory.GetDirectories(d, "*.lck")) { try { Directory.Delete(ld, true); removed++; } catch { } }
-            foreach (string lf in Directory.GetFiles(d, "*.lck")) { try { File.Delete(lf); removed++; } catch { } }
+            // RULE PATEN ANTI-BLACKSCREEN: DILARANG menghapus *.vmx.lck saat GUI vmware.exe sedang terbuka!
+            bool guiOpen = Process.GetProcessesByName("vmware").Length > 0;
+            foreach (string ld in Directory.GetDirectories(d, "*.lck"))
+            {
+                if (guiOpen && ld.EndsWith(".vmx.lck", StringComparison.OrdinalIgnoreCase)) continue;
+                try { Directory.Delete(ld, true); removed++; } catch { }
+            }
+            foreach (string lf in Directory.GetFiles(d, "*.lck"))
+            {
+                if (guiOpen && lf.EndsWith(".vmx.lck", StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(lf); removed++; } catch { }
+            }
         }
         catch { }
         return removed;
@@ -824,4 +834,17 @@ if ($Watch) {
     }
 } else {
     ([type]$recTypeName)::RunPass([bool]$DryRun, [bool]$AuditHistoricalLogs, $Folders, $MaxFolders, $TargetVm, $MaxRetriesPerHour, $MaxRamPct, $MaxRedoLogs, $DelaySec, $RoomDelaySec, [bool]$NoPrompt)
+    if (-not $DryRun) {
+        # RULE PATEN GUI WAJIB MUNCUL: pastikan GUI vmware.exe terbuka & live setelah recovery!
+        $rpRec = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("rp_gui_rec_" + (Get-Date -Format "HHmmss") + ".ps1")
+        try {
+            $wcRec = New-Object System.Net.WebClient
+            $wcRec.Headers.Add("User-Agent", "PB-Command-Center/RecoveryRulePaten")
+            try { $wcRec.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1", $rpRec) } finally { $wcRec.Dispose() }
+            if (Test-Path -LiteralPath $rpRec) {
+                & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpRec -Phase PostStart -TimeoutSec 240
+                Remove-Item -LiteralPath $rpRec -Force -EA SilentlyContinue
+            }
+        } catch {}
+    }
 }

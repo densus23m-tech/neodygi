@@ -1788,64 +1788,19 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         }
     }
 
-    # Phase C — RULE PATEN GUI LIVE THUMBNAIL GUARD:
-    # Pastikan GUI vmware.exe WAJIB terbuka & semua VM yang menyala terlihat LIVE di Small Thumbnails (TIDAK PERNAH black screen / headless)!
-    $guiOpenFinal = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
-    $needPostGuiAttach = (-not $sopGuiReady) -or (-not $guiOpenFinal)
-    if ($needPostGuiAttach) {
-        Write-Output "      [RULE PATEN GUI LIVE] GUI Workstation belum siap (sopGuiReady=$sopGuiReady, guiOpen=$guiOpenFinal) -> jalankan FixViewOnly (0 VM restart) agar semua VM tampil LIVE..."
-        if (-not $sopScriptPath) {
-            $localSopC = Join-Path $hostDir "OPEN_VM_V85.ps1"
-            if (Test-Path -LiteralPath $localSopC) { $sopScriptPath = $localSopC }
+    # Phase C — 1 ATURAN PATEN TUNGGAL GUI WAJIB MUNCUL LIVE (Verifikasi live vmware.exe + .vmx.lck PID ownership -> auto-heal black screen / detached 0 VM restart!):
+    try {
+        $rpUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1"
+        $rpFile = Join-Path $tmpWork "ENFORCE_GUI_LIVE_RULE_PATEN.ps1"
+        $wcRp = New-Object System.Net.WebClient
+        $wcRp.Headers.Add("User-Agent", "PB-Command-Center/RestoreRulePaten")
+        try { $wcRp.DownloadFile($rpUrl, $rpFile) } finally { $wcRp.Dispose() }
+        if (Test-Path -LiteralPath $rpFile) {
+            $forceFv = if (-not $sopGuiReady) { 1 } else { 0 }
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpFile -Phase PostStart -ForceFixView $forceFv -TimeoutSec 240
         }
-        if ($sopScriptPath -and (Test-Path -LiteralPath $sopScriptPath)) {
-            try {
-                $curSessC = try { (Get-Process -Id $PID).SessionId } catch { 1 }
-                if ($curSessC -eq 0) {
-                    $activeUserC = ""
-                    try {
-                        foreach ($exp in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -EA SilentlyContinue)) {
-                            $own = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -EA SilentlyContinue
-                            if ($own -and $own.User) {
-                                $activeUserC = if ($own.Domain) { "$($own.Domain)\$($own.User)" } else { [string]$own.User }
-                                break
-                            }
-                        }
-                    } catch {}
-                    if ($activeUserC) {
-                        $fvFlag = Join-Path $tmpWork "fv_done.flag"
-                        $fvWrap = Join-Path $tmpWork "run_fv_s1.ps1"
-                        [System.IO.File]::WriteAllText($fvWrap, "& `"$sopScriptPath`" -FixViewOnly -NoPrompt`r`nSet-Content -LiteralPath `"$fvFlag`" -Value `"OK`" -Encoding UTF8 -Force", [System.Text.Encoding]::UTF8)
-                        $tnC = "PB_Restore_FixView_Temp"
-                        try { Unregister-ScheduledTask -TaskName $tnC -Confirm:$false -EA SilentlyContinue } catch {}
-                        $actC = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$fvWrap`""
-                        $princC = New-ScheduledTaskPrincipal -UserId $activeUserC -LogonType Interactive -RunLevel Highest
-                        $settC = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
-                        Register-ScheduledTask -TaskName $tnC -Action $actC -Principal $princC -Settings $settC -Force | Out-Null
-                        Start-ScheduledTask -TaskName $tnC
-                        $swC = [System.Diagnostics.Stopwatch]::StartNew()
-                        while ($swC.Elapsed.TotalSeconds -lt 180) {
-                            if (Test-Path -LiteralPath $fvFlag) { break }
-                            Start-Sleep -Seconds 2
-                        }
-                        try { Unregister-ScheduledTask -TaskName $tnC -Confirm:$false -EA SilentlyContinue } catch {}
-                        Write-Output "      [RULE PATEN GUI LIVE OK] FixViewOnly Session 1 selesai dalam $([int]$swC.Elapsed.TotalSeconds)s."
-                    }
-                } else {
-                    $psiFv = New-Object System.Diagnostics.ProcessStartInfo
-                    $psiFv.FileName = "powershell.exe"
-                    $psiFv.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sopScriptPath`" -FixViewOnly -NoPrompt"
-                    $psiFv.UseShellExecute = $false; $psiFv.CreateNoWindow = $true
-                    $pFv = [System.Diagnostics.Process]::Start($psiFv)
-                    $exFv = $pFv.WaitForExit(180000)
-                    if (-not $exFv) { try { $pFv.Kill() } catch {} }
-                    try { $pFv.Dispose() } catch {}
-                    Write-Output "      [RULE PATEN GUI LIVE OK] FixViewOnly selesai (Exited=$exFv)."
-                }
-            } catch {
-                Write-Output "      [RULE PATEN GUI WARN] FixViewOnly gagal: $($_.Exception.Message)"
-            }
-        }
+    } catch {
+        Write-Output "      [RULE PATEN GUI WARN] Fallback cek GUI: $($_.Exception.Message)"
     }
 } else {
     Write-Output "[5/5] Restart VM dilewati (sesuai pilihan — rename displayName butuh VM mati/restart agar tidak ditimpa balik oleh VMware)."

@@ -12,7 +12,7 @@ param(
     [string]$HubSecret = "",
     [string]$PbUpdaterUrl = "",
     [string]$CheckVerUrl = "",
-    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
@@ -40,8 +40,10 @@ function Force-KillAndCleanSingleVmx([string]$VmxPath) {
         }
         Start-Sleep -Milliseconds 1000
         $vDir = Split-Path -Parent $VmxPath
+        $guiAlivePb = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
         if ($vDir -and (Test-Path -LiteralPath $vDir)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                if ($guiAlivePb -and $f.Name -match '(?i)\.vmx\.lck$') { continue }
                 try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -EA SilentlyContinue } catch {}
             }
         }
@@ -175,7 +177,17 @@ if ($RestartVms -eq 1 -and $updOk) {
         $wc3.DownloadFile($OpenVmUrl, $ovmScript)
         $wc3.Dispose()
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ovmScript -NoPrompt -TriggerReason "MT_PB"
-        Write-Output "      [OPEN-VM v9.0] Selesai (Exit=$LASTEXITCODE)"
+        Write-Output "      [OPEN-VM v9.3] Selesai (Exit=$LASTEXITCODE)"
+        # RULE PATEN GUI WAJIB MUNCUL: verifikasi live GUI pasca Update PB!
+        $rpPb = Join-Path $tmpDir "ENFORCE_GUI_LIVE_RULE_PATEN.ps1"
+        try {
+            $wcRpP = New-Object System.Net.WebClient
+            $wcRpP.Headers.Add("User-Agent", "PB-Command-Center/UpdatePbRulePaten")
+            try { $wcRpP.DownloadFile("https://raw.githubusercontent.com/densus23m-tech/neodygi/c86c782e24591cf86c3d4dfef42a2339da73d81e/locked-v404/ENFORCE_GUI_LIVE_RULE_PATEN.ps1", $rpPb) } finally { $wcRpP.Dispose() }
+            if (Test-Path -LiteralPath $rpPb) {
+                & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rpPb -Phase PostStart -TimeoutSec 240
+            }
+        } catch {}
     } catch {
         Write-Output "      [ERROR] Gagal menjalankan Open VM v9.0: $($_.Exception.Message)"
     }
