@@ -1198,8 +1198,10 @@ function Stop-VmxBatchCleanSafe([string[]]$VmxPaths, [int]$SoftTimeoutMs = 32000
                     }
                 }
                 $vd = Split-Path -Parent $sj.Vmx
+                $guiAliveStop = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
                 if ($vd -and (Test-Path -LiteralPath $vd)) {
                     foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                        if ($guiAliveStop -and $lf.Name -match '(?i)\.vmx\.lck$') { continue }
                         Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
                     }
                 }

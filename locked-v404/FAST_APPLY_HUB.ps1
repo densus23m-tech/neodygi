@@ -194,8 +194,10 @@ function Force-KillAndCleanSingleVmx([string]$VmxPath) {
         }
         Start-Sleep -Milliseconds 1200
         $vDir = Split-Path -Parent $VmxPath
+        $guiAliveFk = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
         if ($vDir -and (Test-Path -LiteralPath $vDir)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' -or ($_.Name -match '(?i)\.vmem$' -and $_.Name -notmatch '(?i)snapshot') })) {
+                if ($guiAliveFk -and $f.Name -match '(?i)\.vmx\.lck$') { continue }
                 try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -EA SilentlyContinue } catch {}
             }
         }
@@ -397,8 +399,10 @@ function Clear-DeadVmxLocksOnly([string]$VmxPath) {
     if (Test-VmxIsAlive $VmxPath) { return }
     try {
         $vDir = Split-Path -Parent $VmxPath
+        $guiAliveCl = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
         if ($vDir -and (Test-Path -LiteralPath $vDir)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                if ($guiAliveCl -and $f.Name -match '(?i)\.vmx\.lck$') { continue }
                 try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -EA SilentlyContinue } catch {}
             }
         }
