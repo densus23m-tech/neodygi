@@ -19,6 +19,7 @@ param(
     [int]$WaitInstallSec = 120,
     [string]$PreferredSourceSubpath = "",
     [switch]$ArchiveWrongMacroIfAllFixed,
+    [switch]$IncludeAllInventoryVms,
     [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19c803e948f351e25c5e38adfb3641c4cbdbbb8c/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
@@ -378,7 +379,23 @@ function Start-VmsStaged([string]$VmrunExe, [string[]]$VmxList, [int]$WaveSize =
 $vmrun = Resolve-Vmrun
 if (-not $vmrun) { Log "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
 
-# Kumpulkan semua VM aktif (atau dari inventory.vmls jika sedang mati)
+# Hentikan proses installer lain (mis. auto_install_vms.ps1 lokal yang sempat macet) agar tidak bentrok vmrun / swap .mcr!
+try {
+    foreach ($ps in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -EA SilentlyContinue)) {
+        if ([int]$ps.ProcessId -eq $PID) { continue }
+        $cl = [string]$ps.CommandLine
+        if ($cl -match '(?i)auto_install_vms\.ps1|2_KLIK_INSTALL_VM|FIX_VM_MCR_PATH|hub_repo_.*\.ps1') {
+            Log "[PRE-CLEAN] Menghentikan proses installer lama PID=$($ps.ProcessId) agar tidak bentrok..."
+            try { Stop-Process -Id ([int]$ps.ProcessId) -Force -EA SilentlyContinue } catch {}
+        }
+    }
+    foreach ($vr in @(Get-Process -Name "vmrun" -EA SilentlyContinue)) {
+        try { Stop-Process -Id $vr.Id -Force -EA SilentlyContinue } catch {}
+    }
+    Start-Sleep -Milliseconds 1200
+} catch {}
+
+# Kumpulkan semua VM aktif (atau gabungkan dengan inventory.vmls jika sedang mati / -IncludeAllInventoryVms)
 $vmxSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $vms = @()
 foreach ($line in (& $vmrun -T ws list 2>&1)) {
@@ -393,7 +410,7 @@ try {
         }
     }
 } catch {}
-if ($vms.Count -eq 0) {
+if ($vms.Count -eq 0 -or $IncludeAllInventoryVms) {
     $invPath = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "VMware\inventory.vmls"
     if (Test-Path -LiteralPath $invPath) {
         foreach ($ln in [System.IO.File]::ReadAllLines($invPath, [System.Text.Encoding]::Default)) {
@@ -428,7 +445,7 @@ foreach ($d in @($rootDir, $hostDir, $vmDir, $pongsDir, $fixLogsDir)) {
 }
 
 Log "========================================================================"
-Log "  AUTO-FIX PATH JITBIT STARTUP + INSTALL VMQUEUEAGENT v1.3 ($env:COMPUTERNAME)"
+Log "  AUTO-FIX PATH JITBIT STARTUP + INSTALL VMQUEUEAGENT v1.5 ($env:COMPUTERNAME)"
 Log "========================================================================"
 Log "Total VM target : $($vms.Count) VM"
 Log "Documents Host  : $docsDir"
@@ -447,18 +464,22 @@ try {
 
 # 2. Pastikan Master .mcr asli utuh di Documents\_Single X-Code AIO.mcr & aman di Permanent Vault!
 $masterSourcePath = $realMacro
+$bakInstallMacro = Join-Path $docsDir "_Single X-Code AIO.mcr.BACKUP_INSTALL"
 if (-not (Test-IsRealGbMacro $realMacro)) {
     $chosenSrc = ""
     if ($PreferredSourceSubpath) {
         $prefFull = if ([System.IO.Path]::IsPathRooted($PreferredSourceSubpath)) { $PreferredSourceSubpath } else { Join-Path $docsDir $PreferredSourceSubpath }
         if (Test-IsRealGbMacro $prefFull) { $chosenSrc = $prefFull }
     }
-    if (-not $chosenSrc) {
-        $macroSub = Join-Path $docsDir "MACRO\_Single X-Code AIO.mcr"
-        if (Test-IsRealGbMacro $macroSub) { $chosenSrc = $macroSub }
+    if (-not $chosenSrc -and (Test-IsRealGbMacro $bakInstallMacro)) {
+        $chosenSrc = $bakInstallMacro
     }
     if (-not $chosenSrc -and (Test-IsRealGbMacro $vaultMacro)) {
         $chosenSrc = $vaultMacro
+    }
+    if (-not $chosenSrc) {
+        $macroSub = Join-Path $docsDir "MACRO\_Single X-Code AIO.mcr"
+        if (Test-IsRealGbMacro $macroSub) { $chosenSrc = $macroSub }
     }
     if (-not $chosenSrc) {
         $bestSub = @($wrongMacros | Where-Object { Test-IsRealGbMacro $_ } | Sort-Object { (Get-Item -LiteralPath $_).Length } -Descending | Select-Object -First 1)
@@ -475,6 +496,7 @@ if (-not (Test-IsRealGbMacro $realMacro)) {
 }
 [System.IO.File]::WriteAllBytes($vaultMacro, (Read-AllBytesShared $realMacro))
 [System.IO.File]::WriteAllBytes($bakMacro, (Read-AllBytesShared $realMacro))
+if (Test-Path -LiteralPath $bakInstallMacro) { Safe-DeleteFile $bakInstallMacro }
 $origSize = (Get-Item -LiteralPath $realMacro).Length
 $origSha  = (Get-FileHash -LiteralPath $realMacro -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 16)
 $headLines = @(Get-Content -LiteralPath $realMacro -TotalCount 10 -EA SilentlyContinue)
