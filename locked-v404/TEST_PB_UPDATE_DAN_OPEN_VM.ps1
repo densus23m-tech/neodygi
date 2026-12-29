@@ -29,7 +29,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6"
+$V83_COMMIT = "ea7284c826311ed462f8c645c6700f873b6fa11b"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -1298,11 +1298,21 @@ public static class PbLauncherAutoUpdaterV2
 }
 '@
 
-Add-Type -TypeDefinition $csPbUpdater -ReferencedAssemblies @("System.Drawing", "WindowsBase", $uiaClient, $uiaTypes)
+$pbSha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $pbTag = ([BitConverter]::ToString($pbSha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($csPbUpdater))) -replace '-', '').Substring(0, 10)
+} finally {
+    $pbSha.Dispose()
+}
+$pbUpdaterTypeName = "PbLauncherAutoUpdaterV2_$pbTag"
+if (-not ($pbUpdaterTypeName -as [type])) {
+    $csPbVersioned = $csPbUpdater.Replace("public static class PbLauncherAutoUpdaterV2", "public static class $pbUpdaterTypeName")
+    Add-Type -TypeDefinition $csPbVersioned -ReferencedAssemblies @("System.Drawing", "WindowsBase", $uiaClient, $uiaTypes)
+}
 
 # 1. Deteksi PB Launcher + GameDir
-$resolvedLauncher = [PbLauncherAutoUpdaterV2]::ResolveLauncherPath($LauncherPath)
-$resolvedGameDir  = if ($resolvedLauncher) { [PbLauncherAutoUpdaterV2]::ResolvePbGameDir($resolvedLauncher) } else { "" }
+$resolvedLauncher = ([type]$pbUpdaterTypeName)::ResolveLauncherPath($LauncherPath)
+$resolvedGameDir  = if ($resolvedLauncher) { ([type]$pbUpdaterTypeName)::ResolvePbGameDir($resolvedLauncher) } else { "" }
 
 $vmrun = @(
     "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
@@ -1384,7 +1394,7 @@ if (-not $SkipPbUpdate) {
         while ($true) {
             Write-Host ""
             Write-Host "================ [TAHAP 1/2: CEK / UPDATE PB LAUNCHER v2.2 (Sesi #$mtRound)] ================" -ForegroundColor Cyan
-            $pbOk = [PbLauncherAutoUpdaterV2]::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $StuckTimeoutSec, $MaxPatchMinutes)
+            $pbOk = ([type]$pbUpdaterTypeName)::RunAutoUpdate($resolvedLauncher, $resolvedGameDir, $MaxRetry, $RetryWaitSec, $StuckTimeoutSec, $MaxPatchMinutes)
             if ($pbOk) { break }
             if ($NoMtWaitLoop -or $UpdatePbOnly -or $ForceOpenVm -or (Get-Date) -ge $mtDeadline) { break }
 
