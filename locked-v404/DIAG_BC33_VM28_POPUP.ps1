@@ -1,21 +1,25 @@
 $ErrorActionPreference = "Continue"
 $vmrun = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
-$vmxProcs = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)
-$byName = @{}
-foreach ($p in $vmxProcs) {
-    if ($p.CommandLine -match '"([^"]+\.vmx)"') {
-        $vf = $matches[1]; $byName[[System.IO.Path]::GetFileNameWithoutExtension($vf)] = $vf
-    }
+function Run-VmrunSafe([string]$argsStr, [int]$timeoutMs = 12000) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $vmrun; $psi.Arguments = $argsStr
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync(); $errTask = $proc.StandardError.ReadToEndAsync()
+    $exited = $proc.WaitForExit($timeoutMs)
+    if (-not $exited) { try { $proc.Kill() } catch {} }
+    $outStr = if ($exited) { ($outTask.GetAwaiter().GetResult() + " " + $errTask.GetAwaiter().GetResult()).Trim() } else { "TIMEOUT" }
+    try { $proc.Dispose() } catch {}
+    return $outStr
 }
-$vmx28 = $byName["VM 28"]
-$vmx1  = $byName["VM 1"]
-Write-Host "VM 28 path = $vmx28"
-Write-Host "VM 1  path = $vmx1"
+
+$vmx28 = "C:\Users\Administrator\Documents\Virtual Machines\VM 28\VM 28.vmx"
+$vmx1  = "C:\Users\Administrator\Documents\Virtual Machines\VM 1\VM 1.vmx"
 
 $tmp = Join-Path $env:TEMP ("vm28_diff_" + (Get-Date -Format "HHmmss"))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
-# Small C# window text dumper (compiles with built-in Win7 .NET csc.exe or we compile on host as .NET 4.0 x86 exe and copy to guest!)
 $csPath = Join-Path $tmp "wtxt.cs"
 $exePath = Join-Path $tmp "wtxt.exe"
 @'
@@ -55,7 +59,6 @@ class P {
 
 $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 & $csc /nologo /target:exe /out:$exePath $csPath 2>&1 | Out-Null
-Write-Host "Built wtxt.exe: $(Test-Path $exePath)"
 
 $bat = Join-Path $tmp "chk.bat"
 $batLines = @(
@@ -69,9 +72,7 @@ $batLines = @(
     'dir /b "C:\Ssc" >> %O%',
     'echo === PROCS === >> %O%',
     'tasklist /FO CSV /NH >> %O%',
-    'echo === SHARED FOLDERS === >> %O%',
-    'net use >> %O%',
-    'if exist Z:\ (echo Z_OK >> %O%) else (echo Z_MISSING >> %O%)',
+    'echo === SHARED === >> %O%',
     'if exist "Z:\C\Zepetto\PointBlank ID\PointBlank.exe" (echo PB_Z_OK >> %O%) else (echo PB_Z_MISSING >> %O%)',
     'if exist "C:\Windows\Temp\wtxt.exe" C:\Windows\Temp\wtxt.exe',
     'echo === VISIBLE WINDOWS === >> %O%',
@@ -83,15 +84,11 @@ $batLines = @(
 foreach ($pair in @(@("VM 28", $vmx28), @("VM 1", $vmx1))) {
     $vn = $pair[0]; $vf = $pair[1]
     Write-Host "`n================ $vn ================"
-    if (Test-Path $exePath) {
-        & $vmrun -T ws -gu Administrator -gp "" copyFileFromHostToGuest "$vf" "$exePath" "C:\Windows\Temp\wtxt.exe" 2>&1 | Out-Null
-    }
-    $r1 = (& $vmrun -T ws -gu Administrator -gp "" copyFileFromHostToGuest "$vf" "$bat" "C:\Windows\Temp\_chk.bat" 2>&1) -join " "
-    # Run interactive so wtxt.exe sees Session 1 desktop windows!
-    $r2 = (& $vmrun -T ws -gu Administrator -gp "" runProgramInGuest "$vf" -interactive "C:\Windows\System32\cmd.exe" /c "C:\Windows\Temp\_chk.bat" 2>&1) -join " "
-    Start-Sleep -Seconds 2
+    $null = Run-VmrunSafe "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vf`" `"$exePath`" `"C:\Windows\Temp\wtxt.exe`"" 10000
+    $r1 = Run-VmrunSafe "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vf`" `"$bat`" `"C:\Windows\Temp\_chk.bat`"" 10000
+    $r2 = Run-VmrunSafe "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vf`" -interactive `"C:\Windows\System32\cmd.exe`" /c `"C:\Windows\Temp\_chk.bat`"" 15000
     $out = Join-Path $tmp "$($vn -replace ' ','_')_diff.txt"
-    $r3 = (& $vmrun -T ws -gu Administrator -gp "" copyFileFromGuestToHost "$vf" "C:\Windows\Temp\_vdiff.txt" "$out" 2>&1) -join " "
+    $r3 = Run-VmrunSafe "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vf`" `"C:\Windows\Temp\_vdiff.txt`" `"$out`"" 10000
     if (Test-Path $out) {
         Get-Content $out | Where-Object { $_ -notmatch 'svchost|csrss|lsass|services|smss|wininit|winlogon|System|Idle|conhost|dwm|taskhost|spoolsv|lsm|dllhost|WmiPrvSE|Search' } | ForEach-Object { Write-Host "  $_" }
     } else {
