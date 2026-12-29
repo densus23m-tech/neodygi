@@ -42,8 +42,8 @@ if (-not $isAdmin) {
 }
 
 # === PINNED COMMITS & VERIFIED SHA256 (0% menyentuh manifest armada!) ===
-$HOST_SHA  = "11ebd8175c1d938c269d45c8a89afa10599b9379a63406cf25a7bdb08070c02e"
-$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/34a79ba17319521e432381b9b76a3085dc5f2a10/locked-v404/HostSheetBridge_v4130.exe"
+$HOST_SHA  = "9d1b8df7a000e69996b3455b98dc59dbf6041ca2d7b6ba5c3ed16ee97f084261"
+$HOST_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19c803e948f351e25c5e38adfb3641c4cbdbbb8c/locked-v404/HostSheetBridge_v4134.exe"
 
 $SENS_SHA  = "95f7f97fd3b54c9cf88153fa5c63946d9e0ee1ced8a04629aef6d9794b5fa3ec"
 $SENS_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f80435dabb9651950a00c4a300de029b1edc88cc/locked-v404/lhm_sensors_v096.zip"
@@ -56,9 +56,9 @@ $WD_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/b375ec8a7
 $VM_SHA    = "8b9d04d091e942d23950e7e47829926b6baf26952e075db144c4e80e9afb5b22"
 $VM_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea230ea1def2559c6efffca397c3e14e9dca1790/locked-v404/VMQueueAgent_v3913.exe"
 
-$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1"
-$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/bb8700a0978af53fad82c105a3aa1f23699d1bf5/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f8d5911ffd0c8b9c97a46c6922fc8ece047f706e/locked-v404/TEST_RECOVERY_VM_V1.ps1"
+$OPEN_URL  = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_OPEN_VM_V8.ps1"
+$PB_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/1626468bbf47930ef47815b341018c5e7951fbf2/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
+$RECOV_URL = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_RECOVERY_VM_V1.ps1"
 
 $HELPER_BASE = "https://raw.githubusercontent.com/densus23m-tech/neodygi/2f2fa807776dceccb2a2f9ed69b6746ff7219644/locked-v404"
 
@@ -360,7 +360,7 @@ foreach ($ep in $exclPaths) {
 Write-Host "  [OK] Folder siap & Defender Exclusion terpasang." -ForegroundColor Green
 
 # === [2/6] Unduh / Verifikasi SHA256 ke Staging Folder SEBELUM matikan proses lama ===
-Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.25 + Watchdog v4.1.10 + VM v3.9.13)..." -ForegroundColor Yellow
+Write-Host "[2/6] Menyiapkan & verifikasi SHA256 (Host v4.1.34 + Watchdog v4.1.11 + VM v3.9.13)..." -ForegroundColor Yellow
 $stageDir = Join-Path $BOT_ROOT ("_stage_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
@@ -373,10 +373,10 @@ $stWd   = Join-Path $stageDir "VMwareWatchdog.exe"
 $stVm   = Join-Path $stageDir "VMQueueAgent.exe"
 
 if ($needHost) {
-    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4130.exe","HostSheetBridge_v4125.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
-    Write-Host "  [OK] HostSheetBridge v4.1.25 ($r, SHA256 valid)" -ForegroundColor Green
+    $r = Resolve-LocalOrDownload -LocalNames @("HostSheetBridge_v4134.exe","HostSheetBridge_v4130.exe","HostSheetBridge_v4125.exe","HostSheetBridge.exe") -Url $HOST_URL -DestPath $stHost -ExpectedSha $HOST_SHA
+    Write-Host "  [OK] HostSheetBridge v4.1.34 ($r, SHA256 valid)" -ForegroundColor Green
 } else {
-    Write-Host "  [OK] HostSheetBridge sudah v4.1.25" -ForegroundColor Green
+    Write-Host "  [OK] HostSheetBridge sudah v4.1.34" -ForegroundColor Green
 }
 
 # Pasang Sensor Suhu CPU/VGA (LibreHardwareMonitorLib v0.9.6 + Microsoft-signed PawnIO 2.2.0)
@@ -438,7 +438,7 @@ $helpers = @(
     @{ Names = @("TEST_PB_UPDATE_DAN_OPEN_VM.ps1"); Url = $PB_URL;                                Dest = (Join-Path $HOST_DIR "PB_UPDATE_OPEN_V31.ps1");           Online = $true  },
     @{ Names = @("TEST_RECOVERY_VM_V1.ps1");        Url = $RECOV_URL;                             Dest = (Join-Path $HOST_DIR "RECOVERY_VM_V1.ps1");               Online = $true  },
     @{ Names = @("FORCE_STOP_CLEAN_VMS.ps1");       Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/9dac367d72021a36b145c0cca09207254899d82e/locked-v404/FORCE_STOP_CLEAN_VMS.ps1"; Dest = (Join-Path $HOST_DIR "FORCE_STOP_CLEAN_VMS.ps1"); Online = $true },
-    @{ Names = @("BACKUP_PC_SNAPSHOT.ps1");         Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/7830509970889603c18be511b5f079ca67f593fe/locked-v404/BACKUP_PC_SNAPSHOT.ps1";  Dest = (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1");   Online = $true }
+    @{ Names = @("BACKUP_PC_SNAPSHOT.ps1");         Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/f7676c9fe4e05d3c7ac71b1a76259fb90cd92380/locked-v404/BACKUP_PC_SNAPSHOT.ps1";  Dest = (Join-Path $HOST_DIR "BACKUP_PC_SNAPSHOT.ps1");   Online = $true }
 )
 foreach ($h in $helpers) {
     if ($h.Online) {
@@ -880,11 +880,12 @@ if (-not $NoInteractive -and -not $HostOnly -and -not $RunBackup -and -not $Full
 
 if ($doOpenVm) {
     Write-Host ""
-    Write-Host "[6A/6] Menjalankan OPEN VM v8.7 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
-    $openArgs = @{ TriggerReason = "OWNER"; NoPrompt = $true }
-    if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openArgs["Folders"] = $Folders }
-    if ($TargetVm -gt 0) { $openArgs["TargetVm"] = $TargetVm }
-    & (Join-Path $HOST_DIR "OPEN_VM_V85.ps1") @openArgs
+    Write-Host "[6A/6] Menjalankan OPEN VM v9.3 (Trigger=OWNER: Pre-Open Tabs -> Small Thumbnails -> BG nogui)..." -ForegroundColor Cyan
+    # Jalankan di proses PowerShell terpisah agar 100% bebas bentrok AppDomain/Add-Type jika installer dijalankan berulang di jendela yang sama
+    $openPsArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $HOST_DIR "OPEN_VM_V85.ps1"), "-TriggerReason", "OWNER", "-NoPrompt")
+    if (-not [string]::IsNullOrWhiteSpace($Folders)) { $openPsArgs += @("-Folders", $Folders) }
+    if ($TargetVm -gt 0) { $openPsArgs += @("-TargetVm", [string]$TargetVm) }
+    & powershell.exe @openPsArgs
     $vmCnt = @(Get-Process -Name vmware-vmx -ErrorAction SilentlyContinue).Count
 
     if ($doInstallVms -and $vmCnt -gt 0) {

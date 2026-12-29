@@ -10,8 +10,8 @@
 param(
     [string]$ExeUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19c803e948f351e25c5e38adfb3641c4cbdbbb8c/locked-v404/HostSheetBridge_v4134.exe",
     [string]$ExeSha256 = "9d1b8df7a000e69996b3455b98dc59dbf6041ca2d7b6ba5c3ed16ee97f084261",
-    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/19c803e948f351e25c5e38adfb3641c4cbdbbb8c/locked-v404/TEST_OPEN_VM_V8.ps1",
-    [string]$OpenVmSha256 = "5d8569efa4aca88f4c19371d4fa19953743a594e48a309a22691a723cc988d5e",
+    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_OPEN_VM_V8.ps1",
+    [string]$OpenVmSha256 = "811cf4afc1043421a4009b2d033b8d58ad68f46be6f360ddc78a864af7f07a55",
     [string]$WdUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/main/locked-v404/VMwareWatchdog_v4111.exe",
     [string]$WdSha256 = "e63fc05e91e239418be5c8a0314323e3ddff2109d44f42c7f16d5f10c8d68d01",
     [string]$HubWsUrl = "wss://pb.kasirdygi.xyz/ws/agent"
@@ -56,13 +56,13 @@ try {
         $openVmLocal = Join-Path $hostDir "OPEN_VM_V85.ps1"
         $curOpenSha = if (Test-Path -LiteralPath $openVmLocal) { (Get-FileHash -LiteralPath $openVmLocal -Algorithm SHA256).Hash.ToLowerInvariant() } else { "" }
         if ($curOpenSha -eq $OpenVmSha256.Trim().ToLowerInvariant()) {
-            Log "[3/6] OPEN_VM_V85.ps1 v9.2 sudah terbaru (skip)."
+            Log "[3/6] OPEN_VM_V85.ps1 v9.3 sudah terbaru (skip)."
         } else {
-            $tmpOpen = $openVmLocal + ".v92_new"
+            $tmpOpen = $openVmLocal + ".v93_new"
             $openBytes = Download-Verified -url $OpenVmUrl -dest $tmpOpen -expectedSha $OpenVmSha256
             Copy-Item -LiteralPath $tmpOpen -Destination $openVmLocal -Force
             Remove-Item -LiteralPath $tmpOpen -Force -EA SilentlyContinue
-            Log ("[3/6] OPEN_VM_V85.ps1 v9.2 terpasang ({0:N1} KB, SHA256 valid)" -f ($openBytes / 1024))
+            Log ("[3/6] OPEN_VM_V85.ps1 v9.3 terpasang ({0:N1} KB, SHA256 valid)" -f ($openBytes / 1024))
         }
     } catch {
         Log ("[3/6] WARN: Gagal sync OPEN_VM_V85.ps1 (non-fatal): " + $_.Exception.Message)
