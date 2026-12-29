@@ -1110,9 +1110,18 @@ try {
             }
         }
 
+        $tvLoopIdx = 0
         foreach ($tv in $matchedTbs) {
+            $isTb2Vm = (-not [string]::IsNullOrWhiteSpace($kodeTb2)) -and (
+                ($tv.CodeFile -match '(?i)\bTB2\b') -or
+                ($tv.DisplayName -match '(?i)(^|[\s\-_|])TB2($|[\s\-_|])') -or
+                ($matchedTbs.Count -ge 2 -and $tvLoopIdx -ge 1)
+            )
+            $effTbCode = if ($isTb2Vm) { $kodeTb2 } else { $kodeTb }
+            $tvLoopIdx++
+
             $hasTbId = ($modeAksi -eq "GANTI_ID" -or $modeAksi -eq "GANTI_ID_DAN_KODE") -and $tbAcc -and (-not [string]::IsNullOrWhiteSpace([string]$tbAcc.id))
-            $hasTbCd = ($modeAksi -eq "GANTI_KODE" -or $modeAksi -eq "GANTI_ID_DAN_KODE") -and (-not [string]::IsNullOrWhiteSpace($kodeTb))
+            $hasTbCd = ($modeAksi -eq "GANTI_KODE" -or $modeAksi -eq "GANTI_ID_DAN_KODE") -and (-not [string]::IsNullOrWhiteSpace($effTbCode))
             if (-not $hasTbId -and -not $hasTbCd) { continue }
             $tbMode = if ($hasTbId -and $hasTbCd) { "GANTI_ID_DAN_KODE" } elseif ($hasTbId) { "GANTI_ID" } else { "GANTI_KODE" }
 
@@ -1121,12 +1130,12 @@ try {
             [void]$sb.AppendLine("BatchId=$batchId")
             [void]$sb.AppendLine("RowNum=0")
             [void]$sb.AppendLine("RoomLabel=$rtRaw")
-            [void]$sb.AppendLine("Role=TB")
+            [void]$sb.AppendLine("Role=$(if ($isTb2Vm) { 'TB2' } else { 'TB' })")
             [void]$sb.AppendLine("TipeRoom=$tipeRoom")
             [void]$sb.AppendLine("ModeAksi=$tbMode")
             [void]$sb.AppendLine("SumberId=MANUAL_LIST")
             [void]$sb.AppendLine("IdPerVm=1")
-            [void]$sb.AppendLine("NewCode=$kodeTb")
+            [void]$sb.AppendLine("NewCode=$effTbCode")
             [void]$sb.AppendLine("Stage=$stage")
             [void]$sb.AppendLine("RefillFrom=$refillFrm")
             [void]$sb.AppendLine("[ManualAccounts]")
@@ -1135,9 +1144,9 @@ try {
             $fName = if ($tv.Mac) { "MAC_$($tv.Mac).batch" } else { "VM_$($tv.VmNum).batch" }
             $fPath = Join-Path $batchDir $fName
             [System.IO.File]::WriteAllText($fPath, $sb.ToString(), $utf8NoBom)
-            $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $tv.BaseName; Role = "TB"; Room = $rtRaw }
+            $writtenFiles += [PSCustomObject]@{ Path = $fPath; Name = $tv.BaseName; Role = if ($isTb2Vm) { "TB2" } else { "TB" }; Room = $rtRaw }
             if ($hasTbCd -and $tv.IsRunning) {
-                $directKodeItems.Add([PSCustomObject]@{ VmxPath = $tv.VmxPath; BaseName = $tv.BaseName; NewCode = $kodeTb; BatchPath = $fPath; NeedBatchForId = $hasTbId })
+                $directKodeItems.Add([PSCustomObject]@{ VmxPath = $tv.VmxPath; BaseName = $tv.BaseName; NewCode = $effTbCode; BatchPath = $fPath; NeedBatchForId = $hasTbId })
             }
 
             if ($addedVmxSet.Add($tv.VmxPath)) {

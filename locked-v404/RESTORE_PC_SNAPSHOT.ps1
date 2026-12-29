@@ -20,6 +20,7 @@ param(
     [int]$RenameVms = 1,
     [int]$IncludeIdInVmName = -1,
     [int]$MasmedMode = 0,
+    [string]$Topology = "",
     [int]$StopExtraVms = 0,
     [string]$ClanOverride = "",
     [string]$ClanOverrideB64 = "",
@@ -74,9 +75,20 @@ function Get-PrimaryIdFromBackupVm([object]$bv) {
     return $safe.ToUpperInvariant()
 }
 
-function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false, [bool]$includeId = $false) {
+function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false, [bool]$includeId = $false, [string]$topologyMode = "NORMAL") {
     $primaryId = if ($includeId) { Get-PrimaryIdFromBackupVm $pair.BackupVm } else { "" }
-    if ($isMasmed1v1) {
+    $topo = ([string]$topologyMode).Trim().ToUpperInvariant()
+    if ($topo -eq "CLAN_JOB_8VM") {
+        $slotNumC = (($pair.TargetRoomIdx - 1) * 8) + [int]$pair.SlotInRoom
+        if ($primaryId) { return "VM $slotNumC $primaryId" }
+        return "VM $slotNumC"
+    }
+    if ($topo -eq "CLAN_TB_4VM") {
+        $slotNumT = (($pair.TargetRoomIdx - 1) * 4) + [int]$pair.SlotInRoom
+        if ($primaryId) { return "VM $slotNumT $primaryId" }
+        return "VM $slotNumT"
+    }
+    if ($isMasmed1v1 -or $topo -eq "MASMED_1V1") {
         if ($pair.IsTb) {
             if ($primaryId) { return "VM TB $($pair.TargetRoomIdx) $primaryId" }
             return "VM TB $($pair.TargetRoomIdx)"
@@ -93,18 +105,34 @@ function Build-RestoredVmDisplayName([object]$pair, [bool]$isMasmed1v1 = $false,
     return "VM $slotNum"
 }
 
-function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [string]$pcLabel, [bool]$isMasmed1v1) {
+function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [string]$pcLabel, [bool]$isMasmed1v1, [string]$topologyMode = "NORMAL") {
     try {
         if (-not $pairs -or $pairs.Count -eq 0) { return }
+        $topo = ([string]$topologyMode).Trim().ToUpperInvariant()
         $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
         $entries = New-Object 'System.Collections.Generic.List[object]'
         foreach ($rp in $pairs) {
-            $slotNum = if ($isMasmed1v1) {
-                if ($rp.IsTb) { 100 + [int]$rp.TargetRoomIdx } else { [int]$rp.TargetRoomIdx }
+            if ($topo -eq "CLAN_JOB_8VM") {
+                $slotNum = (([int]$rp.TargetRoomIdx - 1) * 8) + [int]$rp.SlotInRoom
+                $slotKey = "VM $slotNum"
+                $roleStr = "JOB"
+                $stageStr = "CLAN_JOB"
+            } elseif ($topo -eq "CLAN_TB_4VM") {
+                $slotNum = (([int]$rp.TargetRoomIdx - 1) * 4) + [int]$rp.SlotInRoom
+                $slotKey = "VM $slotNum"
+                $roleStr = if ([int]$rp.SlotInRoom -eq 1) { "TB1" } else { "TB2" }
+                $stageStr = "CLAN_TB"
+            } elseif ($isMasmed1v1 -or $topo -eq "MASMED_1V1") {
+                $slotNum = if ($rp.IsTb) { 100 + [int]$rp.TargetRoomIdx } else { [int]$rp.TargetRoomIdx }
+                $slotKey = if ($rp.IsTb) { "VM TB $($rp.TargetRoomIdx)" } else { "VM $slotNum" }
+                $roleStr = if ($rp.IsTb) { "TB" } else { "JOB" }
+                $stageStr = "MASMED"
             } else {
-                if ($rp.IsTb) { ([int]$rp.TargetRoomIdx) * 9 } else { (([int]$rp.TargetRoomIdx - 1) * 9) + [int]$rp.SlotInRoom }
+                $slotNum = if ($rp.IsTb) { ([int]$rp.TargetRoomIdx) * 9 } else { (([int]$rp.TargetRoomIdx - 1) * 9) + [int]$rp.SlotInRoom }
+                $slotKey = if ($rp.IsTb) { "VM TB $($rp.TargetRoomIdx)" } else { "VM $slotNum" }
+                $roleStr = if ($rp.IsTb) { "TB" } else { "JOB" }
+                $stageStr = ""
             }
-            $slotKey = if ($rp.IsTb) { "VM TB $($rp.TargetRoomIdx)" } else { "VM $slotNum" }
             $idList = New-Object 'System.Collections.Generic.List[string]'
             if ($rp.BackupVm -and $rp.BackupVm.accounts) {
                 foreach ($ac in @($rp.BackupVm.accounts)) {
@@ -121,10 +149,10 @@ function Write-LiveVmIdsArtifacts([object[]]$pairs, [string]$hostDirPath, [strin
                 slotKey   = $slotKey
                 slotNum   = $slotNum
                 vmName    = [string]$rp.LocalVm.DisplayName
-                role      = if ($rp.IsTb) { "TB" } else { "JOB" }
+                role      = $roleStr
                 primaryId = $idList[0]
                 ids       = $idList.ToArray()
-                stage     = if ($isMasmed1v1) { "MASMED" } else { "" }
+                stage     = $stageStr
                 source    = "RESTORE"
                 updatedAt = $nowStr
             })
@@ -345,8 +373,8 @@ if (-not $HubHttpUrl -and $cfgHubWs) {
 if (-not $HubHttpUrl) { $HubHttpUrl = "https://pb.kasirdygi.xyz" }
 
 Write-Output "======================================================================"
-Write-Output "  RESTORE SNAPSHOT PC v1.8 ANTI-MISS ($env:COMPUTERNAME <- $BackupId)"
-Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Masmed=$MasmedMode | StopExtra=$StopExtraVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
+Write-Output "  RESTORE SNAPSHOT PC v1.9 ANTI-MISS ($env:COMPUTERNAME <- $BackupId)"
+Write-Output "  Opsi: ID/PW=$RestoreIdpw | Kode=$RestoreKode | MCR+Clan=$RestoreMcrClan | RenameVM=$RenameVms | Restart=$RestartVms | Masmed=$MasmedMode | Topo=$(if ($Topology) { $Topology } else { 'AUTO' }) | StopExtra=$StopExtraVms | Rooms=$(if ($RoomsFilter) { $RoomsFilter } else { 'ALL' })"
 Write-Output "======================================================================"
 
 # Buat lock file agar CB Auto-Fix / Auto-Heal di HostSheetBridge TIDAK bentrok mematikan VM di tengah proses restore!
@@ -688,10 +716,19 @@ if ($liveVms.Count -eq 0) {
     exit 1
 }
 
-# Petakan tiap Room arsip -> Room lokal (mendukung Normal 9 VM/Room maupun PC MASMED 1 JOB + 1 TB hingga 16 Room!)
+# Petakan tiap Room arsip -> Room lokal (mendukung Normal 9 VM/Room, Masmed 1v1, Clan JOB 8 VM/Room, dan Clan TB 4 VM/Room!)
 $bakRoomNums = @($bakVms | ForEach-Object { [int]$_.roomIndex } | Sort-Object -Unique)
-$isMasmedArchive = ($MasmedMode -eq 1) -or (([string]$bak.stage).Trim().ToUpperInvariant() -eq "MASMED")
-if (-not $isMasmedArchive -and $bakRoomNums.Count -ge 2) {
+$topoParamUp = ([string]$Topology).Trim().ToUpperInvariant()
+$bakStageUp  = ([string]$bak.stage).Trim().ToUpperInvariant()
+$allBakJobsCount = @($bakVms | Where-Object { $_.role -notlike "TB*" }).Count
+$allBakTbsCount  = @($bakVms | Where-Object { $_.role -like "TB*" }).Count
+$hasClanCodeAny  = (@($bakVms | Where-Object { ([string]$_.kode) -match '(?i)\bclan\b' }).Count -gt 0)
+
+$isClanTbArchive = ($topoParamUp -eq "CLAN_TB_4VM") -or ($bakStageUp -in @("CLAN_TB", "CLAN_TB_4VM")) -or ($bakVms.Count -gt 0 -and $allBakJobsCount -eq 0 -and $allBakTbsCount -gt 0 -and $hasClanCodeAny)
+$isClanJobArchive = (-not $isClanTbArchive) -and (($topoParamUp -eq "CLAN_JOB_8VM") -or ($bakStageUp -in @("CLAN_JOB", "CLAN_JOB_8VM")) -or ($bakVms.Count -gt 0 -and $allBakTbsCount -eq 0 -and $allBakJobsCount -gt 0 -and $hasClanCodeAny))
+
+$isMasmedArchive = (-not $isClanTbArchive -and -not $isClanJobArchive) -and (($MasmedMode -eq 1) -or ($topoParamUp -eq "MASMED_1V1") -or ($bakStageUp -eq "MASMED"))
+if (-not $isMasmedArchive -and -not $isClanTbArchive -and -not $isClanJobArchive -and $bakRoomNums.Count -ge 2) {
     $maxJobInAnyRoom = 0
     $hasMasmedCode = $false
     foreach ($brChk in $bakRoomNums) {
@@ -702,17 +739,56 @@ if (-not $isMasmedArchive -and $bakRoomNums.Count -ge 2) {
             if (([string]$vv.kode) -match '(?i)\bmasmed\b') { $hasMasmedCode = $true }
         }
     }
-    if ($bakRoomNums.Count -gt 4 -or ($hasMasmedCode -and $maxJobInAnyRoom -le 1)) {
+    if ($hasMasmedCode -and ($bakRoomNums.Count -gt 4 -or $maxJobInAnyRoom -le 1)) {
         $isMasmedArchive = $true
     }
 }
+$effectiveTopology = if ($isClanTbArchive) { "CLAN_TB_4VM" } elseif ($isClanJobArchive) { "CLAN_JOB_8VM" } elseif ($isMasmedArchive) { "MASMED_1V1" } else { "NORMAL" }
 
 $restorePairs = @()
 $usedLocalVmx = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $allNamedTbs  = @($liveVms | Where-Object { $_.IsTbHint } | Sort-Object VmNum, VmxPath)
 $allNamedJobs = @($liveVms | Where-Object { -not $_.IsTbHint } | Sort-Object VmNum, VmxPath)
 
-if ($isMasmedArchive) {
+if ($isClanTbArchive) {
+    Write-Output "      [CLAN TB 4VM] Mode PC TB CLAN aktif ($($bakRoomNums.Count) Room | 4 VM/Room: VM 1=TB1 3R, VM 2-4=TB2 | Total VM lokal=$($liveVms.Count))"
+    $localRoomCursor = 0
+    $seqCursor = 0
+    foreach ($br in $bakRoomNums) {
+        $localRoomCursor++
+        $bakRoomVms = @($bakVms | Where-Object { [int]$_.roomIndex -eq $br } | Sort-Object vmNum)
+        $mappedInRoom = 0
+        for ($si = 0; $si -lt $bakRoomVms.Count; $si++) {
+            while ($seqCursor -lt $liveVms.Count -and $usedLocalVmx.Contains($liveVms[$seqCursor].VmxPath)) { $seqCursor++ }
+            if ($seqCursor -ge $liveVms.Count) { break }
+            $candVm = $liveVms[$seqCursor]; $seqCursor++
+            if ($usedLocalVmx.Add($candVm.VmxPath)) {
+                $restorePairs += [PSCustomObject]@{ LocalVm = $candVm; BackupVm = $bakRoomVms[$si]; TargetRoomIdx = $localRoomCursor; SlotInRoom = ($si + 1); IsTb = $true }
+                $mappedInRoom++
+            }
+        }
+        Write-Output "      [MAP CLAN TB] Room #$localRoomCursor -> $mappedInRoom/$($bakRoomVms.Count) VM (VM 1=TB1 3R | VM 2-4=TB2)"
+    }
+} elseif ($isClanJobArchive) {
+    Write-Output "      [CLAN JOB 8VM] Mode PC JOB CLAN aktif ($($bakRoomNums.Count) Room | 8 VM/Room: VM 1-2=3R, VM 3-8=Non-3R | Total VM lokal=$($liveVms.Count))"
+    $localRoomCursor = 0
+    $seqCursor = 0
+    foreach ($br in $bakRoomNums) {
+        $localRoomCursor++
+        $bakRoomVms = @($bakVms | Where-Object { [int]$_.roomIndex -eq $br } | Sort-Object vmNum)
+        $mappedInRoom = 0
+        for ($si = 0; $si -lt $bakRoomVms.Count; $si++) {
+            while ($seqCursor -lt $liveVms.Count -and $usedLocalVmx.Contains($liveVms[$seqCursor].VmxPath)) { $seqCursor++ }
+            if ($seqCursor -ge $liveVms.Count) { break }
+            $candVm = $liveVms[$seqCursor]; $seqCursor++
+            if ($usedLocalVmx.Add($candVm.VmxPath)) {
+                $restorePairs += [PSCustomObject]@{ LocalVm = $candVm; BackupVm = $bakRoomVms[$si]; TargetRoomIdx = $localRoomCursor; SlotInRoom = ($si + 1); IsTb = $false }
+                $mappedInRoom++
+            }
+        }
+        Write-Output "      [MAP CLAN JOB] Room #$localRoomCursor -> $mappedInRoom/$($bakRoomVms.Count) VM (VM 1-2=3R | VM 3-8=Non-3R)"
+    }
+} elseif ($isMasmedArchive) {
     $usePreSeparatedM = ($allNamedTbs.Count -ge $bakRoomNums.Count -and $allNamedJobs.Count -ge $bakRoomNums.Count)
     $mStrat = if ($usePreSeparatedM) { "TERPISAH (JOB & TB eksisting)" } else { "BERPASANGAN URUT (2 VM/Room: VM ganjil=JOB, VM genap=TB)" }
     Write-Output "      [MASMED 1v1] Mode PC MASMED aktif ($($bakRoomNums.Count) Room | 1 JOB + 1 TB/Room | Strategi: $mStrat)"
@@ -1318,10 +1394,10 @@ if ($RestartVms -eq 1) {
         }
     }
     $allShutdownList = @($vmxTargets) + @($extraRunningToStop)
-    $waveSize = if ($isMasmed) { 6 } else { 9 }
+    $waveSize = if ($isMasmed) { 6 } elseif ($isClanTbArchive -or $isClanJobArchive) { 8 } else { 9 }
     $waveDelaySec = if ($isMasmed) { 30 } else { 35 }
-    $modeLbl = if ($isMasmed) { "MASMED (6 VM/gelombang)" } else { "NORMAL (1 Room = 9 VM/gelombang)" }
-    $extraMsg = if ($extraRunningToStop.Count -gt 0) { " (+ $($extraRunningToStop.Count) VM sisa dimatikan agar sesuai kapasitas CPU Masmed)" } else { "" }
+    $modeLbl = if ($isMasmed) { "MASMED (6 VM/gelombang)" } elseif ($isClanTbArchive) { "CLAN TB (8 VM/gelombang)" } elseif ($isClanJobArchive) { "CLAN JOB (8 VM/gelombang)" } else { "NORMAL (1 Room = 9 VM/gelombang)" }
+    $extraMsg = if ($extraRunningToStop.Count -gt 0) { " (+ $($extraRunningToStop.Count) VM sisa dimatikan agar sesuai kapasitas target)" } else { "" }
 
     Write-Output "[5/5] Metode Anti-SSD 100%: Mematikan semua $($allShutdownList.Count) VM$extraMsg (soft-first 32s anti-korup NTFS) -> Nyalakan bertahap $($vmxTargets.Count) VM target ($modeLbl)..."
     # Phase A: Stop all target VMs (+ surplus VMs if Masmed) (6 parallel, soft-first 32s agar NTFS commit sempurna!)
@@ -1348,13 +1424,13 @@ if ($RestartVms -eq 1) {
     # Phase A2: Rename nama VM (.vmx displayName + inventory.vmls) saat semua VM mati (0% lock!)
     # Aturan baru: ID hanya ditulis di nama VM khusus PC CUSTOMER; non-CUSTOMER pakai nama slot bersih tanpa ID (VM 1, VM TB 1, dst.)!
     if ($RestoreIdpw -eq 1) {
-        Write-LiveVmIdsArtifacts -pairs $restorePairs -hostDirPath $hostDir -pcLabel $effectivePcLabel -isMasmed1v1 $isMasmedArchive
+        Write-LiveVmIdsArtifacts -pairs $restorePairs -hostDirPath $hostDir -pcLabel $effectivePcLabel -isMasmed1v1 $isMasmedArchive -topologyMode $effectiveTopology
     }
     if ($RenameVms -eq 1) {
         $renameList = @()
         $renameByNorm = @{}
         foreach ($rp in $restorePairs) {
-            $newNm = Build-RestoredVmDisplayName -pair $rp -isMasmed1v1 $isMasmedArchive -includeId $effectiveIncludeIdInVmName
+            $newNm = Build-RestoredVmDisplayName -pair $rp -isMasmed1v1 $isMasmedArchive -includeId $effectiveIncludeIdInVmName -topologyMode $effectiveTopology
             if ($newNm) {
                 $vp = [string]$rp.LocalVm.VmxPath
                 $norm = try { [System.IO.Path]::GetFullPath($vp).ToLowerInvariant() } catch { $vp.ToLowerInvariant() }
