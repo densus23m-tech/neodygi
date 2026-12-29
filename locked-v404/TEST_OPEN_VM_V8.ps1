@@ -35,7 +35,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v9.1 (WIN32 DIRECT-CHILD FOLDER + ANTI-COLLISION + VMW10 1-WIN + 3 KONDISI)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.2 (GOLDEN INVENTORY GUARDIAN + EMPTY-TREE RETRY + WIN32 DIRECT-CHILD + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -795,6 +795,257 @@ public static class VmHybridOpenerV8
 
         Log("  [VIEW] WARN: Gagal memastikan mode '" + modeKeyword + "' untuk '" + targetName + "'.", ConsoleColor.Yellow);
         return false;
+    }
+
+    private class InventoryHealthStats
+    {
+        public bool Exists = false;
+        public long SizeBytes = 0;
+        public bool HasUtf8Bom = false;
+        public int FolderCount = 0;
+        public int InFolderVmCount = 0;
+        public int RootVmCount = 0;
+        public int TotalValidVmCount = 0;
+        public int InvalidSlotCount = 0;
+        public string Summary = "";
+    }
+
+    private static Encoding GetVmwareAnsiEncoding()
+    {
+        try { return Encoding.GetEncoding(1252); }
+        catch { return Encoding.Default; }
+    }
+
+    private static string GetVmwareInventoryPath()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"VMware\inventory.vmls");
+    }
+
+    private static string GetGoldenInventoryPath()
+    {
+        string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
+        return Path.Combine(hostDir, "inventory_golden.vmls");
+    }
+
+    private static void WriteLinesNoBomAtomic(string targetPath, string[] lines)
+    {
+        Encoding ansi = GetVmwareAnsiEncoding();
+        string dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+        string tmp = targetPath + ".tmp";
+        List<string> clean = new List<string>(lines.Length);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string l = lines[i] ?? "";
+            if (i == 0 && l.Length > 0 && l[0] == '\uFEFF') l = l.Substring(1);
+            clean.Add(l);
+        }
+        byte[] bytes = ansi.GetBytes(string.Join("\r\n", clean.ToArray()) + "\r\n");
+        File.WriteAllBytes(tmp, bytes);
+        File.Copy(tmp, targetPath, true);
+        try { File.Delete(tmp); } catch { }
+    }
+
+    private static string ReadLiveVmxDisplayNameSafe(string vmxPath)
+    {
+        try
+        {
+            if (!File.Exists(vmxPath)) return "";
+            foreach (string raw in File.ReadAllLines(vmxPath, GetVmwareAnsiEncoding()))
+            {
+                Match m = Regex.Match(raw, @"^\s*displayName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+                if (m.Success) return m.Groups[1].Value.Trim();
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static InventoryHealthStats InspectInventoryFile(string path)
+    {
+        InventoryHealthStats st = new InventoryHealthStats();
+        try
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) { st.Summary = "MISSING"; return st; }
+            byte[] raw = File.ReadAllBytes(path);
+            st.Exists = true;
+            st.SizeBytes = raw.Length;
+            st.HasUtf8Bom = (raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF);
+            string text = GetVmwareAnsiEncoding().GetString(raw, st.HasUtf8Bom ? 3 : 0, raw.Length - (st.HasUtf8Bom ? 3 : 0));
+            string[] lines = text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+            Dictionary<string, Dictionary<string, string>> entries = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawLine in lines)
+            {
+                Match m = Regex.Match(rawLine, @"^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*""(.*)""\s*$");
+                if (!m.Success) continue;
+                string id = m.Groups[1].Value, key = m.Groups[2].Value, val = m.Groups[3].Value;
+                Dictionary<string, string> props;
+                if (!entries.TryGetValue(id, out props)) { props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); entries[id] = props; }
+                props[key] = val;
+            }
+            Dictionary<string, string> folderIdToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Dictionary<string, string> props in entries.Values)
+            {
+                string cfgPath = props.ContainsKey("config") ? props["config"].Trim() : "";
+                string typeVal = props.ContainsKey("Type") ? props["Type"].Trim() : "";
+                string itemId = props.ContainsKey("ItemID") ? props["ItemID"].Trim() : "";
+                string disp = props.ContainsKey("DisplayName") ? props["DisplayName"].Trim() : "";
+                string uuid = props.ContainsKey("UUID") ? props["UUID"].Trim() : "";
+                bool isFolder = typeVal == "2" || cfgPath.StartsWith("folder", StringComparison.OrdinalIgnoreCase) || uuid.StartsWith("folder:", StringComparison.OrdinalIgnoreCase);
+                if (isFolder && !string.IsNullOrEmpty(itemId) && !string.IsNullOrEmpty(disp)) folderIdToName[itemId] = disp;
+            }
+            st.FolderCount = folderIdToName.Count;
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Dictionary<string, string> props in entries.Values)
+            {
+                string cfgPath = props.ContainsKey("config") ? props["config"].Trim() : "";
+                string typeVal = props.ContainsKey("Type") ? props["Type"].Trim() : "";
+                string itemId = props.ContainsKey("ItemID") ? props["ItemID"].Trim() : "";
+                string disp = props.ContainsKey("DisplayName") ? props["DisplayName"].Trim() : "";
+                string uuid = props.ContainsKey("UUID") ? props["UUID"].Trim() : "";
+                string parentId = props.ContainsKey("ParentID") ? props["ParentID"].Trim() : "";
+                bool isFolder = typeVal == "2" || cfgPath.StartsWith("folder", StringComparison.OrdinalIgnoreCase) || uuid.StartsWith("folder:", StringComparison.OrdinalIgnoreCase);
+                if (isFolder) { if (string.IsNullOrEmpty(itemId) || string.IsNullOrEmpty(disp)) st.InvalidSlotCount++; continue; }
+                if (string.IsNullOrEmpty(cfgPath) || !cfgPath.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)) { st.InvalidSlotCount++; continue; }
+                if (!File.Exists(cfgPath)) continue;
+                string norm = cfgPath; try { norm = Path.GetFullPath(cfgPath); } catch { }
+                if (!seen.Add(norm)) continue;
+                st.TotalValidVmCount++;
+                if (!string.IsNullOrEmpty(parentId) && folderIdToName.ContainsKey(parentId)) st.InFolderVmCount++;
+                else st.RootVmCount++;
+            }
+            st.Summary = string.Format("Size={0}B BOM={1} Folders={2} InFolder={3} Root={4} Total={5} Invalid={6}",
+                st.SizeBytes, st.HasUtf8Bom, st.FolderCount, st.InFolderVmCount, st.RootVmCount, st.TotalValidVmCount, st.InvalidSlotCount);
+        }
+        catch (Exception ex) { st.Summary = "ERR:" + ex.Message; }
+        return st;
+    }
+
+    private static bool IsInventoryDegradedVsGolden(InventoryHealthStats cur, InventoryHealthStats gold)
+    {
+        if (cur == null || !cur.Exists || cur.SizeBytes < 64) return true;
+        if (cur.HasUtf8Bom) return true;
+        if (gold == null || !gold.Exists || gold.TotalValidVmCount <= 0) return false;
+        if (gold.InFolderVmCount >= 1)
+        {
+            if (cur.InFolderVmCount < gold.InFolderVmCount) return true;
+            if (cur.RootVmCount > gold.RootVmCount + 1) return true;
+        }
+        if (cur.TotalValidVmCount < gold.TotalValidVmCount) return true;
+        if (cur.InvalidSlotCount > gold.InvalidSlotCount) return true;
+        return false;
+    }
+
+    private static void SaveGoldenInventoryIfHealthy()
+    {
+        try
+        {
+            string invPath = GetVmwareInventoryPath();
+            string goldPath = GetGoldenInventoryPath();
+            InventoryHealthStats cur = InspectInventoryFile(invPath);
+            if (!cur.Exists || cur.TotalValidVmCount <= 0) return;
+            InventoryHealthStats gold = InspectInventoryFile(goldPath);
+            if (gold.Exists && gold.TotalValidVmCount > 0)
+            {
+                if (gold.InFolderVmCount >= 1 && (cur.InFolderVmCount < gold.InFolderVmCount || cur.RootVmCount > gold.RootVmCount + 1)) return;
+                if (cur.TotalValidVmCount < gold.TotalValidVmCount) return;
+                if (cur.InvalidSlotCount > gold.InvalidSlotCount && cur.TotalValidVmCount <= gold.TotalValidVmCount) return;
+            }
+            byte[] raw = File.ReadAllBytes(invPath);
+            int off = (raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) ? 3 : 0;
+            byte[] clean = new byte[raw.Length - off];
+            Buffer.BlockCopy(raw, off, clean, 0, clean.Length);
+            if (File.Exists(goldPath))
+            {
+                byte[] prev = File.ReadAllBytes(goldPath);
+                if (prev.Length == clean.Length)
+                {
+                    bool same = true;
+                    for (int i = 0; i < prev.Length; i++) if (prev[i] != clean[i]) { same = false; break; }
+                    if (same) return;
+                }
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(goldPath));
+            string tmp = goldPath + ".tmp";
+            File.WriteAllBytes(tmp, clean);
+            File.Copy(tmp, goldPath, true);
+            try { File.Delete(tmp); } catch { }
+            Log("  [GOLDEN INVENTORY] Backup inventory_golden.vmls tersimpan: " + cur.Summary, ConsoleColor.DarkGreen);
+        }
+        catch { }
+    }
+
+    private static bool AutoHealInventoryFromGolden(string reason)
+    {
+        try
+        {
+            if (Process.GetProcessesByName("vmware").Length > 0) return false;
+            string invPath = GetVmwareInventoryPath();
+            string goldPath = GetGoldenInventoryPath();
+            InventoryHealthStats cur = InspectInventoryFile(invPath);
+            InventoryHealthStats gold = InspectInventoryFile(goldPath);
+
+            if ((!gold.Exists || gold.TotalValidVmCount <= 0) && cur.Exists && cur.HasUtf8Bom)
+            {
+                byte[] raw = File.ReadAllBytes(invPath);
+                byte[] clean = new byte[raw.Length - 3];
+                Buffer.BlockCopy(raw, 3, clean, 0, clean.Length);
+                string tmpBom = invPath + ".tmp";
+                File.WriteAllBytes(tmpBom, clean);
+                File.Copy(tmpBom, invPath, true);
+                try { File.Delete(tmpBom); } catch { }
+                Log("  [INVENTORY AUTO-HEAL] UTF-8 BOM dibersihkan dari inventory.vmls (" + reason + ").", ConsoleColor.Yellow);
+                return true;
+            }
+
+            if (!gold.Exists || gold.TotalValidVmCount <= 0) return false;
+            if (!IsInventoryDegradedVsGolden(cur, gold)) return false;
+
+            try
+            {
+                if (File.Exists(invPath))
+                {
+                    string hostDir = Path.GetDirectoryName(goldPath);
+                    Directory.CreateDirectory(hostDir);
+                    File.Copy(invPath, Path.Combine(hostDir, "inventory_corrupt_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".vmls"), true);
+                }
+            }
+            catch { }
+
+            Encoding ansi = GetVmwareAnsiEncoding();
+            string[] gLines = File.ReadAllLines(goldPath, ansi);
+            Dictionary<string, string> slotToVmx = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string gl in gLines)
+            {
+                Match mc = Regex.Match(gl, @"^(vmlist\d+)\.config\s*=\s*""([^""]+\.vmx)""", RegexOptions.IgnoreCase);
+                if (mc.Success) slotToVmx[mc.Groups[1].Value] = mc.Groups[2].Value.Trim();
+            }
+            for (int i = 0; i < gLines.Length; i++)
+            {
+                Match md = Regex.Match(gLines[i], @"^(vmlist\d+)\.DisplayName\s*=\s*""(.*)""\s*$", RegexOptions.IgnoreCase);
+                if (md.Success)
+                {
+                    string slot = md.Groups[1].Value;
+                    string vmxP;
+                    if (slotToVmx.TryGetValue(slot, out vmxP))
+                    {
+                        string liveName = ReadLiveVmxDisplayNameSafe(vmxP);
+                        if (!string.IsNullOrEmpty(liveName))
+                            gLines[i] = slot + ".DisplayName = \"" + liveName.Replace("\"", "") + "\"";
+                    }
+                }
+            }
+            WriteLinesNoBomAtomic(invPath, gLines);
+            InventoryHealthStats after = InspectInventoryFile(invPath);
+            Log(string.Format("  [INVENTORY AUTO-HEAL] Pulih otomatis dari Golden Backup ({0})! Sebelum=[{1}] -> Sesudah=[{2}]",
+                reason, cur.Summary, after.Summary), ConsoleColor.Green);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("  [INVENTORY AUTO-HEAL WARN] " + ex.Message, ConsoleColor.Yellow);
+            return false;
+        }
     }
 
     private static void LoadStrictInventory(
@@ -2527,7 +2778,7 @@ public static class VmHybridOpenerV8
         string hostDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"VMwareBot\Host");
         Directory.CreateDirectory(hostDir);
         _logPath = Path.Combine(hostDir, "open_vm_v8_test.log");
-        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v8.3 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
+        try { File.WriteAllText(_logPath, "=== TEST OPEN VM v9.2 STARTED " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===" + Environment.NewLine, Encoding.UTF8); } catch { }
 
         string vmwExe = FindVmwareExe();
         string vmrunExe = !string.IsNullOrEmpty(vmwExe) ? Path.Combine(Path.GetDirectoryName(vmwExe), "vmrun.exe") : "";
@@ -2535,6 +2786,41 @@ public static class VmHybridOpenerV8
         DetectVmwareVersion(out vmwVer, out vmwMaj);
         bool isAdmin = IsRunningAsAdmin();
         string heapInfo = ReadNonInteractiveDesktopHeapInfo();
+
+        // GOLDEN INVENTORY GUARDIAN v9.2:
+        // - Jika inventory.vmls sehat -> refresh Golden Backup (0% sentuh GUI/VM).
+        // - Jika inventory.vmls corrupt/BOM/tercecer vs Golden Backup & vmware.exe tidak aktif -> pulihkan OTOMATIS sebelum membaca Library!
+        bool needDeferredAutoHeal = false;
+        if (!dryRun)
+        {
+            InventoryHealthStats curInvSt = InspectInventoryFile(GetVmwareInventoryPath());
+            InventoryHealthStats goldInvSt = InspectInventoryFile(GetGoldenInventoryPath());
+            if (IsInventoryDegradedVsGolden(curInvSt, goldInvSt))
+            {
+                if (Process.GetProcessesByName("vmware").Length == 0)
+                {
+                    AutoHealInventoryFromGolden(fixViewOnly ? "FIX_VIEW_PRE_LOAD" : "OPEN_VM_PRE_LOAD");
+                }
+                else if (!fixViewOnly && Process.GetProcessesByName("vmware-vmx").Length == 0)
+                {
+                    // 0 VM aktif -> aman tutup GUI kosong dulu lalu pulihkan inventory sebelum LoadStrictInventory!
+                    Rectangle waTmp = Screen.PrimaryScreen.WorkingArea;
+                    if (waTmp.Width < 800 || waTmp.Height < 500) waTmp = new Rectangle(0, 0, 1920, 1040);
+                    CloseEmptyVmwareAndResetSession(waTmp, true, (int)Math.Round(waTmp.Width * 0.70));
+                    AutoHealInventoryFromGolden("OPEN_VM_ZERO_VM_PRE_LOAD");
+                }
+                else if (!fixViewOnly)
+                {
+                    needDeferredAutoHeal = true;
+                    Log(string.Format("[INVENTORY GUARDIAN] Terdeteksi inventory.vmls rusak/tercecer [{0}] vs Golden [{1}] -> akan dipulihkan otomatis setelah 0 VM & GUI tutup!",
+                        curInvSt.Summary, goldInvSt.Summary), ConsoleColor.Yellow);
+                }
+            }
+            else
+            {
+                SaveGoldenInventoryIfHealthy();
+            }
+        }
 
         List<FolderGroup> folders;
         List<VmItemInfo> rootVms;
@@ -2675,7 +2961,7 @@ public static class VmHybridOpenerV8
                     openWins = FindVmwareWindows();
                     if (openWins.Count > 0) break;
                 }
-                Thread.Sleep(1800);
+                Thread.Sleep(2600);
             }
 
             // Jika PC punya 2 Folder (mis. VM 1 + VM 2) tetapi baru ada 1 jendela terbuka -> buka Jendela 2 (-n) otomatis (0 VM restart!)
@@ -2697,7 +2983,7 @@ public static class VmHybridOpenerV8
                 if (h2New != IntPtr.Zero)
                 {
                     openWins.Add(h2New);
-                    Thread.Sleep(2000);
+                    Thread.Sleep(2600);
                     Log("  [FIX-VIEW] OK! Jendela 2 VMware siap.", ConsoleColor.Green);
                 }
                 else
@@ -2813,7 +3099,7 @@ public static class VmHybridOpenerV8
             Log("\n[DRY-RUN SELESAI] 0 VM dinyalakan.", ConsoleColor.Cyan);
             return;
         }
-        if (allTargetVms.Count == 0) { Log("[ERROR] Tidak ada VM target di inventory.vmls!", ConsoleColor.Red); return; }
+        if (allTargetVms.Count == 0 && !needDeferredAutoHeal) { Log("[ERROR] Tidak ada VM target di inventory.vmls!", ConsoleColor.Red); return; }
         if (string.IsNullOrEmpty(vmwExe) || !File.Exists(vmrunExe)) { Log("[ERROR] vmware.exe / vmrun.exe tidak ditemukan!", ConsoleColor.Red); return; }
         if (allTargetVms.Count > 36 && string.IsNullOrEmpty(foldersArg))
         {
@@ -2902,6 +3188,50 @@ public static class VmHybridOpenerV8
 
         CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
 
+        // Jika tadi inventory.vmls terdeteksi rusak saat masih ada VM menyala -> sekarang 0 VM & 0 vmware.exe, pulihkan dari Golden & muat ulang struktur folder!
+        if (AutoHealInventoryFromGolden("OPEN_VM_POST_CLOSE"))
+        {
+            LoadStrictInventory(foldersArg, maxFoldersArg, targetVmArg, out folders, out rootVms, out skipped, out warnings);
+            need2Win = (!isVmw10 && folders.Count >= 2);
+            windowsVms.Clear(); windowFolderNames.Clear(); win1ExtraFolders.Clear(); allTargetVms.Clear();
+            if (folders.Count > 0)
+            {
+                if (need2Win)
+                {
+                    windowsVms.Add(folders[0].Vms); windowFolderNames.Add(folders[0].Name);
+                    windowsVms.Add(folders[1].Vms); windowFolderNames.Add(folders[1].Name);
+                    allTargetVms.AddRange(folders[0].Vms); allTargetVms.AddRange(folders[1].Vms);
+                }
+                else
+                {
+                    List<VmItemInfo> combined = new List<VmItemInfo>();
+                    foreach (FolderGroup fg in folders) combined.AddRange(fg.Vms);
+                    windowsVms.Add(combined); windowFolderNames.Add(folders[0].Name);
+                    for (int fi = 1; fi < folders.Count; fi++) win1ExtraFolders.Add(folders[fi]);
+                    allTargetVms.AddRange(combined);
+                }
+            }
+            else if (rootVms.Count > 0)
+            {
+                windowsVms.Add(rootVms); windowFolderNames.Add(""); allTargetVms.AddRange(rootVms);
+            }
+            if (allTargetVms.Count == 0) { Log("[ERROR] Tidak ada VM target setelah Auto-Heal inventory.vmls!", ConsoleColor.Red); return; }
+            w1ToStart = (windowsVms.Count >= 1) ? new List<VmItemInfo>(windowsVms[0]) : new List<VmItemInfo>();
+            w2ToStart = (windowsVms.Count >= 2) ? new List<VmItemInfo>(windowsVms[1]) : new List<VmItemInfo>();
+            totalToStart = w1ToStart.Count + w2ToStart.Count;
+            if (windowsVms.Count == 2)
+            {
+                double tot2 = Math.Max(1.0, windowsVms[0].Count + windowsVms[1].Count);
+                leftRatio = Math.Max(0.50, Math.Min(0.70, windowsVms[0].Count / tot2));
+                w1Width = (int)Math.Round(wa.Width * leftRatio);
+                w2Width = wa.Width - w1Width;
+                if (w2Width < 420 && wa.Width >= 900) { w2Width = 420; w1Width = wa.Width - w2Width; leftRatio = (double)w1Width / wa.Width; }
+            }
+            else { leftRatio = 1.0; w1Width = wa.Width; w2Width = 0; }
+            CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
+            Log(string.Format("  [INVENTORY AUTO-HEAL] Target dimuat ulang: {0} Jendela | Total {1} VM!", windowsVms.Count, allTargetVms.Count), ConsoleColor.Green);
+        }
+
         // =========================================================================
         // STEP 1-3: JENDELA 1 -> BUKA FOLDER TERBANYAK -> OPEN ALL TABS (MASIH OFF)
         // =========================================================================
@@ -2927,9 +3257,34 @@ public static class VmHybridOpenerV8
         if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
         int w1WorkW = Math.Min(wa.Width, Math.Max(w1Width, 840));
         MoveWindow(h1, wa.Left, wa.Top, w1WorkW, wa.Height, true);
-        Thread.Sleep(2000);
+        Thread.Sleep(3000);
 
-        if (SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false))
+        bool w1Selected = SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false);
+        // EMPTY-TREE AUTO-RETRY v9.2: jika VMware 12 cold-load gagal memunculkan folder di Tree (visibleTree=['Shared VMs']), tutup bersih, heal inventory, dan relaunch 1x!
+        if (!w1Selected && Process.GetProcessesByName("vmware-vmx").Length == 0)
+        {
+            Log("  [RETRY-GUI v9.2] Folder 1 '" + f1Label + "' belum muncul di Tree -> tutup vmware.exe bersih, cek Golden Inventory, lalu relaunch 1x (settle 4s)...", ConsoleColor.Yellow);
+            CloseEmptyVmwareAndResetSession(wa, windowsVms.Count == 2, w1Width);
+            AutoHealInventoryFromGolden("EMPTY_TREE_RETRY_W1");
+            Thread.Sleep(1500);
+            h1 = IntPtr.Zero;
+            try { Process.Start(new ProcessStartInfo(vmwExe) { UseShellExecute = true }); } catch { }
+            for (int w = 0; w < 30; w++)
+            {
+                Thread.Sleep(500);
+                List<IntPtr> fw = FindVmwareWindows();
+                if (fw.Count > 0) { h1 = fw[0]; break; }
+            }
+            if (h1 != IntPtr.Zero)
+            {
+                if (IsIconic(h1) || IsZoomed(h1)) ShowWindow(h1, 9);
+                MoveWindow(h1, wa.Left, wa.Top, w1WorkW, wa.Height, true);
+                Thread.Sleep(4000);
+                w1Selected = SelectFolderTabOnly(h1, windowFolderNames[0], tabDelayMs, false);
+            }
+        }
+
+        if (w1Selected)
         {
             Thread.Sleep(tabDelayMs);
             int firstFolderCnt = (folders.Count > 0) ? folders[0].Vms.Count : windowsVms[0].Count;
@@ -2983,7 +3338,7 @@ public static class VmHybridOpenerV8
                 int w2WorkW = Math.Min(wa.Width, Math.Max(w2Width, 800));
                 int w2WorkX = Math.Max(wa.Left, wa.Right - w2WorkW);
                 MoveWindow(h2, w2WorkX, wa.Top, w2WorkW, wa.Height, true);
-                Thread.Sleep(2200);
+                Thread.Sleep(3000);
 
                 if (SelectFolderTabOnly(h2, windowFolderNames[1], tabDelayMs, false))
                 {
