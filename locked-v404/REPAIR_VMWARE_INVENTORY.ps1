@@ -18,6 +18,7 @@ param(
     [switch]$RestoreFromGolden,
     [switch]$FixViewOnly,
     [switch]$StartVms,
+    [switch]$TopUpMissingOnly,
     [switch]$DryRun
 )
 
@@ -167,6 +168,71 @@ $oldSum = Read-InventorySummary $invPath
 if ($oldSum) {
     $oldF = (($oldSum.ByFolder.Keys | Sort-Object) | ForEach-Object { "'$_'=$($oldSum.ByFolder[$_])" }) -join ", "
     Log "      Inventory SEBELUM: Size=$($oldSum.Size)B | BOM=$($oldSum.HasBom) | Folders=[$oldF] | InFolder=$($oldSum.InFolderVMs) | Root=$($oldSum.RootVMs) | Invalid=$($oldSum.Invalid)"
+}
+
+# MODE CEPAT -TopUpMissingOnly: 0% sentuh GUI / VM hidup! Hanya nyalakan VM dalam folder inventory.vmls yang mati (nogui)!
+if ($TopUpMissingOnly) {
+    $vmrun = @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe"
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $vmrun) { Log "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
+    $targets = New-Object 'System.Collections.Generic.List[object]'
+    $seenT = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (Test-Path -LiteralPath $invPath) {
+        $rawI = [System.IO.File]::ReadAllText($invPath, $ansiEnc)
+        $ent = @{}
+        foreach ($ln in ($rawI -split "`r?`n")) {
+            if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+                if (-not $ent.ContainsKey($Matches[1])) { $ent[$Matches[1]] = @{} }
+                $ent[$Matches[1]][$Matches[2]] = $Matches[3]
+            }
+        }
+        $fMap = @{}
+        foreach ($p in $ent.Values) {
+            if (($p["Type"] -eq "2" -or [string]$p["config"] -like "folder*") -and $p["ItemID"] -and $p["DisplayName"]) {
+                $fMap[[string]$p["ItemID"]] = [string]$p["DisplayName"]
+            }
+        }
+        foreach ($p in $ent.Values) {
+            $cp = [string]$p["config"]
+            $pid2 = [string]$p["ParentID"]
+            if ($cp -and $cp -like "*.vmx" -and (Test-Path -LiteralPath $cp)) {
+                if ($fMap.Count -gt 0 -and (-not $fMap.ContainsKey($pid2))) { continue }
+                $fp = [System.IO.Path]::GetFullPath($cp)
+                if ($seenT.Add($fp)) {
+                    $dn = if ($p["DisplayName"]) { [string]$p["DisplayName"] } else { [System.IO.Path]::GetFileNameWithoutExtension($fp) }
+                    $targets.Add([PSCustomObject]@{ Path = $fp; Name = $dn })
+                }
+            }
+        }
+    }
+    $missing = @($targets | Where-Object { -not $runningVmxSet.Contains($_.Path) })
+    Log ("[TOP-UP] Target Library=$($targets.Count) | Hidup=$($runningVmxSet.Count) | Mati=$($missing.Count)")
+    foreach ($m in $missing) {
+        Log ("  -> Menyalakan VM mati: $($m.Name) ($($m.Path)) [nogui]...")
+        $vd = Split-Path -Parent $m.Path
+        foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
+            try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
+        }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws start `"$($m.Path)`" nogui"
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $tO = $pr.StandardOutput.ReadToEndAsync(); $tE = $pr.StandardError.ReadToEndAsync()
+        $doneP = $pr.WaitForExit(45000)
+        if (-not $doneP) { try { $pr.Kill() } catch {} }
+        $outTxt = if ($doneP) { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } else { "TIMEOUT_45s" }
+        Log ("     Exit=$($pr.ExitCode) Out=$outTxt")
+        try { $pr.Dispose() } catch {}
+        Start-Sleep -Seconds 6
+    }
+    $afterCnt = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
+    $guiCnt = @(Get-Process -Name "vmware" -EA SilentlyContinue).Count
+    Log ("[TOP-UP SELESAI] vmware-vmx.exe=$afterCnt/$($targets.Count) | vmware.exe=$guiCnt")
+    exit 0
 }
 
 # 2. Build target inventory content (either from Golden Backup or Clean Auto-Rebuild from disk .vmx!)
