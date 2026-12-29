@@ -1589,8 +1589,11 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                 }
                 try {
                     $vd = Split-Path -Parent $fi.Vmx
+                    $guiAliveR = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
                     if ($vd -and (Test-Path -LiteralPath $vd)) {
                         foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                            # JANGAN hapus *.vmx.lck saat vmware.exe terbuka (merusak tab ownership -> thumbnail gelap / exclusive lock!)
+                            if ($guiAliveR -and $lf.Name -match '(?i)\.vmx\.lck$') { continue }
                             Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
                         }
                     }
@@ -1601,9 +1604,9 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
                 $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                 $p = [System.Diagnostics.Process]::Start($psi)
                 $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-                $ex = $p.WaitForExit(45000)
+                $ex = $p.WaitForExit(95000)
                 if (-not $ex) { try { $p.Kill() } catch {} }
-                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
+                $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 95s" }
                 $ec = if ($ex) { $p.ExitCode } else { -99 }
                 try { $p.Dispose() } catch {}
                 if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $fi.Vmx)) {
@@ -1637,8 +1640,11 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
             $dnm = [System.IO.Path]::GetFileNameWithoutExtension($dv)
             try {
                 $vd = Split-Path -Parent $dv
+                $guiAliveV = (@(Get-Process -Name "vmware" -EA SilentlyContinue).Count -gt 0)
                 if ($vd -and (Test-Path -LiteralPath $vd)) {
                     foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                        # JANGAN hapus *.vmx.lck saat vmware.exe terbuka (merusak tab ownership -> thumbnail gelap / exclusive lock!)
+                        if ($guiAliveV -and $lf.Name -match '(?i)\.vmx\.lck$') { continue }
                         Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
                     }
                 }
@@ -1649,9 +1655,9 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
             $tO = $p.StandardOutput.ReadToEndAsync(); $tE = $p.StandardError.ReadToEndAsync()
-            $ex = $p.WaitForExit(45000)
+            $ex = $p.WaitForExit(95000)
             if (-not $ex) { try { $p.Kill() } catch {} }
-            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 45s" }
+            $out = if ($ex) { try { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } catch { "" } } else { "timeout 95s" }
             $ec = if ($ex) { $p.ExitCode } else { -99 }
             try { $p.Dispose() } catch {}
             if (($ec -eq 0 -and $out -notmatch 'Error:') -or $out -match 'already running|is powered on' -or (& $testAlive $dv)) {
