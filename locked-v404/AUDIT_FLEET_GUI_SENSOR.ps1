@@ -13,7 +13,6 @@ foreach ($g in $guiProcs) {
 $lckWithGui = 0
 $lckNoGui = 0
 $lckMissing = 0
-$sampleLck = ""
 
 foreach ($vp in $vmxProcs) {
     $cl = [string]$vp.CommandLine
@@ -26,31 +25,30 @@ foreach ($vp in $vmxProcs) {
         $lckMissing++
         continue
     }
-    $hasGuiOwner = $false
+    $hasLiveGuiOwner = $false
     $files = @(Get-ChildItem -LiteralPath $lckDir -File -Filter "*.lck" -EA SilentlyContinue)
     foreach ($lf in $files) {
         try {
             $txt = [System.IO.File]::ReadAllText($lf.FullName)
-            if (-not $sampleLck -and $txt) { $sampleLck = ($txt -replace '\r?\n', ' ').Trim().Substring(0, [Math]::Min(120, ($txt -replace '\r?\n', ' ').Trim().Length)) }
-            # VMware lock format: "4560\n...\n(vmware.exe)\n..." or PID line matching live vmware.exe
-            if ($txt -match '(?i)vmware\.exe') {
-                if ($txt -match '(?m)^\s*(\d+)\s*$') {
-                    if ($guiPids.Contains([int]$Matches[1])) { $hasGuiOwner = $true }
-                } else {
-                    $hasGuiOwner = $true
-                }
-            } else {
-                foreach ($gpId in $guiPids) {
-                    if ($txt -match "(?m)\b$gpId\b") { $hasGuiOwner = $true; break }
+            foreach ($m in [regex]::Matches($txt, '(?i)(\d+)-\d+\(vmware\.exe\)')) {
+                if ($guiPids.Contains([int]$m.Groups[1].Value)) {
+                    $hasLiveGuiOwner = $true
+                    break
                 }
             }
+            if ($hasLiveGuiOwner) { break }
         } catch {}
     }
-    if ($hasGuiOwner) { $lckWithGui++ } else { $lckNoGui++ }
+    if ($hasLiveGuiOwner) { $lckWithGui++ } else { $lckNoGui++ }
 }
 
 $pipeBatch = 0
-foreach ($root in @("C:\VMwareBot", "C:\Users\Administrator\Documents\VMwareBot", "C:\PBCommandAgent")) {
+$docsDir = [Environment]::GetFolderPath("MyDocuments")
+$candRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($r in @("C:\VMwareBot", "C:\Users\Administrator\Documents\VMwareBot", "C:\PBCommandAgent")) { $null = $candRoots.Add($r) }
+if ($docsDir) { $null = $candRoots.Add((Join-Path $docsDir "VMwareBot")) }
+foreach ($root in $candRoots) {
+    if (-not (Test-Path -LiteralPath $root)) { continue }
     $bd = Join-Path $root "queue\batch_cmds"
     if (Test-Path -LiteralPath $bd) {
         foreach ($bf in @(Get-ChildItem -LiteralPath $bd -Filter "*.batch" -File -EA SilentlyContinue)) {
@@ -63,7 +61,8 @@ foreach ($root in @("C:\VMwareBot", "C:\Users\Administrator\Documents\VMwareBot"
 $status = "OK"
 if ($vmxProcs.Count -gt 0 -and $guiProcs.Count -eq 0) { $status = "NO_GUI_HEADLESS" }
 elseif ($vmxProcs.Count -gt 0 -and $guiVis -eq 0) { $status = "GUI_HIDDEN_SESS0" }
-elseif ($vmxProcs.Count -gt 0 -and $lckWithGui -eq 0 -and ($lckNoGui -gt 0 -or $lckMissing -gt 0)) { $status = "DETACHED_OR_NO_GUI_LOCK" }
+elseif ($vmxProcs.Count -gt 0 -and $lckWithGui -eq 0) { $status = "ALL_BLACKSCREEN_DETACHED" }
+elseif ($vmxProcs.Count -gt 0 -and ($lckNoGui -gt 0 -or $lckMissing -gt 0)) { $status = "PARTIAL_DETACHED" }
 
 $obj = [ordered]@{
     vmx        = $vmxProcs.Count
@@ -75,7 +74,6 @@ $obj = [ordered]@{
     lckMissing = $lckMissing
     pipeBatch  = $pipeBatch
     status     = $status
-    sampleLck  = $sampleLck
 }
 Write-Output ("GUI_AUDIT_JSON:" + ($obj | ConvertTo-Json -Compress))
 exit 0
