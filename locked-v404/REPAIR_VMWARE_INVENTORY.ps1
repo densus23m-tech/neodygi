@@ -222,13 +222,15 @@ if ($TopUpMissingOnly) {
         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $pr = [System.Diagnostics.Process]::Start($psi)
         $tO = $pr.StandardOutput.ReadToEndAsync(); $tE = $pr.StandardError.ReadToEndAsync()
-        $doneP = $pr.WaitForExit(45000)
+        $doneP = $pr.WaitForExit(120000)
         if (-not $doneP) { try { $pr.Kill() } catch {} }
-        $outTxt = if ($doneP) { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } else { "TIMEOUT_45s" }
-        Log ("     Exit=$($pr.ExitCode) Out=$outTxt")
+        $outTxt = if ($doneP) { (($tO.GetAwaiter().GetResult()) + " " + ($tE.GetAwaiter().GetResult())).Trim() } else { "TIMEOUT_120s" }
+        $ecVal = if ($doneP) { $pr.ExitCode } else { -99 }
+        Log ("     Exit=$ecVal Out=$outTxt")
         try { $pr.Dispose() } catch {}
         Start-Sleep -Seconds 6
     }
+    Start-Sleep -Seconds 10
     $afterCnt = @(Get-Process -Name "vmware-vmx" -EA SilentlyContinue).Count
     $guiCnt = @(Get-Process -Name "vmware" -EA SilentlyContinue).Count
     Log ("[TOP-UP SELESAI] vmware-vmx.exe=$afterCnt/$($targets.Count) | vmware.exe=$guiCnt")

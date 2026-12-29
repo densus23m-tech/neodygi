@@ -230,7 +230,7 @@ if (-not $NoRestart -and $swappedVms.Count -gt 0) {
         foreach ($lf in @(Get-ChildItem -LiteralPath $vd -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
             try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
         }
-        $rs = Invoke-Vmrun "-T ws start `"$($sv.VmxPath)`" nogui" 45000
+        $rs = Invoke-Vmrun "-T ws start `"$($sv.VmxPath)`" nogui" 120000
         Log "      [START] VM $($sv.Slot) ($($sv.NewId)) -> EC=$($rs.ExitCode) $($rs.Output)"
         Start-Sleep -Seconds 5
     }
