@@ -22,7 +22,8 @@ if (-not $vmrun) { Log "[ERROR] vmrun.exe tidak ditemukan!"; exit 1 }
 
 try {
     $jsonStr = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($TbPairsB64))
-    $pairs = @($jsonStr | ConvertFrom-Json)
+    $rawParsed = ConvertFrom-Json -InputObject $jsonStr
+    if ($rawParsed -is [System.Array]) { $pairs = $rawParsed } else { $pairs = @($rawParsed) }
 } catch {
     Log ("[ERROR] Gagal decode TbPairsB64: " + $_.Exception.Message)
     exit 1
