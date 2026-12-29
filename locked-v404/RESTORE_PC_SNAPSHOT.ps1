@@ -1044,7 +1044,7 @@ function Write-BatchFallbackForPair([object]$fp) {
         [void]$sb.AppendLine("[ManualAccounts]")
         if ($hasId) {
             foreach ($a in @($bv.accounts)) {
-                if ($a.id -and $a.pw) { [void]$sb.AppendLine("$($a.id)|$($a.pw)") }
+                if ($a.id -and $a.pw) { [void]$sb.AppendLine("$($a.id)`t$($a.pw)") }
             }
         }
         $fn = if ($lv.Mac) { "MAC_$($lv.Mac).batch" } else { "VM_$($lv.VmNum).batch" }
@@ -1064,7 +1064,9 @@ function Invoke-InjectChunkDirect([object[]]$chunk) {
         $idpwLocal = Join-Path $tmpWork ("idpw_r" + $pair.TargetRoomIdx + "_s" + $pair.SlotInRoom + "_" + $chunkIdx + "_" + ([Guid]::NewGuid().ToString("N").Substring(0,4)) + ".txt")
         $hasIdpwToWrite = ($RestoreIdpw -eq 1 -and (-not [string]::IsNullOrWhiteSpace([string]$bv.idpwRaw)))
         if ($hasIdpwToWrite) {
-            [System.IO.File]::WriteAllText($idpwLocal, ([string]$bv.idpwRaw + "`r`n"), $utf8NoBom)
+            # Anti-Pipe Guard: pastikan format idpw.txt TIDAK PERNAH memakai '|' (harus spasi/tab: idpb: id pw)
+            $cleanIdpw = ([string]$bv.idpwRaw) -replace '(?m)^(\s*(?:idpb|id_kelar|id_error|id_red|id_minpoin|id_nonick)\s*:[\t ]*)([^|\r\n]+)\|([^\r\n]+)$', '$1$2 $3'
+            [System.IO.File]::WriteAllText($idpwLocal, ($cleanIdpw + "`r`n"), $utf8NoBom)
         }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $vmrun
@@ -1126,6 +1128,10 @@ function Invoke-InjectChunkDirect([object[]]$chunk) {
                 if ($rj.Pair.LocalVm.Mac) {
                     $staleB = Join-Path $batchDir ("MAC_" + $rj.Pair.LocalVm.Mac + ".batch")
                     if (Test-Path -LiteralPath $staleB) { Remove-Item -LiteralPath $staleB -Force -EA SilentlyContinue }
+                }
+                if ($rj.Pair.LocalVm.VmNum) {
+                    $staleV = Join-Path $batchDir ("VM_" + $rj.Pair.LocalVm.VmNum + ".batch")
+                    if (Test-Path -LiteralPath $staleV) { Remove-Item -LiteralPath $staleV -Force -EA SilentlyContinue }
                 }
             } catch {}
         } else {
