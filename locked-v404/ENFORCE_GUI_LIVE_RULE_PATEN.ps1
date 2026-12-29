@@ -173,57 +173,124 @@ try {
         exit 0
     }
 
-    $guiPids = New-Object 'System.Collections.Generic.HashSet[int]'
-    $guiVis = 0
-    foreach ($g in $guiProcs) {
-        $null = $guiPids.Add([int]$g.Id)
-        if ($g.MainWindowHandle -ne [IntPtr]::Zero) { $guiVis++ }
-    }
-
-    # Audit koneksi live .vmx.lck -> PID vmware.exe aktif (deteksi black screen terputus!)
-    $lckWithGui = 0; $lckNoGui = 0; $lckExists = 0
-    foreach ($vp in $vmxProcs) {
-        $cl = [string]$vp.CommandLine
-        $vmxPath = ""
-        if ($cl -match '"([^"]+\.vmx)"') { $vmxPath = $Matches[1].Trim() }
-        elseif ($cl -match '([^\s"]+\.vmx)') { $vmxPath = $Matches[1].Trim() }
-        if (-not $vmxPath) { continue }
-        $lckDir = "$vmxPath.lck"
-        if (-not (Test-Path -LiteralPath $lckDir)) { continue }
-        $lckExists++
-        $hasLiveGui = $false
-        foreach ($lf in @(Get-ChildItem -LiteralPath $lckDir -File -Filter "*.lck" -EA SilentlyContinue)) {
-            try {
-                $txt = [System.IO.File]::ReadAllText($lf.FullName)
-                foreach ($m in [regex]::Matches($txt, '(?i)(\d+)-\d+\(vmware\.exe\)')) {
-                    if ($guiPids.Contains([int]$m.Groups[1].Value)) { $hasLiveGui = $true; break }
-                }
-                if ($hasLiveGui) { break }
-            } catch {}
+    # Audit koneksi live .vmx.lck -> PID vmware.exe aktif (deteksi black screen / Home-tab kosong!)
+    function Get-GuiAttachStats {
+        param([object[]]$VmxList)
+        $gProcs = @(Get-Process -Name "vmware" -EA SilentlyContinue)
+        $gPids = New-Object 'System.Collections.Generic.HashSet[int]'
+        $gVis = 0
+        foreach ($g in $gProcs) {
+            $null = $gPids.Add([int]$g.Id)
+            if ($g.MainWindowHandle -ne [IntPtr]::Zero) { $gVis++ }
         }
-        if ($hasLiveGui) { $lckWithGui++ } else { $lckNoGui++ }
+        $withGui = 0; $noGui = 0; $lckEx = 0
+        $runningVmxPaths = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($vp in $VmxList) {
+            $cl = [string]$vp.CommandLine
+            $vmxPath = ""
+            if ($cl -match '"([A-Za-z]:\\[^"]+\.vmx)"') { $vmxPath = $Matches[1].Trim() }
+            elseif ($cl -match '([A-Za-z]:\\[^\r\n"]+?\.vmx)') { $vmxPath = $Matches[1].Trim() }
+            if (-not $vmxPath -or -not (Test-Path -LiteralPath $vmxPath)) { continue }
+            $runningVmxPaths.Add($vmxPath)
+            $lckDir = "$vmxPath.lck"
+            if (-not (Test-Path -LiteralPath $lckDir)) { $noGui++; continue }
+            $lckEx++
+            $hasLiveGui = $false
+            foreach ($lf in @(Get-ChildItem -LiteralPath $lckDir -File -Filter "*.lck" -EA SilentlyContinue)) {
+                try {
+                    $txt = [System.IO.File]::ReadAllText($lf.FullName)
+                    foreach ($m in [regex]::Matches($txt, '(?i)(\d+)-\d+\(vmware\.exe\)')) {
+                        if ($gPids.Contains([int]$m.Groups[1].Value)) { $hasLiveGui = $true; break }
+                    }
+                    if ($hasLiveGui) { break }
+                } catch {}
+            }
+            if ($hasLiveGui) { $withGui++ } else { $noGui++ }
+        }
+        return [pscustomobject]@{
+            GuiCount = $gProcs.Count
+            GuiVis = $gVis
+            LckExists = $lckEx
+            LckWithGui = $withGui
+            LckNoGui = $noGui
+            VmxPaths = $runningVmxPaths.ToArray()
+        }
     }
 
-    # Keputusan deterministik Anti-Blackscreen (0 VM restart!)
-    if ($guiProcs.Count -eq 0 -or $guiVis -eq 0) {
-        Log "DETEKSI: $($vmxProcs.Count) VM menyala tanpa GUI terlihat (gui=$($guiProcs.Count), vis=$guiVis) -> buka GUI & attach semua tab LIVE (0 VM restart)..."
+    function Invoke-DirectAttachRunningVmx {
+        param([string[]]$VmxPaths, [string]$TmpWork)
+        if (-not $VmxPaths -or $VmxPaths.Count -eq 0) { return $false }
+        $vmwareExe = @(
+            "C:\Program Files (x86)\VMware\VMware Workstation\vmware.exe",
+            "C:\Program Files\VMware\VMware Workstation\vmware.exe"
+        ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $vmwareExe) { Log "WARN: vmware.exe tidak ditemukan untuk DirectAttach."; return $false }
+        $listFile = Join-Path $TmpWork "attach_vmx_list.txt"
+        [System.IO.File]::WriteAllLines($listFile, $VmxPaths, [System.Text.Encoding]::UTF8)
+        $attachScript = Join-Path $TmpWork "direct_attach_gui.ps1"
+        $code = @'
+param([string]$VmwareExe, [string]$ListFile)
+$ErrorActionPreference = "Continue"
+$paths = @(Get-Content -LiteralPath $ListFile -Encoding UTF8 | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+if ($paths.Count -eq 0) { exit 0 }
+# Buka VM pertama agar jendela Workstation terbuka di tab VM (bukan Home tab)
+Start-Process -FilePath $VmwareExe -ArgumentList ('"' + $paths[0] + '"') -WindowStyle Normal
+Start-Sleep -Seconds 4
+for ($i = 1; $i -lt $paths.Count; $i += 8) {
+    $end = [Math]::Min($i + 7, $paths.Count - 1)
+    $batch = @()
+    for ($j = $i; $j -le $end; $j++) { $batch += ('"' + $paths[$j] + '"') }
+    Start-Process -FilePath $VmwareExe -ArgumentList ($batch -join ' ')
+    Start-Sleep -Milliseconds 1800
+}
+Start-Sleep -Seconds 3
+'@
+        [System.IO.File]::WriteAllText($attachScript, $code, [System.Text.Encoding]::UTF8)
+        $argsStr = "-VmwareExe `"$vmwareExe`" -ListFile `"$listFile`""
+        Log "Direct-Attach Fallback: Mengaitkan $($VmxPaths.Count) VM menyala langsung ke tab Workstation GUI (0 VM restart)..."
+        return (Invoke-OpenVmInInteractiveSession -ScriptPath $attachScript -ArgsString $argsStr -MaxSec 90 -TmpWork $TmpWork)
+    }
+
+    $st = Get-GuiAttachStats -VmxList $vmxProcs
+    $guiVis = $st.GuiVis
+    $lckWithGui = $st.LckWithGui
+    $lckNoGui = $st.LckNoGui
+    $lckExists = $st.LckExists
+
+    # Keputusan deterministik Anti-Blackscreen & Anti-HomeTabKosong (0 VM restart!)
+    if ($st.GuiCount -eq 0 -or $guiVis -eq 0) {
+        Log "DETEKSI: $($vmxProcs.Count) VM menyala tanpa GUI terlihat (gui=$($st.GuiCount), vis=$guiVis) -> buka GUI & attach semua tab LIVE (0 VM restart)..."
         Set-DisconnectSafePreferences -ResetSessionTabs
         $sop = Get-OpenVmScriptPath -TmpWork $tmpWork
         if ($sop) { $null = Invoke-OpenVmInInteractiveSession -ScriptPath $sop -ArgsString "-FixViewOnly -NoPrompt" -MaxSec $TimeoutSec -TmpWork $tmpWork }
-    } elseif ($lckExists -gt 0 -and $lckWithGui -eq 0 -and $lckNoGui -gt 0) {
-        Log "DETEKSI BLACK SCREEN: $($vmxProcs.Count) VM menyala tapi 0/$lckExists terhubung ke GUI (lckNoGui=$lckNoGui) -> re-attach GUI bersih (0 VM restart)..."
+        $st2 = Get-GuiAttachStats -VmxList $vmxProcs
+        if ($st2.LckWithGui -eq 0 -and $st2.VmxPaths.Count -gt 0) {
+            $null = Invoke-DirectAttachRunningVmx -VmxPaths $st2.VmxPaths -TmpWork $tmpWork
+            $st2 = Get-GuiAttachStats -VmxList $vmxProcs
+        }
+        Log "HASIL POST-HEAL: gui=$($st2.GuiVis) jendela | lckWithGui=$($st2.LckWithGui)/$($vmxProcs.Count)"
+    } elseif ($lckWithGui -eq 0) {
+        Log "DETEKSI BLACK SCREEN / HOME-TAB KOSONG: $($vmxProcs.Count) VM menyala tapi 0 terhubung ke GUI (lckEx=$lckExists, lckNoGui=$lckNoGui) -> reset GUI bersih (0 VM restart)..."
+        Set-DisconnectSafePreferences -ResetSessionTabs
         foreach ($gp in @(Get-Process -Name "vmware", "vmware-tray" -EA SilentlyContinue)) {
             try { Stop-Process -Id $gp.Id -Force -EA SilentlyContinue } catch {}
         }
         Start-Sleep -Seconds 2
-        Set-DisconnectSafePreferences -ResetSessionTabs
         $sop = Get-OpenVmScriptPath -TmpWork $tmpWork
         if ($sop) { $null = Invoke-OpenVmInInteractiveSession -ScriptPath $sop -ArgsString "-FixViewOnly -NoPrompt" -MaxSec $TimeoutSec -TmpWork $tmpWork }
+        $st2 = Get-GuiAttachStats -VmxList $vmxProcs
+        if ($st2.LckWithGui -eq 0 -and $st2.VmxPaths.Count -gt 0) {
+            $null = Invoke-DirectAttachRunningVmx -VmxPaths $st2.VmxPaths -TmpWork $tmpWork
+            $st2 = Get-GuiAttachStats -VmxList $vmxProcs
+        }
+        Log "HASIL POST-HEAL: gui=$($st2.GuiVis) jendela | lckWithGui=$($st2.LckWithGui)/$($vmxProcs.Count)"
     } elseif ($lckNoGui -gt 0 -or $ForceFixView -eq 1) {
         Log "DETEKSI PARTIAL/RAPID FIX: lckWithGui=$lckWithGui | lckNoGui=$lckNoGui | Force=$ForceFixView -> jalankan FixViewOnly (0 VM restart)..."
         Set-DisconnectSafePreferences
         $sop = Get-OpenVmScriptPath -TmpWork $tmpWork
         if ($sop) { $null = Invoke-OpenVmInInteractiveSession -ScriptPath $sop -ArgsString "-FixViewOnly -NoPrompt" -MaxSec $TimeoutSec -TmpWork $tmpWork }
+        $st2 = Get-GuiAttachStats -VmxList $vmxProcs
+        Log "HASIL POST-FIX: gui=$($st2.GuiVis) jendela | lckWithGui=$($st2.LckWithGui)/$($vmxProcs.Count)"
     } else {
         Log "OK! $($vmxProcs.Count) VM terverifikasi tampil LIVE di GUI ($guiVis jendela, lckWithGui=$lckWithGui, 0 black screen)."
     }
