@@ -10,7 +10,9 @@ param(
 
     [switch]$RestartVms,
 
-    [switch]$EnsureJoin
+    [switch]$EnsureJoin,
+
+    [switch]$EnsureTb32R
 )
 
 $ErrorActionPreference = "Stop"
@@ -74,13 +76,13 @@ function Is-CandidateCodeName([string]$name) {
     return ($up -match 'JOB|TB|LIMIT|BUNDIR|GLASSMODE|TRAINING|PUBLIC|PUBLIK|BEGINNER|EXPERT|CLAN|MASMED|TUTOR|ABSEN|IVOS|PW')
 }
 
-function Ensure-JoinCodeInRunningVms {
-    param([string]$VmrunExe, [string[]]$VmxList)
-    $renamed = 0; $alreadyOk = 0; $tbOrClanSkip = 0; $failed = 0
-    if (-not $VmrunExe -or $VmxList.Count -eq 0) {
-        return [PSCustomObject]@{ Renamed = 0; AlreadyOk = 0; Skipped = 0; Failed = 0 }
+function Ensure-JoinAndTb32RInRunningVms {
+    param([string]$VmrunExe, [string[]]$VmxList, [bool]$DoJoin = $false, [bool]$DoTb32R = $false)
+    $joinRenamed = 0; $joinAlreadyOk = 0; $tbRenamed = 0; $tbAlreadyOk = 0; $skipped = 0; $failed = 0
+    if (-not $VmrunExe -or $VmxList.Count -eq 0 -or (-not $DoJoin -and -not $DoTb32R)) {
+        return [PSCustomObject]@{ JoinRenamed = 0; JoinAlreadyOk = 0; TbRenamed = 0; TbAlreadyOk = 0; Skipped = 0; Failed = 0 }
     }
-    [Console]::WriteLine("[0/5] [ENSURE-JOIN] Memeriksa & memastikan kode JOIN di $($VmxList.Count) VM menyala (0% ubah idpw.txt, 0% ubah TB/CLAN)...")
+    [Console]::WriteLine("[0/5] [ENSURE-KODE] Memeriksa kode di $($VmxList.Count) VM menyala (DoJoin=$DoJoin | DoTb32R=$DoTb32R | 0% ubah idpw.txt)...")
     for ($i = 0; $i -lt $VmxList.Count; $i += 6) {
         $endIdx = [Math]::Min($i + 5, $VmxList.Count - 1)
         $batch = @($VmxList[$i..$endIdx])
@@ -109,42 +111,54 @@ function Ensure-JoinCodeInRunningVms {
                 $t = $ln.Trim()
                 if (Is-CandidateCodeName $t) { $cands += $t }
             }
-            if ($cands.Count -eq 0) { $tbOrClanSkip++; continue }
-            $vmHandled = $false
+            if ($cands.Count -eq 0) { $skipped++; continue }
             foreach ($cf in $cands) {
-                # Skip TB VMs and GB-CLAN server VMs!
-                if ($cf -match '(?i)\bTB\d*\b' -or $cf -match '(?i)\bCLAN\b' -or $cf -match '(?i)\bIVOS\b|\bABSEN\b') {
-                    $tbOrClanSkip++
-                    $vmHandled = $true
+                # Skip GB-CLAN server VMs or IVOS/ABSEN utility VMs
+                if ($cf -match '(?i)\bCLAN\b' -or $cf -match '(?i)\bIVOS\b|\bABSEN\b') {
+                    $skipped++
                     continue
                 }
-                if ($cf -notmatch '(?i)\bJOB\b') {
-                    $tbOrClanSkip++
-                    $vmHandled = $true
-                    continue
-                }
-                # JOB VM! Check JOINN -> JOIN or missing JOIN -> insert JOIN
-                $newName = $cf
-                if ($cf -match '(?i)\bJOINN+\b') {
-                    $newName = [Regex]::Replace($cf, '(?i)\bJOINN+\b', 'JOIN')
-                } elseif ($cf -notmatch '(?i)\bJOIN\b') {
-                    if ($cf -match '(?i)\bLOG\b') {
-                        $newName = [Regex]::Replace($cf, '(?i)\bLOG\b', 'JOIN LOG', 1)
-                    } else {
-                        $newName = ($cf.Trim() + ' JOIN')
+                # Case 1: TB VM (ensure 32R when -EnsureTb32R is active!)
+                if ($cf -match '(?i)\bTB\d*\b') {
+                    if (-not $DoTb32R) { $skipped++; continue }
+                    if ($cf -match '(?i)\b32R\b') {
+                        $tbAlreadyOk++
+                        continue
                     }
+                    $newTb = $cf
+                    if ($cf -match '(?i)\bJP9\b') {
+                        $newTb = [Regex]::Replace($cf, '(?i)\bJP9\b', '32R JP9', 1)
+                    } elseif ($cf -match '(?i)\bPW[A-Z0-9]+\b') {
+                        $newTb = [Regex]::Replace($cf, '(?i)(\bPW[A-Z0-9]+\b)', '$1 32R', 1)
+                    } else {
+                        $newTb = ($cf.Trim() + ' 32R')
+                    }
+                    $toRename += [PSCustomObject]@{ Kind = "TB32R"; Vmx = $pr.Vmx; Name = $pr.Name; Old = $cf; New = $newTb }
+                    continue
                 }
-                if ($newName -ceq $cf -or ($newName.ToUpperInvariant() -eq $cf.ToUpperInvariant() -and $cf -notmatch '(?i)\bJOINN+\b')) {
-                    $alreadyOk++
-                    $vmHandled = $true
-                } else {
-                    $toRename += [PSCustomObject]@{ Vmx = $pr.Vmx; Name = $pr.Name; Old = $cf; New = $newName }
-                    $vmHandled = $true
+                # Case 2: JOB VM (ensure JOIN when -EnsureJoin is active!)
+                if ($cf -match '(?i)\bJOB\b') {
+                    if (-not $DoJoin) { $skipped++; continue }
+                    $newName = $cf
+                    if ($cf -match '(?i)\bJOINN+\b') {
+                        $newName = [Regex]::Replace($cf, '(?i)\bJOINN+\b', 'JOIN')
+                    } elseif ($cf -notmatch '(?i)\bJOIN\b') {
+                        if ($cf -match '(?i)\bLOG\b') {
+                            $newName = [Regex]::Replace($cf, '(?i)\bLOG\b', 'JOIN LOG', 1)
+                        } else {
+                            $newName = ($cf.Trim() + ' JOIN')
+                        }
+                    }
+                    if ($newName -ceq $cf -or ($newName.ToUpperInvariant() -eq $cf.ToUpperInvariant() -and $cf -notmatch '(?i)\bJOINN+\b')) {
+                        $joinAlreadyOk++
+                    } else {
+                        $toRename += [PSCustomObject]@{ Kind = "JOIN"; Vmx = $pr.Vmx; Name = $pr.Name; Old = $cf; New = $newName }
+                    }
+                    continue
                 }
+                $skipped++
             }
-            if (-not $vmHandled) { $tbOrClanSkip++ }
         }
-        # Execute renames in parallel per batch
         $rProcs = @()
         foreach ($rn in $toRename) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -153,7 +167,7 @@ function Ensure-JoinCodeInRunningVms {
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $p = [System.Diagnostics.Process]::Start($psi)
-            $rProcs += [PSCustomObject]@{ Rn = $rn; Proc = $p; OutT = $p.StandardOutput.ReadToEndAsync(); ErrT = $p.StandardError.ReadToEndAsync() }
+            $rProcs += [PSCustomObject]@{ Rn = $rn; Proc = $p }
         }
         foreach ($rp in $rProcs) {
             $ok = $rp.Proc.WaitForExit(14000)
@@ -161,16 +175,16 @@ function Ensure-JoinCodeInRunningVms {
             $ec = if ($ok) { $rp.Proc.ExitCode } else { -99 }
             try { $rp.Proc.Dispose() } catch {}
             if ($ec -eq 0) {
-                $renamed++
-                [Console]::WriteLine("      [JOIN OK] $($rp.Rn.Name): '$($rp.Rn.Old)' -> '$($rp.Rn.New)'")
+                if ($rp.Rn.Kind -eq "TB32R") { $tbRenamed++ } else { $joinRenamed++ }
+                [Console]::WriteLine("      [$($rp.Rn.Kind) OK] $($rp.Rn.Name): '$($rp.Rn.Old)' -> '$($rp.Rn.New)'")
             } else {
                 $failed++
-                [Console]::WriteLine("      [JOIN WARN] $($rp.Rn.Name) rename exit=$ec")
+                [Console]::WriteLine("      [$($rp.Rn.Kind) WARN] $($rp.Rn.Name) rename exit=$ec")
             }
         }
     }
-    [Console]::WriteLine("      [ENSURE-JOIN SUMMARY] renamed=$renamed alreadyOk=$alreadyOk skippedTbOrClan=$tbOrClanSkip failed=$failed")
-    return [PSCustomObject]@{ Renamed = $renamed; AlreadyOk = $alreadyOk; Skipped = $tbOrClanSkip; Failed = $failed }
+    [Console]::WriteLine("      [ENSURE-KODE SUMMARY] joinRenamed=$joinRenamed joinOk=$joinAlreadyOk tb32rRenamed=$tbRenamed tb32rOk=$tbAlreadyOk skipped=$skipped failed=$failed")
+    return [PSCustomObject]@{ JoinRenamed = $joinRenamed; JoinAlreadyOk = $joinAlreadyOk; TbRenamed = $tbRenamed; TbAlreadyOk = $tbAlreadyOk; Skipped = $skipped; Failed = $failed }
 }
 
 function Get-VmxSortOrder([string]$vp) {
@@ -502,9 +516,10 @@ try {
     Write-Output "Target Documents : $realMacro"
     Write-Output "Clan PC Ini      : $clanName"
     Write-Output "Ensure JOIN Kode : $(if ($EnsureJoin) { 'YA (JOINN -> JOIN pada VM JOB)' } else { 'TIDAK' })"
+    Write-Output "Ensure TB 32R    : $(if ($EnsureTb32R) { 'YA (+32R pada VM TB V2/D1)' } else { 'TIDAK' })"
     Write-Output "Restart Semua VM : $(if ($RestartVms) { 'YA' } else { 'TIDAK' })"
 
-    # 0. Deteksi VM menyala + (jika -EnsureJoin aktif) perbaiki JOINN -> JOIN saat VM masih hidup (sebelum shutdown!)
+    # 0. Deteksi VM menyala + (jika -EnsureJoin / -EnsureTb32R aktif) rapikan kode saat VM masih hidup (sebelum shutdown!)
     $vmrun = Resolve-Vmrun
     $vmsToRestart = @()
     if ($vmrun) {
@@ -514,9 +529,9 @@ try {
             if ($t -match '\.vmx$') { $vmsToRestart += $t }
         }
     }
-    if ($EnsureJoin -and $vmrun -and $vmsToRestart.Count -gt 0) {
-        $jRes = Ensure-JoinCodeInRunningVms -VmrunExe $vmrun -VmxList $vmsToRestart
-        Write-Output ("      [JOIN RESULT] renamed=$($jRes.Renamed) alreadyOk=$($jRes.AlreadyOk) skipped=$($jRes.Skipped) failed=$($jRes.Failed)")
+    if (($EnsureJoin -or $EnsureTb32R) -and $vmrun -and $vmsToRestart.Count -gt 0) {
+        $jRes = Ensure-JoinAndTb32RInRunningVms -VmrunExe $vmrun -VmxList $vmsToRestart -DoJoin ([bool]$EnsureJoin) -DoTb32R ([bool]$EnsureTb32R)
+        Write-Output ("      [KODE RESULT] joinRenamed=$($jRes.JoinRenamed) joinOk=$($jRes.JoinAlreadyOk) tb32rRenamed=$($jRes.TbRenamed) tb32rOk=$($jRes.TbAlreadyOk) skipped=$($jRes.Skipped) failed=$($jRes.Failed)")
     }
 
     # 1. Download Master .mcr terbaru dari Hub
