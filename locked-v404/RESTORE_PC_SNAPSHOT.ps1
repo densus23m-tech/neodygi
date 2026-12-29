@@ -1511,6 +1511,24 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         } catch {}
         return $false
     }
+    # Pre-Start Lock Cleanup (100% safe since all target VMs are powered off: prevents 'A file access error occurred'!)
+    $preLocks = 0
+    foreach ($vxClean in $vmxTargets) {
+        if (& $testAlive $vxClean) { continue }
+        try {
+            $vdC = Split-Path -Parent $vxClean
+            if ($vdC -and (Test-Path -LiteralPath $vdC)) {
+                foreach ($lf in @(Get-ChildItem -LiteralPath $vdC -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                    Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+                    $preLocks++
+                }
+            }
+        } catch {}
+    }
+    if ($preLocks -gt 0) {
+        Write-Output "      [PRE-START CLEAN] Dibersihkan $preLocks file/folder lock (.lck/.vmss) sisa sebelum menyalakan VM."
+    }
+
     $totalWaves = [int][Math]::Ceiling($vmxTargets.Count / [double]$waveSize)
     $stOk = 0; $stFail = 0
     $failedStart = New-Object 'System.Collections.Generic.List[object]'
@@ -1558,7 +1576,7 @@ Set-Content -LiteralPath "$sopDoneFlag" -Value "EXIT=`$LASTEXITCODE" -Encoding U
         }
     }
     if ($failedStart.Count -gt 0) {
-        $pending = @($failedStart)
+        $pending = @($failedStart.ToArray())
         for ($round = 1; $round -le 2 -and $pending.Count -gt 0; $round++) {
             Write-Output "      [RETRY SWEEP #$round] Menunggu 18 detik agar RAM/VMAuthd reda -> menyalakan ulang $($pending.Count) VM..."
             Start-Sleep -Seconds 18
