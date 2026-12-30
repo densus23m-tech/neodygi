@@ -67,6 +67,10 @@ $res = [ordered]@{
     pingInetAvgMs = -1
     pbTcpEst     = 0
     pbTcpTw      = 0
+    vmnetDhcpRun = $null
+    vmnetNatRun  = $null
+    vmnet8Ip     = ""
+    vmnetConfOk  = $null
     hostStage    = ""
     hostRefill   = ""
     bcDupLogin   = 0
@@ -211,6 +215,16 @@ try {
         $pIn = (ping -n 3 -w 800 1.1.1.1 2>&1) -join ' '
         if ($pIn -match '\((\d+)% loss\)') { $res.pingInetLoss = [int]$Matches[1] }
         if ($pIn -match 'Average = (\d+)ms') { $res.pingInetAvgMs = [int]$Matches[1] }
+    }
+    $svDhcp = Get-Service -Name "VMnetDHCP" -EA SilentlyContinue
+    $svNat  = Get-Service -Name "VMware NAT Service" -EA SilentlyContinue
+    if ($svDhcp -and $svNat) {
+        $res.vmnetDhcpRun = ($svDhcp.Status -eq 'Running')
+        $res.vmnetNatRun  = ($svNat.Status -eq 'Running')
+        $v8Obj = Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1
+        if ($v8Obj) { $res.vmnet8Ip = [string]$v8Obj.IPAddress }
+        $ves8P = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments\8"
+        $res.vmnetConfOk = ((Test-Path "C:\ProgramData\VMware\vmnetdhcp.conf") -and (Test-Path "C:\ProgramData\VMware\vmnetnat.conf") -and (Test-Path $ves8P))
     }
 } catch {}
 

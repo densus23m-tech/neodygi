@@ -1524,6 +1524,63 @@ if ($RestartVms -eq 1) {
                     }
                 }
             }
+            # VMware NAT + DHCP Self-Heal (mencegah semua VM boot dengan internet silang merah X pasca instal ulang VMware!)
+            $sDhcpR = Get-Service -Name "VMnetDHCP" -EA SilentlyContinue
+            $sNatR  = Get-Service -Name "VMware NAT Service" -EA SilentlyContinue
+            if ($sDhcpR -and $sNatR) {
+                $pvR = "C:\ProgramData\VMware"
+                $dfR = Join-Path $pvR "vmnetdhcp.conf"
+                $nfR = Join-Path $pvR "vmnetnat.conf"
+                $v8k = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments\8"
+                $v8i = (Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1).IPAddress
+                $needVmnetFix = (-not ((Test-Path $dfR) -and ((Get-Item $dfR -EA SilentlyContinue).Length -gt 100))) -or
+                                (-not ((Test-Path $nfR) -and ((Get-Item $nfR -EA SilentlyContinue).Length -gt 100))) -or
+                                (-not ((Test-Path $v8k) -and ((Get-ItemProperty -LiteralPath $v8k -Name "ListenTo" -EA SilentlyContinue).ListenTo -eq 1))) -or
+                                (-not ($v8i -and ($v8i -notmatch '^169\.254\.'))) -or
+                                ($sDhcpR.Status -ne 'Running') -or ($sNatR.Status -ne 'Running') -or
+                                ($sDhcpR.StartType -eq 'Disabled') -or ($sNatR.StartType -eq 'Disabled')
+                if ($needVmnetFix) {
+                    $uOct = New-Object 'System.Collections.Generic.HashSet[int]'
+                    foreach ($pipR in @(Get-NetIPAddress -AddressFamily IPv4 -EA SilentlyContinue | Where-Object { $_.InterfaceAlias -notmatch 'VMnet|Loopback' })) {
+                        if ($pipR.IPAddress -match '^192\.168\.(\d+)\.') { $null = $uOct.Add([int]$Matches[1]) }
+                    }
+                    $o8 = 188; while ($uOct.Contains($o8)) { $o8++ }; $null = $uOct.Add($o8)
+                    $o1 = 184; while ($uOct.Contains($o1)) { $o1++ }
+                    $m8 = ((Get-NetAdapter -Name "*VMnet8*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':'); if (-not $m8) { $m8 = "00:50:56:C0:00:08" }
+                    $m1 = ((Get-NetAdapter -Name "*VMnet1*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':'); if (-not $m1) { $m1 = "00:50:56:C0:00:01" }
+                    Stop-Service -Name "VMnetDHCP","VMware NAT Service" -Force -EA SilentlyContinue
+                    Start-Sleep -Seconds 1
+                    if (-not (Test-Path $pvR)) { New-Item -ItemType Directory -Path $pvR -Force | Out-Null }
+                    if (-not ((Test-Path $dfR) -and ((Get-Item $dfR -EA SilentlyContinue).Length -gt 100))) {
+                        $dBody = "allow unknown-clients;`r`ndefault-lease-time 1800;`r`nmax-lease-time 7200;`r`nsubnet 192.168.$o1.0 netmask 255.255.255.0 {`r`nrange 192.168.$o1.128 192.168.$o1.254;`r`noption broadcast-address 192.168.$o1.255;`r`noption domain-name-servers 192.168.$o1.1;`r`noption domain-name `"localdomain`";`r`ndefault-lease-time 1800;`r`nmax-lease-time 7200;`r`n}`r`nhost VMnet1 { hardware ethernet $m1; fixed-address 192.168.$o1.1; option domain-name-servers 0.0.0.0; option domain-name `"`"; }`r`nsubnet 192.168.$o8.0 netmask 255.255.255.0 {`r`nrange 192.168.$o8.128 192.168.$o8.254;`r`noption broadcast-address 192.168.$o8.255;`r`noption domain-name-servers 192.168.$o8.2;`r`noption domain-name `"localdomain`";`r`noption netbios-name-servers 192.168.$o8.2;`r`noption routers 192.168.$o8.2;`r`ndefault-lease-time 1800;`r`nmax-lease-time 7200;`r`n}`r`nhost VMnet8 { hardware ethernet $m8; fixed-address 192.168.$o8.1; option domain-name-servers 0.0.0.0; option domain-name `"`"; option routers 0.0.0.0; }`r`n"
+                        [System.IO.File]::WriteAllText($dfR, $dBody, [System.Text.Encoding]::ASCII)
+                    }
+                    if (-not ((Test-Path $nfR) -and ((Get-Item $nfR -EA SilentlyContinue).Length -gt 100))) {
+                        $nBody = "[host]`r`nip = 192.168.$o8.2/24`r`nhostMAC = $m8`r`ndevice = vmnet8`r`nactiveFTP = 1`r`nallowAnyOUI = 1`r`nresetConnectionOnLinkDown = 1`r`nresetConnectionOnDestLocalHost = 1`r`nnatIp6Enable = 0`r`n[udp]`r`ntimeout = 60`r`n[netbios]`r`nnbnsTimeout = 2`r`nnbnsRetries = 3`r`nnbdsTimeout = 3`r`n[dns]`r`npolicy = order,rotate`r`ntimeout = 2`r`nretries = 3`r`nautodetect = 1`r`n[incomingtcp]`r`n[incomingudp]`r`n"
+                        [System.IO.File]::WriteAllText($nfR, $nBody, [System.Text.Encoding]::ASCII)
+                    }
+                    $lfR = Join-Path $pvR "vmnetdhcp.leases"; if (-not (Test-Path $lfR)) { [System.IO.File]::WriteAllText($lfR, "", [System.Text.Encoding]::ASCII) }
+                    $rbR = "HKLM:\SOFTWARE\WOW6432Node\VMware, Inc.\VMnetLib\VMnetConfig"
+                    foreach ($rkR in @("$rbR\vmnet1","$rbR\vmnet1\DHCP","$rbR\vmnet8","$rbR\vmnet8\DHCP","$rbR\vmnet8\NAT")) { if (-not (Test-Path $rkR)) { New-Item -Path $rkR -Force | Out-Null } }
+                    Set-ItemProperty -LiteralPath "$rbR\vmnet1" -Name "IPSubnetAddress" -Value "192.168.$o1.0" -Type String -EA SilentlyContinue
+                    Set-ItemProperty -LiteralPath "$rbR\vmnet1\DHCP" -Name "UseDHCP" -Value 1 -Type DWord -EA SilentlyContinue
+                    Set-ItemProperty -LiteralPath "$rbR\vmnet8" -Name "IPSubnetAddress" -Value "192.168.$o8.0" -Type String -EA SilentlyContinue
+                    Set-ItemProperty -LiteralPath "$rbR\vmnet8\DHCP" -Name "UseDHCP" -Value 1 -Type DWord -EA SilentlyContinue
+                    Set-ItemProperty -LiteralPath "$rbR\vmnet8\NAT" -Name "UseNAT" -Value 1 -Type DWord -EA SilentlyContinue
+                    $vrR = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments"
+                    foreach ($sgR in @(@{id="1";ip="192.168.$o1.1"},@{id="8";ip="192.168.$o8.1"})) {
+                        $kpR = "$vrR\$($sgR.id)"; if (-not (Test-Path $kpR)) { New-Item -Path $kpR -Force | Out-Null }
+                        Set-ItemProperty -LiteralPath $kpR -Name "HostIpAddress" -Value ([BitConverter]::ToInt32([System.Net.IPAddress]::Parse($sgR.ip).GetAddressBytes(), 0)) -Type DWord -EA SilentlyContinue
+                        Set-ItemProperty -LiteralPath $kpR -Name "ListenTo" -Value 1 -Type DWord -EA SilentlyContinue
+                    }
+                    Set-Service -Name "VMnetDHCP","VMware NAT Service" -StartupType Automatic -EA SilentlyContinue
+                    Start-Service -Name "VMnetDHCP","VMware NAT Service" -EA SilentlyContinue
+                    Start-Sleep -Seconds 2
+                    ipconfig /renew "VMware Network Adapter VMnet8" >$null 2>&1
+                    ipconfig /renew "VMware Network Adapter VMnet1" >$null 2>&1
+                    Write-Output "      [VMNET8 SELF-HEAL] VMware NAT+DHCP otomatis diperbaiki sebelum boot VM (192.168.$o8.0/24)."
+                }
+            }
         } catch {}
         Write-Output "      [AUTO-TUNE PATEN] VMX dituning (vram64+pshare+MemTrim=30): $tunedVmx/$($vmxTargets.Count) file | Host: PageCombining+HighPerf+NoOverlay+NIC-EcoOff OK"
     } catch {}

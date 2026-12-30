@@ -240,6 +240,173 @@ try {
     $out.after.chromeMB = if ($out.after.chromeProcs -gt 0) { [math]::Round((((Get-Process -Name "chrome" -EA SilentlyContinue) | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1) } else { 0 }
 } catch {}
 
+# 5B. VMware NAT + DHCP Virtual Network Self-Heal (ZERO-TOUCH if already healthy!)
+try {
+    $svcDhcp = Get-Service -Name "VMnetDHCP" -EA SilentlyContinue
+    $svcNat  = Get-Service -Name "VMware NAT Service" -EA SilentlyContinue
+    if ($svcDhcp -and $svcNat) {
+        $progVm   = "C:\ProgramData\VMware"
+        $dhcpFile = Join-Path $progVm "vmnetdhcp.conf"
+        $natFile  = Join-Path $progVm "vmnetnat.conf"
+        $ves8Key  = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments\8"
+        $vm8Obj   = Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1
+        $vm8IpCur = if ($vm8Obj) { [string]$vm8Obj.IPAddress } else { "" }
+        $confOk   = ((Test-Path $dhcpFile) -and ((Get-Item $dhcpFile -EA SilentlyContinue).Length -gt 100)) -and
+                    ((Test-Path $natFile)  -and ((Get-Item $natFile  -EA SilentlyContinue).Length -gt 100))
+        $ves8Ok   = (Test-Path $ves8Key) -and ((Get-ItemProperty -LiteralPath $ves8Key -Name "ListenTo" -EA SilentlyContinue).ListenTo -eq 1)
+        $vm8IpOk  = ($vm8IpCur -and ($vm8IpCur -notmatch '^169\.254\.'))
+        $svcOk    = ($svcDhcp.Status -eq 'Running') -and ($svcNat.Status -eq 'Running') -and ($svcDhcp.StartType -ne 'Disabled') -and ($svcNat.StartType -ne 'Disabled')
+
+        $out.before.vmnetHealthy = ($confOk -and $ves8Ok -and $vm8IpOk -and $svcOk)
+        $out.before.vmnet8Ip = $vm8IpCur
+
+        if (-not ($confOk -and $ves8Ok -and $vm8IpOk -and $svcOk)) {
+            $physIps = @(Get-NetIPAddress -AddressFamily IPv4 -EA SilentlyContinue |
+                Where-Object { $_.InterfaceAlias -notmatch 'VMnet|Loopback' -and $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
+                ForEach-Object { $_.IPAddress })
+            $usedOct = New-Object 'System.Collections.Generic.HashSet[int]'
+            foreach ($pip in $physIps) { if ($pip -match '^192\.168\.(\d+)\.') { $null = $usedOct.Add([int]$Matches[1]) } }
+
+            $regBase = "HKLM:\SOFTWARE\WOW6432Node\VMware, Inc.\VMnetLib\VMnetConfig"
+            $curSub8 = (Get-ItemProperty -LiteralPath "$regBase\vmnet8" -Name "IPSubnetAddress" -EA SilentlyContinue).IPSubnetAddress
+            $curSub1 = (Get-ItemProperty -LiteralPath "$regBase\vmnet1" -Name "IPSubnetAddress" -EA SilentlyContinue).IPSubnetAddress
+            $oct8 = if ($curSub8 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 188 }
+            while ($usedOct.Contains($oct8)) { $oct8++ }
+            $null = $usedOct.Add($oct8)
+            $oct1 = if ($curSub1 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 184 }
+            while ($usedOct.Contains($oct1)) { $oct1++ }
+
+            $mac8 = ((Get-NetAdapter -Name "*VMnet8*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':')
+            if (-not $mac8) { $mac8 = "00:50:56:C0:00:08" }
+            $mac1 = ((Get-NetAdapter -Name "*VMnet1*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':')
+            if (-not $mac1) { $mac1 = "00:50:56:C0:00:01" }
+
+            Stop-Service -Name "VMnetDHCP" -Force -EA SilentlyContinue
+            Stop-Service -Name "VMware NAT Service" -Force -EA SilentlyContinue
+            Start-Sleep -Seconds 1
+            if (-not (Test-Path $progVm)) { New-Item -ItemType Directory -Path $progVm -Force | Out-Null }
+
+            if (-not ((Test-Path $dhcpFile) -and ((Get-Item $dhcpFile -EA SilentlyContinue).Length -gt 100))) {
+                $nowSt = (Get-Date).ToString("MM/dd/yy HH:mm:ss")
+                $dhcpTxt = @"
+allow unknown-clients;
+default-lease-time 1800;
+max-lease-time 7200;
+
+# Virtual ethernet segment 1 ($nowSt)
+subnet 192.168.$oct1.0 netmask 255.255.255.0 {
+range 192.168.$oct1.128 192.168.$oct1.254;
+option broadcast-address 192.168.$oct1.255;
+option domain-name-servers 192.168.$oct1.1;
+option domain-name "localdomain";
+default-lease-time 1800;
+max-lease-time 7200;
+}
+host VMnet1 {
+    hardware ethernet $mac1;
+    fixed-address 192.168.$oct1.1;
+    option domain-name-servers 0.0.0.0;
+    option domain-name "";
+}
+# End
+
+# Virtual ethernet segment 8 ($nowSt)
+subnet 192.168.$oct8.0 netmask 255.255.255.0 {
+range 192.168.$oct8.128 192.168.$oct8.254;
+option broadcast-address 192.168.$oct8.255;
+option domain-name-servers 192.168.$oct8.2;
+option domain-name "localdomain";
+option netbios-name-servers 192.168.$oct8.2;
+option routers 192.168.$oct8.2;
+default-lease-time 1800;
+max-lease-time 7200;
+}
+host VMnet8 {
+    hardware ethernet $mac8;
+    fixed-address 192.168.$oct8.1;
+    option domain-name-servers 0.0.0.0;
+    option domain-name "";
+    option routers 0.0.0.0;
+}
+# End
+"@
+                [System.IO.File]::WriteAllText($dhcpFile, $dhcpTxt, [System.Text.Encoding]::ASCII)
+            }
+            if (-not ((Test-Path $natFile) -and ((Get-Item $natFile -EA SilentlyContinue).Length -gt 100))) {
+                $natTxt = @"
+# Windows NAT configuration file
+[host]
+ip = 192.168.$oct8.2/24
+hostMAC = $mac8
+device = vmnet8
+activeFTP = 1
+allowAnyOUI = 1
+resetConnectionOnLinkDown = 1
+resetConnectionOnDestLocalHost = 1
+natIp6Enable = 0
+natIp6Prefix = fd15:4ba5:5a2b:1008::/64
+
+[udp]
+timeout = 60
+
+[netbios]
+nbnsTimeout = 2
+nbnsRetries = 3
+nbdsTimeout = 3
+
+[dns]
+policy = order,rotate
+timeout = 2
+retries = 3
+autodetect = 1
+
+[incomingtcp]
+
+[incomingudp]
+"@
+                [System.IO.File]::WriteAllText($natFile, $natTxt, [System.Text.Encoding]::ASCII)
+            }
+            $leaseFile = Join-Path $progVm "vmnetdhcp.leases"
+            if (-not (Test-Path $leaseFile)) { [System.IO.File]::WriteAllText($leaseFile, "", [System.Text.Encoding]::ASCII) }
+
+            foreach ($rk in @("$regBase\vmnet1","$regBase\vmnet1\DHCP","$regBase\vmnet8","$regBase\vmnet8\DHCP","$regBase\vmnet8\NAT")) {
+                if (-not (Test-Path $rk)) { New-Item -Path $rk -Force | Out-Null }
+            }
+            Set-ItemProperty -LiteralPath "$regBase\vmnet1"      -Name "IPSubnetAddress" -Value "192.168.$oct1.0" -Type String -EA SilentlyContinue
+            Set-ItemProperty -LiteralPath "$regBase\vmnet1\DHCP" -Name "UseDHCP"         -Value 1                 -Type DWord  -EA SilentlyContinue
+            Set-ItemProperty -LiteralPath "$regBase\vmnet8"      -Name "IPSubnetAddress" -Value "192.168.$oct8.0" -Type String -EA SilentlyContinue
+            Set-ItemProperty -LiteralPath "$regBase\vmnet8\DHCP" -Name "UseDHCP"         -Value 1                 -Type DWord  -EA SilentlyContinue
+            Set-ItemProperty -LiteralPath "$regBase\vmnet8\NAT"  -Name "UseNAT"          -Value 1                 -Type DWord  -EA SilentlyContinue
+
+            $vesRoot = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments"
+            foreach ($sg in @(
+                @{ id="1"; ip="192.168.$oct1.1" },
+                @{ id="8"; ip="192.168.$oct8.1" }
+            )) {
+                $kp = "$vesRoot\$($sg.id)"
+                if (-not (Test-Path $kp)) { New-Item -Path $kp -Force | Out-Null }
+                $dwIp = [BitConverter]::ToInt32([System.Net.IPAddress]::Parse($sg.ip).GetAddressBytes(), 0)
+                Set-ItemProperty -LiteralPath $kp -Name "HostIpAddress" -Value $dwIp -Type DWord -EA SilentlyContinue
+                Set-ItemProperty -LiteralPath $kp -Name "ListenTo"      -Value 1     -Type DWord -EA SilentlyContinue
+            }
+
+            Set-Service -Name "VMnetDHCP" -StartupType Automatic -EA SilentlyContinue
+            Set-Service -Name "VMware NAT Service" -StartupType Automatic -EA SilentlyContinue
+            Start-Service -Name "VMnetDHCP" -EA SilentlyContinue
+            Start-Service -Name "VMware NAT Service" -EA SilentlyContinue
+            Start-Sleep -Seconds 3
+            ipconfig /renew "VMware Network Adapter VMnet8" >$null 2>&1
+            ipconfig /renew "VMware Network Adapter VMnet1" >$null 2>&1
+            Start-Sleep -Seconds 1
+            $vm8After = (Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1).IPAddress
+            $out.after.vmnet8Ip = [string]$vm8After
+            $out.changes += "VMnet8:AutoHealed(192.168.$oct8.0/24->Host:$vm8After)"
+        } else {
+            $out.after.vmnet8Ip = $vm8IpCur
+        }
+    }
+} catch {}
+
 # 6. Quick post-opt VRAM, RAM & Clock check
 try {
     $osA = Get-CimInstance Win32_OperatingSystem
