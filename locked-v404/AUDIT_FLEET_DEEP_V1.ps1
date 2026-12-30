@@ -284,19 +284,41 @@ try {
     $res.vmxDupMac = @($macMap.GetEnumerator() | Where-Object { $_.Value -gt 1 }).Count
 } catch {}
 
-# 7. PARALLEL INSIDE-VM AUDIT (4 threads across ALL running VMs -> ~18-25s total!)
+# 7. PARALLEL INSIDE-VM AUDIT (5 threads, 3 vmrun calls/VM -> ~20-25s total!)
 try {
     $batHost = Join-Path $tmpRoot "vaud.bat"
     $batCode = @'
 @echo off
+setlocal enabledelayedexpansion
 echo START > C:\Windows\Temp\va.txt
-if exist "C:\Users\Administrator\Desktop\ZLauncher.lnk" (echo ZLNK=1 >> C:\Windows\Temp\va.txt) else (echo ZLNK=0 >> C:\Windows\Temp\va.txt)
+set "ZOK=0"
+for %%F in ("C:\Users\Administrator\Desktop\*Launch*.*" "C:\Users\Public\Desktop\*Launch*.*" "C:\Users\Administrator\Desktop\*PB*.*" "C:\Users\Administrator\Desktop\*Point*.*") do if exist "%%~F" set "ZOK=1"
+echo ZLNK=!ZOK! >> C:\Windows\Temp\va.txt
 for /f "delims=" %%A in ('dir /b C:\BUNDIR* C:\KILL* C:\MASMED* C:\TUTOR* 2^>nul') do echo KODE=%%A >> C:\Windows\Temp\va.txt
+if exist "C:\ID\idpw.txt" (
+  echo IDFILE=1 >> C:\Windows\Temp\va.txt
+  for /f "usebackq tokens=1,2 delims=|:	 " %%A in ("C:\ID\idpw.txt") do echo IDL=%%A %%B >> C:\Windows\Temp\va.txt
+) else (
+  echo IDFILE=0 >> C:\Windows\Temp\va.txt
+)
+if exist "C:\VMQueueAgent\agent.log" (
+  for /f "delims=" %%C in ('findstr /i "PB_CRASH" "C:\VMQueueAgent\agent.log" 2^>nul') do echo CRASH=%%C >> C:\Windows\Temp\va.txt
+)
+if exist "C:\Ssc\LogPB.txt" (
+  set "LPN=0"
+  for /f "usebackq delims=" %%L in ("C:\Ssc\LogPB.txt") do (
+    if !LPN! LSS 2 (
+      echo LP=%%L >> C:\Windows\Temp\va.txt
+      set /a LPN+=1
+    )
+  )
+)
+echo ===TASKS=== >> C:\Windows\Temp\va.txt
 tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
 '@
     [System.IO.File]::WriteAllText($batHost, $batCode, [System.Text.Encoding]::ASCII)
 
-    $pool = [runspacefactory]::CreateRunspacePool(1, 4)
+    $pool = [runspacefactory]::CreateRunspacePool(1, 5)
     $pool.Open()
     $handles = @()
 
@@ -323,9 +345,6 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             kode=""; idStat="NONE"; idUser=""; crash30=0; lastLp=""
         }
         $vaLoc = Join-Path $tmpRoot "va_$safe.txt"
-        $idLoc = Join-Path $tmpRoot "id_$safe.txt"
-        $agLoc = Join-Path $tmpRoot "ag_$safe.txt"
-        $lpLoc = Join-Path $tmpRoot "lp_$safe.txt"
 
         $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batHost`" `"C:\Windows\Temp\vaud.bat`"" 12000
         if ($r1.ec -ne 0) {
@@ -335,60 +354,48 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             $r3 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\va.txt`" `"$vaLoc`"" 12000
             if (Test-Path $vaLoc) {
                 $o.ok = $true
+                $cut = (Get-Date).AddMinutes(-30)
+                $idFile = 0; $idLines = 0
+                $hasPb = $false; $hasErr = $false; $hasRed = $false; $hasKelar = $false
                 foreach ($ln in (Get-Content $vaLoc)) {
                     if ($ln -match '^ZLNK=(\d)') { $o.zlnk = [int]$Matches[1] }
                     elseif ($ln -match '^KODE=(.+)$') { $o.kode = $Matches[1].Trim() }
+                    elseif ($ln -match '^IDFILE=(\d)') { $idFile = [int]$Matches[1] }
+                    elseif ($ln -match '^IDL=(\S+)\s*(.*)$') {
+                        $idLines++
+                        $k = $Matches[1].Trim(); $u = $Matches[2].Trim()
+                        if ($k -ieq 'idpb') { $hasPb = $true; if (-not $o.idUser -and $u) { $o.idUser = $u } }
+                        elseif ($k -ieq 'id_ERROR') { $hasErr = $true }
+                        elseif ($k -ieq 'id_RED') { $hasRed = $true }
+                        elseif ($k -ieq 'id_Kelar') { $hasKelar = $true }
+                    }
+                    elseif ($ln -match '^CRASH=\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]') {
+                        try {
+                            $dt = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $null)
+                            if ($dt -ge $cut) { $o.crash30++ }
+                        } catch {}
+                    }
+                    elseif ($ln -match '^LP=(.+)$' -and -not $o.lastLp) {
+                        $lpv = $Matches[1].Trim()
+                        if ($lpv -match '\|\s*(\d\d:\d\d:\d\d)\s*\|\s*(.+)$') { $o.lastLp = "$($Matches[1]) $($Matches[2].Trim())" }
+                        elseif ($lpv.Length -gt 0) { $o.lastLp = $lpv.Substring(0, [Math]::Min(60, $lpv.Length)) }
+                    }
                     elseif ($ln -match '^"PointBlank\.exe"') { $o.pb = 1 }
                     elseif ($ln -match '^"MacroRecorder\.exe"') { $o.macro = 1 }
                     elseif ($ln -match '^"ZLauncher\.exe"') { $o.zl = 1 }
                     elseif ($ln -match '^"VMQueueAgent\.exe"') { $o.agent = 1 }
                     elseif ($ln -match '^"notepad\.exe"') { $o.np = 1 }
                 }
-            } else {
-                $o.err = "r2=$($r2.ec):$($r2.msg) | r3=$($r3.ec):$($r3.msg)"
-            }
-            # Read idpw.txt (extract ONLY status + username, NEVER password!)
-            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\ID\idpw.txt`" `"$idLoc`"" 8000 | Out-Null
-            if (Test-Path $idLoc) {
-                $idLines = @(Get-Content $idLoc | Where-Object { $_.Trim() -ne '' })
-                if ($idLines.Count -eq 0) { $o.idStat = "EMPTY" }
-                else {
-                    $hasPb = $false; $hasErr = $false; $hasRed = $false; $hasKelar = $false
-                    foreach ($il in $idLines) {
-                        if ($il -match '^\s*idpb:\s*([^\s:|]+)') { $hasPb = $true; if (-not $o.idUser) { $o.idUser = $Matches[1] } }
-                        elseif ($il -match '^\s*id_ERROR:') { $hasErr = $true }
-                        elseif ($il -match '^\s*id_RED:') { $hasRed = $true }
-                        elseif ($il -match '^\s*id_Kelar:') { $hasKelar = $true }
-                    }
-                    if ($hasPb) { $o.idStat = "ACTIVE" }
+                if ($idFile -eq 1) {
+                    if ($idLines -eq 0) { $o.idStat = "EMPTY" }
+                    elseif ($hasPb) { $o.idStat = "ACTIVE" }
                     elseif ($hasErr) { $o.idStat = "ID_ERROR" }
                     elseif ($hasRed) { $o.idStat = "ID_RED" }
                     elseif ($hasKelar) { $o.idStat = "ALL_KELAR" }
                     else { $o.idStat = "OTHER" }
                 }
-            }
-            # Read agent.log tail 12 -> count PB_CRASH in last 30 min
-            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 8000 | Out-Null
-            if (Test-Path $agLoc) {
-                $cut = (Get-Date).AddMinutes(-30)
-                foreach ($al in (Get-Content $agLoc -Tail 12)) {
-                    if ($al -match '^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\].*PB_CRASH') {
-                        try {
-                            $dt = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $null)
-                            if ($dt -ge $cut) { $o.crash30++ }
-                        } catch {}
-                    }
-                }
-            }
-            # Read LogPB top 2 if PB not running or crash30 >= 2
-            if ($o.pb -eq 0 -or $o.crash30 -ge 2) {
-                Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Ssc\LogPB.txt`" `"$lpLoc`"" 6000 | Out-Null
-                if (Test-Path $lpLoc) {
-                    $top = @(Get-Content $lpLoc -TotalCount 4 | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
-                    if ($top.Count -gt 0 -and $top[0] -match '\|\s*(\d\d:\d\d:\d\d)\s*\|\s*(.+)$') {
-                        $o.lastLp = "$($Matches[1]) $($Matches[2].Trim())"
-                    }
-                }
+            } else {
+                $o.err = "r2=$($r2.ec):$($r2.msg) | r3=$($r3.ec):$($r3.msg)"
             }
         }
         return [PSCustomObject]$o
