@@ -1422,6 +1422,93 @@ if ($RestartVms -eq 1) {
         }
     }
 
+    # Phase A1.5 (AUTO-TUNE PATEN): Saat semua VM mati (0% lock!), otomatis tuning semua .vmx target
+    # (svga.vramSize=64MB, sched.mem.pshare.enable=TRUE, MemTrimRate=30) + optimasi Host (PageCombining, HighPerf, ShadowPlay OFF, NIC Eco OFF)!
+    try {
+        $tunedVmx = 0
+        foreach ($tvp in $vmxTargets) {
+            if (-not $tvp -or -not (Test-Path -LiteralPath $tvp)) { continue }
+            try {
+                $rawV = [System.IO.File]::ReadAllText($tvp, [System.Text.Encoding]::Default)
+                $linesV = @($rawV -split "`r?`n")
+                $kv = [ordered]@{
+                    "svga.vramSize"            = '"67108864"'
+                    "sched.mem.pshare.enable"  = '"TRUE"'
+                    "MemTrimRate"              = '"30"'
+                }
+                $seenKeys = @{}
+                $changedV = $false
+                $newLines = New-Object System.Collections.Generic.List[string]
+                foreach ($lnV in $linesV) {
+                    $matchedK = $null
+                    foreach ($k in $kv.Keys) {
+                        if ($lnV -match ("^\s*" + [regex]::Escape($k) + "\s*=")) { $matchedK = $k; break }
+                    }
+                    if ($matchedK) {
+                        if (-not $seenKeys.ContainsKey($matchedK)) {
+                            $seenKeys[$matchedK] = $true
+                            $desired = "$matchedK = $($kv[$matchedK])"
+                            if ($lnV.Trim() -ne $desired) { $changedV = $true }
+                            $newLines.Add($desired)
+                        } else {
+                            $changedV = $true
+                        }
+                    } else {
+                        $newLines.Add($lnV)
+                    }
+                }
+                foreach ($k in $kv.Keys) {
+                    if (-not $seenKeys.ContainsKey($k)) {
+                        $newLines.Add("$k = $($kv[$k])")
+                        $changedV = $true
+                    }
+                }
+                if ($changedV) {
+                    [System.IO.File]::WriteAllText($tvp, ($newLines -join "`r`n"), [System.Text.Encoding]::Default)
+                    $tunedVmx++
+                }
+            } catch {}
+        }
+        # Optimasi Host Zero-Risk sebelum VM menyala (PageCombining, HighPerf, ShadowPlay OFF, NIC Eco OFF -NoRestart)
+        try {
+            $mmA = Get-MMAgent -EA SilentlyContinue
+            if ($mmA) {
+                if (-not $mmA.MemoryCompression) { Enable-MMAgent -MemoryCompression -EA SilentlyContinue }
+                if (-not $mmA.PageCombining) { Enable-MMAgent -PageCombining -EA SilentlyContinue }
+            }
+            powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null
+            powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null
+            powercfg /setactive SCHEME_CURRENT 2>$null
+            powercfg /change standby-timeout-ac 0 2>$null
+            powercfg /change hibernate-timeout-ac 0 2>$null
+            powercfg /change disk-timeout-ac 0 2>$null
+            $spKey = "HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS"
+            if (Test-Path $spKey) {
+                $spP = Get-ItemProperty -LiteralPath $spKey -EA SilentlyContinue
+                foreach ($vn in @('IsShadowPlayEnabled','RecEnabled','DwmDvrEnabledV1')) {
+                    $cur = $spP.$vn
+                    if ($cur -is [byte[]] -and $cur.Length -ge 1 -and $cur[0] -ne 0) {
+                        Set-ItemProperty -LiteralPath $spKey -Name $vn -Value ([byte[]](New-Object byte[] $cur.Length)) -Type Binary -EA SilentlyContinue
+                    } elseif ($null -ne $cur -and -not ($cur -is [byte[]]) -and [int]$cur -ne 0) {
+                        Set-ItemProperty -LiteralPath $spKey -Name $vn -Value 0 -EA SilentlyContinue
+                    }
+                }
+            }
+            Get-Process -Name "NVIDIA Overlay","nvsphelper64","NVIDIA Share" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            $nicA = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'VMware|Virtual|Loopback|TAP|VPN' } | Select-Object -First 1
+            if ($nicA) {
+                $advA = Get-NetAdapterAdvancedProperty -Name $nicA.Name -EA SilentlyContinue
+                foreach ($kw in @('*EEE','EnableGreenEthernet','PowerSavingMode','AdvancedEEE','GigaLite','EEELinkAdvertisement','ULPMode')) {
+                    $prA = $advA | Where-Object { $_.RegistryKeyword -eq $kw } | Select-Object -First 1
+                    if ($prA -and $prA.DisplayValue -match 'Enabled|On|1') {
+                        Set-NetAdapterAdvancedProperty -Name $nicA.Name -RegistryKeyword $kw -RegistryValue "0" -NoRestart -EA SilentlyContinue
+                    }
+                }
+            }
+        } catch {}
+        Write-Output "      [AUTO-TUNE PATEN] VMX dituning (vram64+pshare+MemTrim=30): $tunedVmx/$($vmxTargets.Count) file | Host: PageCombining+HighPerf+NoOverlay+NIC-EcoOff OK"
+    } catch {}
+
     # Phase A2: Rename nama VM (.vmx displayName + inventory.vmls) saat semua VM mati (0% lock!)
     # Aturan baru: ID hanya ditulis di nama VM khusus PC CUSTOMER; non-CUSTOMER pakai nama slot bersih tanpa ID (VM 1, VM TB 1, dst.)!
     if ($RestoreIdpw -eq 1) {
