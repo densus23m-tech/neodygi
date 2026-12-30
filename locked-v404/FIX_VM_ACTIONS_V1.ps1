@@ -225,11 +225,11 @@ echo NOT_FOUND > C:\Windows\Temp\em.txt
         if (-not $vmx) { $report.errs += "ensureMacro:$vn=NOT_RUNNING"; continue }
         $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$mBat`" `"C:\Windows\Temp\em.bat`"" 10000
         if ($r1.ec -eq 0) {
-            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest -interactive -nowait `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\em.bat" 10000 | Out-Null
-            Start-Sleep -Seconds 3
+            $r2 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" -activeWindow -interactive -noWait `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\em.bat" 10000
+            Start-Sleep -Seconds 4
             $emLoc = Join-Path $tmpRoot "em_$($vn -replace '\s+','_').txt"
             Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\em.txt`" `"$emLoc`"" 8000 | Out-Null
-            $info = if (Test-Path $emLoc) { (Get-Content $emLoc -Raw).Trim() } else { "launched" }
+            $info = if (Test-Path $emLoc) { (Get-Content $emLoc -Raw).Trim() } else { "r2=$($r2.ec):$($r2.msg)" }
             $report.done += "ensureMacro:$vn($info)"
         } else {
             $report.errs += "ensureMacro:$vn=r1($($r1.ec))"
@@ -288,13 +288,19 @@ exit /b 0
     }
 }
 
-# 6C. RESTART_MACRO (force-kill paused/hung MacroRecorder.exe and relaunch with its .mcr in Session 1)
+# 6C. RESTART_MACRO (force-kill paused/hung MacroRecorder.exe / message popup and relaunch in Session 1)
 if ($act.restartMacro) {
     $rmBat = Join-Path $tmpRoot "rmc.bat"
     $rmCode = @'
 @echo off
-taskkill /f /im MacroRecorder.exe >nul 2>&1
+del /f /q C:\Windows\Temp\rmc.txt >nul 2>&1
+taskkill /f /im MacroRecorder.exe /im _Single* /im wscript.exe /im cscript.exe >nul 2>&1
 ping -n 3 127.0.0.1 >nul
+if exist "C:\Users\Administrator\Desktop\_Single X-Code AIO.lnk" (
+  start "" "C:\Users\Administrator\Desktop\_Single X-Code AIO.lnk"
+  echo RESTARTED_LNK=_Single X-Code AIO.lnk > C:\Windows\Temp\rmc.txt
+  exit /b 0
+)
 for %%P in ("C:\Program Files (x86)\Jitbit Macro Recorder\MacroRecorder.exe" "C:\Program Files\Jitbit Macro Recorder\MacroRecorder.exe" "C:\MacroRecorder\MacroRecorder.exe") do (
   if exist %%P (
     for %%M in ("C:\Users\Administrator\Documents\_Single X-Code AIO.mcr" "C:\Users\Administrator\Desktop\_Single X-Code AIO.mcr" "C:\Ssc\_Single X-Code AIO.mcr") do (
@@ -324,11 +330,12 @@ echo NOT_FOUND > C:\Windows\Temp\rmc.txt
         if (-not $vmx) { $report.errs += "restartMacro:$vn=NOT_RUNNING"; continue }
         $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$rmBat`" `"C:\Windows\Temp\rmc.bat`"" 10000
         if ($r1.ec -eq 0) {
-            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest -interactive -nowait `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\rmc.bat" 10000 | Out-Null
-            Start-Sleep -Seconds 4
+            # NOTE: vmrun flags (-activeWindow -interactive -noWait) MUST come AFTER "$vmx"!
+            $r2 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" -activeWindow -interactive -noWait `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\rmc.bat" 10000
+            Start-Sleep -Seconds 5
             $rmLoc = Join-Path $tmpRoot "rmc_$($vn -replace '\s+','_').txt"
             Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\rmc.txt`" `"$rmLoc`"" 8000 | Out-Null
-            $info = if (Test-Path $rmLoc) { (Get-Content $rmLoc -Raw).Trim() } else { "relaunched" }
+            $info = if (Test-Path $rmLoc) { (Get-Content $rmLoc -Raw).Trim() } else { "r2=$($r2.ec):$($r2.msg)" }
             $report.done += "restartMacro:$vn($info)"
         } else {
             $report.errs += "restartMacro:$vn=r1($($r1.ec))"
