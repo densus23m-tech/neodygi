@@ -247,7 +247,7 @@ if ($act.kickStuck) {
     }
 }
 
-# 6B. FIX_ZLAUNCHER_LNK (copy Z-Launcher(ID).lnk -> ZLauncher.lnk when macro complains shortcut missing)
+# 6B. FIX_ZLAUNCHER_LNK (copy Z-Launcher(ID).lnk -> ZLauncher.lnk, or create shortcut from ZLauncher.exe if none exists)
 if ($act.fixZLauncherLnk) {
     $zlBat = Join-Path $tmpRoot "fzl.bat"
     $zlCode = @'
@@ -256,19 +256,32 @@ del /f /q C:\Windows\Temp\fzl.txt >nul 2>&1
 set "DESK=C:\Users\Administrator\Desktop"
 if exist "%DESK%\ZLauncher.lnk" (
   echo ALREADY_EXISTS > C:\Windows\Temp\fzl.txt
-) else (
-  for %%F in ("%DESK%\*Z-Launcher*.lnk" "%DESK%\*ZLauncher*.lnk" "C:\Users\Public\Desktop\*Z-Launcher*.lnk" "C:\Users\Public\Desktop\*ZLauncher*.lnk") do (
-    if exist "%%~F" (
-      copy /y "%%~F" "%DESK%\ZLauncher.lnk" >nul 2>&1
-      if not errorlevel 1 (
-        echo COPIED=%%~nxF^>ZLauncher.lnk > C:\Windows\Temp\fzl.txt
-        goto :donezl
-      )
+  exit /b 0
+)
+for %%F in ("%DESK%\*Z-Launcher*.lnk" "%DESK%\*ZLauncher*.lnk" "C:\Users\Public\Desktop\*Z-Launcher*.lnk" "C:\Users\Public\Desktop\*ZLauncher*.lnk") do (
+  if exist "%%~F" (
+    copy /y "%%~F" "%DESK%\ZLauncher.lnk" >nul 2>&1
+    if not errorlevel 1 (
+      echo COPIED=%%~nxF^>ZLauncher.lnk > C:\Windows\Temp\fzl.txt
+      exit /b 0
     )
   )
-  echo SOURCE_NOT_FOUND > C:\Windows\Temp\fzl.txt
 )
-:donezl
+for %%E in ("C:\Zepetto\Z-Launcher(ID)\ZLauncher.exe" "C:\Zepetto\ZLauncher\ZLauncher.exe" "C:\Program Files (x86)\Zepetto\Z-Launcher(ID)\ZLauncher.exe" "C:\Program Files\Zepetto\Z-Launcher(ID)\ZLauncher.exe") do (
+  if exist %%E (
+    echo Set oWS = WScript.CreateObject("WScript.Shell") > C:\Windows\Temp\mkzl.vbs
+    echo Set oLink = oWS.CreateShortcut("%DESK%\ZLauncher.lnk") >> C:\Windows\Temp\mkzl.vbs
+    echo oLink.TargetPath = "%%~E" >> C:\Windows\Temp\mkzl.vbs
+    echo oLink.WorkingDirectory = "%%~dpE" >> C:\Windows\Temp\mkzl.vbs
+    echo oLink.Save >> C:\Windows\Temp\mkzl.vbs
+    cscript //nologo C:\Windows\Temp\mkzl.vbs >nul 2>&1
+    if exist "%DESK%\ZLauncher.lnk" (
+      echo CREATED=%%~E > C:\Windows\Temp\fzl.txt
+      exit /b 0
+    )
+  )
+)
+echo SOURCE_NOT_FOUND > C:\Windows\Temp\fzl.txt
 exit /b 0
 '@
     [System.IO.File]::WriteAllText($zlBat, $zlCode, [System.Text.Encoding]::ASCII)

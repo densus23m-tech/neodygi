@@ -257,10 +257,12 @@ try {
         $confOk   = ((Test-Path $dhcpFile) -and ((Get-Item $dhcpFile -EA SilentlyContinue).Length -gt 100)) -and
                     ((Test-Path $natFile)  -and ((Get-Item $natFile  -EA SilentlyContinue).Length -gt 100))
         $ves8Ok   = (Test-Path $ves8Key) -and ((Get-ItemProperty -LiteralPath $ves8Key -Name "ListenTo" -EA SilentlyContinue).ListenTo -eq 1)
-        # Do NOT false-trigger VMnet8 Stop-Service/rebuild if host has no visible *VMnet8* adapter alias (or it is disabled/hidden)
-        # while config + VES8 + services are healthy (or vmnat already holds live TCP connections)!
-        $vm8IpOk  = if (-not $vm8Adp -or $vm8Adp.Status -ne 'Up') {
-            ($confOk -and $ves8Ok) -or ($vmnatTcp -gt 0)
+        # NEVER stop/restart VMnetDHCP/NAT if vmnat already holds live TCP connections (guest NAT is working!),
+        # OR if host has no visible *VMnet8* adapter alias (or it is disabled/hidden) while config + VES8 are healthy.
+        $vm8IpOk  = if ($vmnatTcp -gt 0) {
+            $true
+        } elseif (-not $vm8Adp -or $vm8Adp.Status -ne 'Up') {
+            ($confOk -and $ves8Ok)
         } else {
             ($vm8IpCur -and ($vm8IpCur -notmatch '^169\.254\.'))
         }
