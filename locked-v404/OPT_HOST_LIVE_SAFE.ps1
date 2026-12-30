@@ -186,13 +186,19 @@ try {
             }
         }
     }
-    # Kill ALL running chrome.exe (tray/background) and background msedge.exe, measuring exact RAM freed!
+    # Kill ALL running chrome.exe (tray/background) and background msedge.exe cleanly via taskkill /f /t + Stop-Process!
     $chrProcs = @(Get-Process -Name "chrome" -EA SilentlyContinue)
     $chrMB = if ($chrProcs.Count -gt 0) { [math]::Round((($chrProcs | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1) } else { 0 }
     $out.before.chromeProcs = $chrProcs.Count
     $out.before.chromeMB = $chrMB
     if ($chrProcs.Count -gt 0) {
-        $chrProcs | Stop-Process -Force -EA SilentlyContinue
+        taskkill /F /T /IM chrome.exe >$null 2>&1
+        Start-Sleep -Milliseconds 1200
+        $remChr = @(Get-Process -Name "chrome" -EA SilentlyContinue)
+        if ($remChr.Count -gt 0) {
+            $remChr | Stop-Process -Force -EA SilentlyContinue
+            Start-Sleep -Milliseconds 1000
+        }
         $out.changes += "KilledChrome($($chrProcs.Count)p/${chrMB}MB)"
     }
     $edgProcs = @(Get-Process -Name "msedge" -EA SilentlyContinue | Where-Object { $_.MainWindowHandle -eq 0 })
@@ -201,9 +207,10 @@ try {
     $out.before.edgeBgMB = $edgMB
     if ($edgProcs.Count -gt 0) {
         $edgProcs | Stop-Process -Force -EA SilentlyContinue
+        Start-Sleep -Milliseconds 600
         $out.changes += "KilledEdgeBg($($edgProcs.Count)p/${edgMB}MB)"
     }
-    # Patch Chrome Local State background_mode.enabled = false (after chrome is stopped so it won't overwrite!)
+    # Also disable Chrome background scheduled tasks / GoogleUpdate? Keep GoogleUpdate disabled or leave safe; check Local State!
     $localState = Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data\Local State"
     if (Test-Path $localState) {
         try {
@@ -215,7 +222,22 @@ try {
             }
         } catch {}
     }
+    # Also patch EVERY user profile's Local State under C:\Users\* (in case HostSheetBridge runs as SYSTEM while Chrome ran as Administrator!)
+    foreach ($uDir in @(Get-ChildItem "C:\Users" -Directory -EA SilentlyContinue)) {
+        $uLs = Join-Path $uDir.FullName "AppData\Local\Google\Chrome\User Data\Local State"
+        if ((Test-Path $uLs) -and ($uLs -ine $localState)) {
+            try {
+                $t2 = [System.IO.File]::ReadAllText($uLs, [System.Text.Encoding]::UTF8)
+                if ($t2 -match '"background_mode"\s*:\s*\{\s*"enabled"\s*:\s*true\s*\}') {
+                    $t2n = [regex]::Replace($t2, '("background_mode"\s*:\s*\{\s*"enabled"\s*:\s*)true(\s*\})', '${1}false${2}')
+                    [System.IO.File]::WriteAllText($uLs, $t2n, [System.Text.Encoding]::UTF8)
+                    $out.changes += "Chrome:UserLocalStateBg=false($($uDir.Name))"
+                }
+            } catch {}
+        }
+    }
     $out.after.chromeProcs = @(Get-Process -Name "chrome" -EA SilentlyContinue).Count
+    $out.after.chromeMB = if ($out.after.chromeProcs -gt 0) { [math]::Round((((Get-Process -Name "chrome" -EA SilentlyContinue) | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1) } else { 0 }
 } catch {}
 
 # 6. Quick post-opt VRAM, RAM & Clock check
