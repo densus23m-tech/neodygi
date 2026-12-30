@@ -304,7 +304,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         param($vmx, $vmrun, $batHost, $tmpRoot)
         $vn = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
         $safe = $vn -replace '[^A-Za-z0-9_-]', '_'
-        function RV([string]$a, [int]$ms = 12000) {
+        function Invoke-Vmrun([string]$a, [int]$ms = 12000) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $vmrun; $psi.Arguments = $a
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
@@ -327,12 +327,12 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         $agLoc = Join-Path $tmpRoot "ag_$safe.txt"
         $lpLoc = Join-Path $tmpRoot "lp_$safe.txt"
 
-        $r1 = RV "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batHost`" `"C:\Windows\Temp\vaud.bat`"" 12000
+        $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batHost`" `"C:\Windows\Temp\vaud.bat`"" 12000
         if ($r1.ec -ne 0) {
             $o.err = "r1=$($r1.ec):$($r1.msg)"
         } else {
-            $r2 = RV "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\vaud.bat" 15000
-            $r3 = RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\va.txt`" `"$vaLoc`"" 12000
+            $r2 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\vaud.bat" 15000
+            $r3 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\va.txt`" `"$vaLoc`"" 12000
             if (Test-Path $vaLoc) {
                 $o.ok = $true
                 foreach ($ln in (Get-Content $vaLoc)) {
@@ -348,7 +348,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
                 $o.err = "r2=$($r2.ec):$($r2.msg) | r3=$($r3.ec):$($r3.msg)"
             }
             # Read idpw.txt (extract ONLY status + username, NEVER password!)
-            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\ID\idpw.txt`" `"$idLoc`"" 8000 | Out-Null
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\ID\idpw.txt`" `"$idLoc`"" 8000 | Out-Null
             if (Test-Path $idLoc) {
                 $idLines = @(Get-Content $idLoc | Where-Object { $_.Trim() -ne '' })
                 if ($idLines.Count -eq 0) { $o.idStat = "EMPTY" }
@@ -368,7 +368,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
                 }
             }
             # Read agent.log tail 12 -> count PB_CRASH in last 30 min
-            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 8000 | Out-Null
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 8000 | Out-Null
             if (Test-Path $agLoc) {
                 $cut = (Get-Date).AddMinutes(-30)
                 foreach ($al in (Get-Content $agLoc -Tail 12)) {
@@ -382,7 +382,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             }
             # Read LogPB top 2 if PB not running or crash30 >= 2
             if ($o.pb -eq 0 -or $o.crash30 -ge 2) {
-                RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Ssc\LogPB.txt`" `"$lpLoc`"" 6000 | Out-Null
+                Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Ssc\LogPB.txt`" `"$lpLoc`"" 6000 | Out-Null
                 if (Test-Path $lpLoc) {
                     $top = @(Get-Content $lpLoc -TotalCount 4 | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
                     if ($top.Count -gt 0 -and $top[0] -match '\|\s*(\d\d:\d\d:\d\d)\s*\|\s*(.+)$') {
