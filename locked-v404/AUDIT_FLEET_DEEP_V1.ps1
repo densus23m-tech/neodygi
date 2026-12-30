@@ -96,6 +96,7 @@ $res = [ordered]@{
     vmZLaunchOn  = 0
     vmAgentOn    = 0
     vmMissingZLnk = @()
+    vmBadZLnkName = @()
     vmNoMacro    = @()
     vmNoAgent    = @()
     vmNoPb       = @()
@@ -312,7 +313,11 @@ setlocal enabledelayedexpansion
 echo START > C:\Windows\Temp\va.txt
 set "ZOK=0"
 for %%F in ("C:\Users\Administrator\Desktop\*Launch*.*" "C:\Users\Public\Desktop\*Launch*.*" "C:\Users\Administrator\Desktop\*PB*.*" "C:\Users\Administrator\Desktop\*Point*.*") do if exist "%%~F" set "ZOK=1"
+set "ZEXACT=0"
+if exist "C:\Users\Administrator\Desktop\ZLauncher.lnk" set "ZEXACT=1"
+if exist "C:\Users\Public\Desktop\ZLauncher.lnk" set "ZEXACT=1"
 echo ZLNK=!ZOK! >> C:\Windows\Temp\va.txt
+echo ZEXACT=!ZEXACT! >> C:\Windows\Temp\va.txt
 for /f "delims=" %%A in ('dir /b C:\BUNDIR* C:\KILL* C:\MASMED* C:\TUTOR* 2^>nul') do echo KODE=%%A >> C:\Windows\Temp\va.txt
 if exist "C:\ID\idpw.txt" (
   echo IDFILE=1 >> C:\Windows\Temp\va.txt
@@ -360,7 +365,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             return [PSCustomObject]@{ ec = $ec; msg = $msg }
         }
         $o = [ordered]@{
-            vn=$vn; ok=$false; err=""; zlnk=1; pb=0; macro=0; zl=0; agent=0; np=0;
+            vn=$vn; ok=$false; err=""; zlnk=1; zexact=1; pb=0; macro=0; zl=0; agent=0; np=0;
             kode=""; idStat="NONE"; idUser=""; crash30=0; lastLp=""
         }
         $vaLoc = Join-Path $tmpRoot "va_$safe.txt"
@@ -378,6 +383,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
                 $hasPb = $false; $hasErr = $false; $hasRed = $false; $hasKelar = $false
                 foreach ($ln in (Get-Content $vaLoc)) {
                     if ($ln -match '^ZLNK=(\d)') { $o.zlnk = [int]$Matches[1] }
+                    elseif ($ln -match '^ZEXACT=(\d)') { $o.zexact = [int]$Matches[1] }
                     elseif ($ln -match '^KODE=(.+)$') { $o.kode = $Matches[1].Trim() }
                     elseif ($ln -match '^IDFILE=(\d)') { $idFile = [int]$Matches[1] }
                     elseif ($ln -match '^IDL=(\S+)\s*(.*)$') {
@@ -455,6 +461,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         if ($vr.zl -eq 1) { $res.vmZLaunchOn++ }
         if ($vr.agent -eq 1) { $res.vmAgentOn++ } else { $res.vmNoAgent += $vr.vn }
         if ($vr.zlnk -eq 0) { $res.vmMissingZLnk += $vr.vn }
+        elseif ($vr.zexact -eq 0 -and $vr.pb -eq 0) { $res.vmBadZLnkName += $vr.vn }
         if ($vr.idStat -eq "ID_ERROR") { $res.vmIdError += $vr.vn }
         elseif ($vr.idStat -eq "ID_RED") { $res.vmIdRed += $vr.vn }
         elseif ($vr.idStat -eq "ALL_KELAR") { $res.vmIdKelar += $vr.vn }

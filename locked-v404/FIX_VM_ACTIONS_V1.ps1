@@ -10,6 +10,8 @@
           "replaceId": [ { "vm": "VM 7", "id": "foo", "pw": "bar" } ], // optional: write idpb:\t<id>\t<pw> to C:\ID\idpw.txt + kill PB
           "removeIdLine": [ { "vm": "VM 6", "id": "ryuuga007" } ],   // optional: remove specific colliding id line from C:\ID\idpw.txt + kill PB
           "ensureMacro": ["VM 13"],                                  // optional: start MacroRecorder.exe if missing
+          "restartMacro": ["VM 26"],                                 // optional: force-restart paused/hung MacroRecorder.exe in Session 1
+          "fixZLauncherLnk": ["VM 27"],                              // optional: copy *Z-Launcher*.lnk -> ZLauncher.lnk + restart MacroRecorder
           "kickStuck": ["VMP 2"],                                    // optional: kill hung ZLauncher/notepad/PB + ensure Macro
           "startVms": ["VM 35", "VM 36"]                             // optional: start missing VMs with GUI (staggered 8s)
         }
@@ -242,6 +244,95 @@ if ($act.kickStuck) {
         if (-not $vmx) { $report.errs += "kickStuck:$vn=NOT_RUNNING"; continue }
         Kick-GuestPb $vmx $vn
         $report.done += "kickStuck:$vn"
+    }
+}
+
+# 6B. FIX_ZLAUNCHER_LNK (copy Z-Launcher(ID).lnk -> ZLauncher.lnk when macro complains shortcut missing)
+if ($act.fixZLauncherLnk) {
+    $zlBat = Join-Path $tmpRoot "fzl.bat"
+    $zlCode = @'
+@echo off
+del /f /q C:\Windows\Temp\fzl.txt >nul 2>&1
+set "DESK=C:\Users\Administrator\Desktop"
+if exist "%DESK%\ZLauncher.lnk" (
+  echo ALREADY_EXISTS > C:\Windows\Temp\fzl.txt
+) else (
+  for %%F in ("%DESK%\*Z-Launcher*.lnk" "%DESK%\*ZLauncher*.lnk" "C:\Users\Public\Desktop\*Z-Launcher*.lnk" "C:\Users\Public\Desktop\*ZLauncher*.lnk") do (
+    if exist "%%~F" (
+      copy /y "%%~F" "%DESK%\ZLauncher.lnk" >nul 2>&1
+      if not errorlevel 1 (
+        echo COPIED=%%~nxF^>ZLauncher.lnk > C:\Windows\Temp\fzl.txt
+        goto :donezl
+      )
+    )
+  )
+  echo SOURCE_NOT_FOUND > C:\Windows\Temp\fzl.txt
+)
+:donezl
+exit /b 0
+'@
+    [System.IO.File]::WriteAllText($zlBat, $zlCode, [System.Text.Encoding]::ASCII)
+    foreach ($vn in @($act.fixZLauncherLnk)) {
+        $vmx = $runMap[$vn]
+        if (-not $vmx) { $report.errs += "fixZLauncherLnk:$vn=NOT_RUNNING"; continue }
+        $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$zlBat`" `"C:\Windows\Temp\fzl.bat`"" 10000
+        if ($r1.ec -eq 0) {
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\fzl.bat" 12000 | Out-Null
+            $zlLoc = Join-Path $tmpRoot "fzl_$($vn -replace '\s+','_').txt"
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\fzl.txt`" `"$zlLoc`"" 8000 | Out-Null
+            $info = if (Test-Path $zlLoc) { (Get-Content $zlLoc -Raw).Trim() } else { "done" }
+            $report.done += "fixZLauncherLnk:$vn($info)"
+        } else {
+            $report.errs += "fixZLauncherLnk:$vn=r1($($r1.ec))"
+        }
+    }
+}
+
+# 6C. RESTART_MACRO (force-kill paused/hung MacroRecorder.exe and relaunch with its .mcr in Session 1)
+if ($act.restartMacro) {
+    $rmBat = Join-Path $tmpRoot "rmc.bat"
+    $rmCode = @'
+@echo off
+taskkill /f /im MacroRecorder.exe >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+for %%P in ("C:\Program Files (x86)\Jitbit Macro Recorder\MacroRecorder.exe" "C:\Program Files\Jitbit Macro Recorder\MacroRecorder.exe" "C:\MacroRecorder\MacroRecorder.exe") do (
+  if exist %%P (
+    for %%M in ("C:\Users\Administrator\Documents\_Single X-Code AIO.mcr" "C:\Users\Administrator\Desktop\_Single X-Code AIO.mcr" "C:\Ssc\_Single X-Code AIO.mcr") do (
+      if exist %%M (
+        start "" %%P /a %%M
+        echo RESTARTED=%%~P^|%%~M > C:\Windows\Temp\rmc.txt
+        exit /b 0
+      )
+    )
+    for %%M in ("C:\Users\Administrator\Desktop\*.mcr" "C:\Users\Administrator\Documents\*.mcr") do (
+      if exist %%M (
+        start "" %%P /a %%M
+        echo RESTARTED_FALLBACK=%%~M > C:\Windows\Temp\rmc.txt
+        exit /b 0
+      )
+    )
+    start "" %%P
+    echo RESTARTED_NOMCR > C:\Windows\Temp\rmc.txt
+    exit /b 0
+  )
+)
+echo NOT_FOUND > C:\Windows\Temp\rmc.txt
+'@
+    [System.IO.File]::WriteAllText($rmBat, $rmCode, [System.Text.Encoding]::ASCII)
+    foreach ($vn in @($act.restartMacro)) {
+        $vmx = $runMap[$vn]
+        if (-not $vmx) { $report.errs += "restartMacro:$vn=NOT_RUNNING"; continue }
+        $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$rmBat`" `"C:\Windows\Temp\rmc.bat`"" 10000
+        if ($r1.ec -eq 0) {
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" runProgramInGuest -interactive -nowait `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\rmc.bat" 10000 | Out-Null
+            Start-Sleep -Seconds 4
+            $rmLoc = Join-Path $tmpRoot "rmc_$($vn -replace '\s+','_').txt"
+            Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\rmc.txt`" `"$rmLoc`"" 8000 | Out-Null
+            $info = if (Test-Path $rmLoc) { (Get-Content $rmLoc -Raw).Trim() } else { "relaunched" }
+            $report.done += "restartMacro:$vn($info)"
+        } else {
+            $report.errs += "restartMacro:$vn=r1($($r1.ec))"
+        }
     }
 }
 
