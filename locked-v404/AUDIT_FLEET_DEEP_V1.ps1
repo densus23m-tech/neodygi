@@ -52,6 +52,8 @@ $res = [ordered]@{
     recEnabled   = -1
     dwmDvr       = -1
     overlayProcs = 0
+    chromeProcs  = 0
+    chromeBgPol  = -1
     nicName      = ""
     nicDesc      = ""
     nicSpeed     = ""
@@ -178,6 +180,9 @@ try {
         }
     }
     $res.overlayProcs = @(Get-Process -Name "NVIDIA Overlay","nvsphelper64" -EA SilentlyContinue).Count
+    $res.chromeProcs  = @(Get-Process -Name "chrome" -EA SilentlyContinue).Count
+    $cPol = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "BackgroundModeEnabled" -EA SilentlyContinue).BackgroundModeEnabled
+    if ($null -ne $cPol) { $res.chromeBgPol = [int]$cPol }
 } catch {}
 
 # 4. Network, NIC Speed/EEE, PB TCP, Fast 4x Ping

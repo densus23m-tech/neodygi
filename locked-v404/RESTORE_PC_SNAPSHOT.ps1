@@ -1494,7 +1494,26 @@ if ($RestartVms -eq 1) {
                     }
                 }
             }
-            Get-Process -Name "NVIDIA Overlay","nvsphelper64","NVIDIA Share" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            Get-Process -Name "NVIDIA Overlay","nvsphelper64","NVIDIA Share","chrome" -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            # Permanently disable Chrome & Edge Background Mode so browser tray never eats RAM
+            foreach ($cp in @("HKLM:\SOFTWARE\Policies\Google\Chrome","HKCU:\SOFTWARE\Policies\Google\Chrome")) {
+                if (-not (Test-Path $cp)) { New-Item -Path $cp -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $cp -Name "BackgroundModeEnabled" -Value 0 -Type DWord -EA SilentlyContinue
+            }
+            foreach ($ep in @("HKLM:\SOFTWARE\Policies\Microsoft\Edge","HKCU:\SOFTWARE\Policies\Microsoft\Edge")) {
+                if (-not (Test-Path $ep)) { New-Item -Path $ep -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $ep -Name "BackgroundModeEnabled" -Value 0 -Type DWord -EA SilentlyContinue
+                Set-ItemProperty -LiteralPath $ep -Name "StartupBoostEnabled" -Value 0 -Type DWord -EA SilentlyContinue
+            }
+            foreach ($rk in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run","HKLM:\Software\Microsoft\Windows\CurrentVersion\Run")) {
+                if (Test-Path $rk) {
+                    foreach ($pr in (Get-ItemProperty -LiteralPath $rk -EA SilentlyContinue).PSObject.Properties) {
+                        if ($pr.Name -match '^GoogleChromeAutoLaunch|^MicrosoftEdgeAutoLaunch') {
+                            Remove-ItemProperty -LiteralPath $rk -Name $pr.Name -EA SilentlyContinue
+                        }
+                    }
+                }
+            }
             $nicA = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'VMware|Virtual|Loopback|TAP|VPN' } | Select-Object -First 1
             if ($nicA) {
                 $advA = Get-NetAdapterAdvancedProperty -Name $nicA.Name -EA SilentlyContinue

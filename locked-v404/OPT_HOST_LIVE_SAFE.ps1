@@ -143,8 +143,87 @@ try {
     }
 } catch {}
 
-# 5. Quick post-opt VRAM & Clock check
+# 5. Disable Google Chrome & Microsoft Edge Background Mode PERMANENTLY + Kill Running Chrome/Edge Background RAM Hogs!
 try {
+    # Enterprise Policy: permanently disables "Continue running background apps when Chrome/Edge is closed"
+    foreach ($polPath in @(
+        "HKLM:\SOFTWARE\Policies\Google\Chrome",
+        "HKCU:\SOFTWARE\Policies\Google\Chrome"
+    )) {
+        if (-not (Test-Path $polPath)) { New-Item -Path $polPath -Force | Out-Null }
+        $curBg = (Get-ItemProperty -LiteralPath $polPath -Name "BackgroundModeEnabled" -EA SilentlyContinue).BackgroundModeEnabled
+        if ($curBg -ne 0) {
+            Set-ItemProperty -LiteralPath $polPath -Name "BackgroundModeEnabled" -Value 0 -Type DWord
+            if ($out.changes -notcontains "Chrome:PolicyBackgroundMode=0") { $out.changes += "Chrome:PolicyBackgroundMode=0" }
+        }
+    }
+    foreach ($polPath in @(
+        "HKLM:\SOFTWARE\Policies\Microsoft\Edge",
+        "HKCU:\SOFTWARE\Policies\Microsoft\Edge"
+    )) {
+        if (-not (Test-Path $polPath)) { New-Item -Path $polPath -Force | Out-Null }
+        $curEBg = (Get-ItemProperty -LiteralPath $polPath -Name "BackgroundModeEnabled" -EA SilentlyContinue).BackgroundModeEnabled
+        $curESb = (Get-ItemProperty -LiteralPath $polPath -Name "StartupBoostEnabled" -EA SilentlyContinue).StartupBoostEnabled
+        if ($curEBg -ne 0 -or $curESb -ne 0) {
+            Set-ItemProperty -LiteralPath $polPath -Name "BackgroundModeEnabled" -Value 0 -Type DWord
+            Set-ItemProperty -LiteralPath $polPath -Name "StartupBoostEnabled" -Value 0 -Type DWord
+            if ($out.changes -notcontains "Edge:PolicyBackgroundMode=0") { $out.changes += "Edge:PolicyBackgroundMode=0" }
+        }
+    }
+    # Remove Chrome/Edge auto-launch on Windows startup
+    foreach ($runKey in @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+    )) {
+        if (Test-Path $runKey) {
+            $props = (Get-ItemProperty -LiteralPath $runKey -EA SilentlyContinue).PSObject.Properties
+            foreach ($pr in $props) {
+                if ($pr.Name -match '^GoogleChromeAutoLaunch|^MicrosoftEdgeAutoLaunch') {
+                    Remove-ItemProperty -LiteralPath $runKey -Name $pr.Name -EA SilentlyContinue
+                    $out.changes += "RunRemoved:$($pr.Name)"
+                }
+            }
+        }
+    }
+    # Kill ALL running chrome.exe (tray/background) and background msedge.exe, measuring exact RAM freed!
+    $chrProcs = @(Get-Process -Name "chrome" -EA SilentlyContinue)
+    $chrMB = if ($chrProcs.Count -gt 0) { [math]::Round((($chrProcs | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1) } else { 0 }
+    $out.before.chromeProcs = $chrProcs.Count
+    $out.before.chromeMB = $chrMB
+    if ($chrProcs.Count -gt 0) {
+        $chrProcs | Stop-Process -Force -EA SilentlyContinue
+        $out.changes += "KilledChrome($($chrProcs.Count)p/${chrMB}MB)"
+    }
+    $edgProcs = @(Get-Process -Name "msedge" -EA SilentlyContinue | Where-Object { $_.MainWindowHandle -eq 0 })
+    $edgMB = if ($edgProcs.Count -gt 0) { [math]::Round((($edgProcs | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1) } else { 0 }
+    $out.before.edgeBgProcs = $edgProcs.Count
+    $out.before.edgeBgMB = $edgMB
+    if ($edgProcs.Count -gt 0) {
+        $edgProcs | Stop-Process -Force -EA SilentlyContinue
+        $out.changes += "KilledEdgeBg($($edgProcs.Count)p/${edgMB}MB)"
+    }
+    # Patch Chrome Local State background_mode.enabled = false (after chrome is stopped so it won't overwrite!)
+    $localState = Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data\Local State"
+    if (Test-Path $localState) {
+        try {
+            $lsTxt = [System.IO.File]::ReadAllText($localState, [System.Text.Encoding]::UTF8)
+            if ($lsTxt -match '"background_mode"\s*:\s*\{\s*"enabled"\s*:\s*true\s*\}') {
+                $lsNew = [regex]::Replace($lsTxt, '("background_mode"\s*:\s*\{\s*"enabled"\s*:\s*)true(\s*\})', '${1}false${2}')
+                [System.IO.File]::WriteAllText($localState, $lsNew, [System.Text.Encoding]::UTF8)
+                $out.changes += "Chrome:LocalStateBg=false"
+            }
+        } catch {}
+    }
+    $out.after.chromeProcs = @(Get-Process -Name "chrome" -EA SilentlyContinue).Count
+} catch {}
+
+# 6. Quick post-opt VRAM, RAM & Clock check
+try {
+    $osA = Get-CimInstance Win32_OperatingSystem
+    if ($osA -and $osA.TotalVisibleMemorySize -gt 0) {
+        $out.after.ramPct = [math]::Round((($osA.TotalVisibleMemorySize - $osA.FreePhysicalMemory) / $osA.TotalVisibleMemorySize) * 100, 1)
+    }
     $nv = (nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
     if ($nv -match '(\d+)\s*,\s*(\d+)') { $out.after.vramUsed = [int]$Matches[1]; $out.after.vramTot = [int]$Matches[2] }
     $cClk = (Get-Counter '\Processor Information(_Total)\% Processor Performance' -EA SilentlyContinue).CounterSamples.CookedValue
