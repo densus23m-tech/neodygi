@@ -10,7 +10,7 @@ $vmrun = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
 $docsDir = [Environment]::GetFolderPath("MyDocuments")
 $hostDir = Join-Path $docsDir "VMwareBot\Host"
 $vmRoot  = Join-Path $docsDir "Virtual Machines"
-$tmpRoot = Join-Path $env:TEMP ("fl_aud_" + (Get-Date -Format "HHmmss"))
+$tmpRoot = "C:\Windows\Temp\fl_aud_" + (Get-Date -Format "HHmmss")
 New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
 
 $res = [ordered]@{
@@ -61,8 +61,8 @@ $res = [ordered]@{
     nicGreen     = ""
     nicPwrSave   = ""
     pingGwLoss   = -1
-    pingPbLoss   = -1
-    pingPbAvgMs  = -1
+    pingInetLoss = -1
+    pingInetAvgMs = -1
     pbTcpEst     = 0
     pbTcpTw      = 0
     hostStage    = ""
@@ -70,6 +70,8 @@ $res = [ordered]@{
     bcDupLogin   = 0
     bcLastMsg    = ""
     vmxRunning   = 0
+    vmxInstalled = 0
+    vmxMissing   = @()
     vmxTotalWSGB = 0
     vmxVram64    = 0
     vmxPshare    = 0
@@ -80,6 +82,9 @@ $res = [ordered]@{
     vmxSlowScsi  = 0
     guiProcs     = 0
     vmChecked    = 0
+    vmFailed     = 0
+    vmErrSample  = ""
+    vmSecErr     = ""
     vmPbOn       = 0
     vmMacroOn    = 0
     vmZLaunchOn  = 0
@@ -96,7 +101,6 @@ $res = [ordered]@{
     vmSampleIssues = @()
     vmRooms      = @{}
     vmIds        = @()
-    winActivated = -1
 }
 
 # 1. Hardware, OS, BIOS, RAM, PowerPlan, MMAgent
@@ -197,13 +201,11 @@ try {
     $ipCfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1
     if ($ipCfg) {
         $gw = $ipCfg.IPv4DefaultGateway.NextHop
-        $pGw = (ping -n 4 -w 1000 $gw 2>&1) -join ' '
+        $pGw = (ping -n 3 -w 800 $gw 2>&1) -join ' '
         if ($pGw -match '\((\d+)% loss\)') { $res.pingGwLoss = [int]$Matches[1] }
-        $pbIp = ($pbPorts | Where-Object { $_.State -eq 'Established' } | Select-Object -First 1).RemoteAddress
-        if (-not $pbIp) { $pbIp = "43.249.208.168" }
-        $pPb = (ping -n 4 -w 1000 $pbIp 2>&1) -join ' '
-        if ($pPb -match '\((\d+)% loss\)') { $res.pingPbLoss = [int]$Matches[1] }
-        if ($pPb -match 'Average = (\d+)ms') { $res.pingPbAvgMs = [int]$Matches[1] }
+        $pIn = (ping -n 3 -w 800 1.1.1.1 2>&1) -join ' '
+        if ($pIn -match '\((\d+)% loss\)') { $res.pingInetLoss = [int]$Matches[1] }
+        if ($pIn -match 'Average = (\d+)ms') { $res.pingInetAvgMs = [int]$Matches[1] }
     }
 } catch {}
 
@@ -245,6 +247,15 @@ try {
     $pr = [System.Diagnostics.Process]::Start($psi)
     $outL = $pr.StandardOutput.ReadToEnd(); $pr.WaitForExit(10000) | Out-Null; $pr.Dispose()
     $runningVmx = @($outL -split "`r?`n" | Where-Object { $_ -match '\.vmx$' -and (Test-Path -LiteralPath $_) })
+    $runSet = @{}
+    foreach ($rv in $runningVmx) { $runSet[[System.IO.Path]::GetFileNameWithoutExtension($rv)] = $true }
+    if (Test-Path $vmRoot) {
+        $allInst = @(Get-ChildItem -Path $vmRoot -Filter "VM *.vmx" -Recurse -Depth 2 -EA SilentlyContinue | Where-Object { $_.BaseName -match '^VM \d+$' })
+        $res.vmxInstalled = $allInst.Count
+        foreach ($av in $allInst) {
+            if (-not $runSet.ContainsKey($av.BaseName)) { $res.vmxMissing += $av.BaseName }
+        }
+    }
 
     $macMap = @{}
     $cutoffRe = (Get-Date).AddHours(-3).ToString('yyyy-MM-dd')
@@ -273,7 +284,7 @@ try {
     $res.vmxDupMac = @($macMap.GetEnumerator() | Where-Object { $_.Value -gt 1 }).Count
 } catch {}
 
-# 7. PARALLEL INSIDE-VM AUDIT (6 threads across ALL running VMs -> ~12-18s total!)
+# 7. PARALLEL INSIDE-VM AUDIT (4 threads across ALL running VMs -> ~18-25s total!)
 try {
     $batHost = Join-Path $tmpRoot "vaud.bat"
     $batCode = @'
@@ -285,7 +296,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
 '@
     [System.IO.File]::WriteAllText($batHost, $batCode, [System.Text.Encoding]::ASCII)
 
-    $pool = [runspacefactory]::CreateRunspacePool(1, 6)
+    $pool = [runspacefactory]::CreateRunspacePool(1, 4)
     $pool.Open()
     $handles = @()
 
@@ -293,7 +304,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         param($vmx, $vmrun, $batHost, $tmpRoot)
         $vn = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
         $safe = $vn -replace '[^A-Za-z0-9_-]', '_'
-        function RV([string]$a, [int]$ms = 8000) {
+        function RV([string]$a, [int]$ms = 12000) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $vmrun; $psi.Arguments = $a
             $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
@@ -303,11 +314,12 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             $ok = $p.WaitForExit($ms)
             if (-not $ok) { try { $p.Kill() } catch {} }
             $ec = if ($ok) { $p.ExitCode } else { -99 }
+            $msg = if ($ok) { (($ot.GetAwaiter().GetResult() + " " + $et.GetAwaiter().GetResult()) -replace '\s+', ' ').Trim() } else { "TIMEOUT($ms)" }
             try { $p.Dispose() } catch {}
-            return $ec
+            return [PSCustomObject]@{ ec = $ec; msg = $msg }
         }
         $o = [ordered]@{
-            vn=$vn; ok=$false; zlnk=1; pb=0; macro=0; zl=0; agent=0; np=0;
+            vn=$vn; ok=$false; err=""; zlnk=1; pb=0; macro=0; zl=0; agent=0; np=0;
             kode=""; idStat="NONE"; idUser=""; crash30=0; lastLp=""
         }
         $vaLoc = Join-Path $tmpRoot "va_$safe.txt"
@@ -315,10 +327,12 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         $agLoc = Join-Path $tmpRoot "ag_$safe.txt"
         $lpLoc = Join-Path $tmpRoot "lp_$safe.txt"
 
-        $r1 = RV "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batHost`" `"C:\Windows\Temp\vaud.bat`"" 6000
-        if ($r1 -eq 0) {
-            $r2 = RV "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\vaud.bat" 8000
-            $r3 = RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\va.txt`" `"$vaLoc`"" 6000
+        $r1 = RV "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batHost`" `"C:\Windows\Temp\vaud.bat`"" 12000
+        if ($r1.ec -ne 0) {
+            $o.err = "r1=$($r1.ec):$($r1.msg)"
+        } else {
+            $r2 = RV "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmx`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\vaud.bat" 15000
+            $r3 = RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Windows\Temp\va.txt`" `"$vaLoc`"" 12000
             if (Test-Path $vaLoc) {
                 $o.ok = $true
                 foreach ($ln in (Get-Content $vaLoc)) {
@@ -330,9 +344,11 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
                     elseif ($ln -match '^"VMQueueAgent\.exe"') { $o.agent = 1 }
                     elseif ($ln -match '^"notepad\.exe"') { $o.np = 1 }
                 }
+            } else {
+                $o.err = "r2=$($r2.ec):$($r2.msg) | r3=$($r3.ec):$($r3.msg)"
             }
             # Read idpw.txt (extract ONLY status + username, NEVER password!)
-            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\ID\idpw.txt`" `"$idLoc`"" 5000 | Out-Null
+            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\ID\idpw.txt`" `"$idLoc`"" 8000 | Out-Null
             if (Test-Path $idLoc) {
                 $idLines = @(Get-Content $idLoc | Where-Object { $_.Trim() -ne '' })
                 if ($idLines.Count -eq 0) { $o.idStat = "EMPTY" }
@@ -352,7 +368,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
                 }
             }
             # Read agent.log tail 12 -> count PB_CRASH in last 30 min
-            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 5000 | Out-Null
+            RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 8000 | Out-Null
             if (Test-Path $agLoc) {
                 $cut = (Get-Date).AddMinutes(-30)
                 foreach ($al in (Get-Content $agLoc -Tail 12)) {
@@ -366,7 +382,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             }
             # Read LogPB top 2 if PB not running or crash30 >= 2
             if ($o.pb -eq 0 -or $o.crash30 -ge 2) {
-                RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Ssc\LogPB.txt`" `"$lpLoc`"" 4000 | Out-Null
+                RV "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmx`" `"C:\Ssc\LogPB.txt`" `"$lpLoc`"" 6000 | Out-Null
                 if (Test-Path $lpLoc) {
                     $top = @(Get-Content $lpLoc -TotalCount 4 | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
                     if ($top.Count -gt 0 -and $top[0] -match '\|\s*(\d\d:\d\d:\d\d)\s*\|\s*(.+)$') {
@@ -378,10 +394,11 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         return [PSCustomObject]$o
     }
 
+    $workerStr = $workerSb.ToString()
     foreach ($vf in $runningVmx) {
         $ps = [powershell]::Create()
         $ps.RunspacePool = $pool
-        [void]$ps.AddScript($workerSb).AddArgument($vf).AddArgument($vmrun).AddArgument($batHost).AddArgument($tmpRoot)
+        [void]$ps.AddScript($workerStr).AddArgument($vf).AddArgument($vmrun).AddArgument($batHost).AddArgument($tmpRoot)
         $handles += @{ Ps = $ps; Handle = $ps.BeginInvoke() }
     }
 
@@ -390,13 +407,22 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         try {
             $r = $h.Ps.EndInvoke($h.Handle)
             if ($r) { $vmResults += $r }
-        } catch {}
+            elseif ($h.Ps.Streams.Error.Count -gt 0 -and -not $res.vmErrSample) {
+                $res.vmErrSample = "PS_ERR: " + ($h.Ps.Streams.Error[0].ToString())
+            }
+        } catch {
+            if (-not $res.vmErrSample) { $res.vmErrSample = "INVOKE_ERR: $($_.Exception.Message)" }
+        }
         try { $h.Ps.Dispose() } catch {}
     }
     $pool.Close(); $pool.Dispose()
 
     foreach ($vr in $vmResults) {
-        if (-not $vr.ok) { continue }
+        if (-not $vr.ok) {
+            $res.vmFailed++
+            if (-not $res.vmErrSample -and $vr.err) { $res.vmErrSample = "$($vr.vn): $($vr.err)" }
+            continue
+        }
         $res.vmChecked++
         if ($vr.pb -eq 1) { $res.vmPbOn++ } else { $res.vmNoPb += $vr.vn }
         if ($vr.macro -eq 1) { $res.vmMacroOn++ } else { $res.vmNoMacro += $vr.vn }
@@ -418,7 +444,9 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
             $res.vmSampleIssues += "$($vr.vn):macro=$($vr.macro),zl=$($vr.zl),np=$($vr.np),id=$($vr.idStat),zlnk=$($vr.zlnk),lp=$($vr.lastLp)"
         }
     }
-} catch {}
+} catch {
+    $res.vmSecErr = $_.Exception.Message
+}
 
 Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 $json = $res | ConvertTo-Json -Compress -Depth 4
