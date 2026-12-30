@@ -95,23 +95,30 @@ if ($act.stripJoin) {
                 # Better: parse exact lines from un-flattened listDirectoryInGuest via bat!
             }
         }
-        # Use reliable bat inside guest to rename C:\BUNDIR* removing JOIN token
+        # Use reliable bat inside guest to rename C:\BUNDIR* (file OR folder!) removing JOIN token
         $batP = Join-Path $tmpRoot "sj.bat"
         $batC = @'
 @echo off
 setlocal enabledelayedexpansion
-for /d %%D in (C:\BUNDIR* C:\KILL* C:\MASMED*) do (
-  set "OLD=%%~nxD"
+del /f /q C:\Windows\Temp\sj_res.txt >nul 2>&1
+for /f "delims=" %%D in ('dir /b C:\BUNDIR* C:\KILL* C:\MASMED* C:\JOB* 2^>nul') do (
+  set "OLD=%%D"
   set "NEW=!OLD: JOIN = !"
   set "NEW=!NEW: JOIN=!"
   if /i not "!OLD!"=="!NEW!" (
     ren "C:\!OLD!" "!NEW!"
-    echo RENAMED=!OLD!^>!NEW! > C:\Windows\Temp\sj_res.txt
+    if errorlevel 1 (
+      echo REN_ERR=!OLD! >> C:\Windows\Temp\sj_res.txt
+    ) else (
+      echo RENAMED=!OLD!^>!NEW! >> C:\Windows\Temp\sj_res.txt
+    )
   ) else (
-    echo NOCHANGE=!OLD! > C:\Windows\Temp\sj_res.txt
+    echo NOCHANGE=!OLD! >> C:\Windows\Temp\sj_res.txt
   )
 )
+if not exist C:\Windows\Temp\sj_res.txt echo NONE_FOUND > C:\Windows\Temp\sj_res.txt
 taskkill /f /im PointBlank.exe /im ZLauncher.exe /im notepad.exe >nul 2>&1
+exit /b 0
 '@
         [System.IO.File]::WriteAllText($batP, $batC, [System.Text.Encoding]::ASCII)
         $r1 = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmx`" `"$batP`" `"C:\Windows\Temp\sj.bat`"" 10000
