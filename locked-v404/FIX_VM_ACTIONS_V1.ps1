@@ -35,7 +35,7 @@ function Invoke-Vmrun([string]$a, [int]$ms = 12000) {
     $ok = $p.WaitForExit($ms)
     if (-not $ok) { try { $p.Kill() } catch {} }
     $ec = if ($ok) { $p.ExitCode } else { -99 }
-    $msg = if ($ok) { (($ot.GetAwaiter().GetResult() + " " + $et.GetAwaiter().GetResult()) -replace '\s+', ' ').Trim() } else { "TIMEOUT($ms)" }
+    $msg = if ($ok) { ($ot.GetAwaiter().GetResult() + "`n" + $et.GetAwaiter().GetResult()).Trim() } else { "TIMEOUT($ms)" }
     try { $p.Dispose() } catch {}
     return [PSCustomObject]@{ ec = $ec; msg = $msg }
 }
@@ -46,13 +46,15 @@ $act = $jsonStr | ConvertFrom-Json
 $report = [ordered]@{ host = $env:COMPUTERNAME; ts = (Get-Date -Format "yyyy-MM-dd HH:mm:ss"); done = @(); errs = @() }
 
 # Build running VM map
-$lr = Invoke-Vmrun "list" 10000
+$lr = Invoke-Vmrun "list" 12000
 $runMap = @{}
-foreach ($ln in ($lr.msg -split "`r?`n")) {
+foreach ($rawLn in ($lr.msg -split "`r?`n")) {
+    $ln = $rawLn.Trim()
     if ($ln -match '\.vmx$' -and (Test-Path -LiteralPath $ln)) {
         $runMap[[System.IO.Path]::GetFileNameWithoutExtension($ln)] = $ln
     }
 }
+$report.runningCount = $runMap.Count
 
 # 1. SYNC Host\config.ini (zero downtime)
 if ($act.syncConfig) {
