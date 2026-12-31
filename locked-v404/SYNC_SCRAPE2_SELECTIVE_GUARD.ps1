@@ -105,6 +105,37 @@ if ($liveVmx.Count -ge 1 -and $liveVmx.Count -le 10) {
 
     # Jaga juga active_vms_snapshot.txt agar bersih (tidak pernah menyimpan >10 / 16 VM basi)
     [System.IO.File]::WriteAllLines((Join-Path $hostDir "active_vms_snapshot.txt"), $sorted, $utf8NoBom)
+
+    # SV0 SELF-GUARD KHUSUS PC SCRAPE 2: pastikan tidak ada file kode IVOS di VM PB yg kembali memakai nama server (BEGINNER/TRAINING/EXPERT/PUBLIC)
+    $vmrunExe = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
+    if (Test-Path -LiteralPath $vmrunExe) {
+        foreach ($vmx in $sorted) {
+            $bn = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
+            if ($bn -match '(?i)WEB|CHANGE_PW|SCRAPE_WEB') { continue }
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrunExe
+            $psi.Arguments = "-T ws -gu Administrator -gp `"`" listDirectoryInGuest `"$vmx`" `"C:\\`""
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $outTxt = ""
+            if ($p.WaitForExit(8000)) { try { $outTxt = $p.StandardOutput.ReadToEnd() } catch {} } else { try { $p.Kill() } catch {} }
+            try { $p.Dispose() } catch {}
+            if (-not $outTxt) { continue }
+            foreach ($ln in ($outTxt -split "`r?`n")) {
+                $fn = $ln.Trim()
+                if ($fn -match '(?i)\b(IVOS|OC|AQC|KICK|BPR)\b' -and $fn -notmatch '\.[A-Za-z0-9]{1,5}$' -and $fn -match '(?i)\b(training|beginner|public|publik|expert|clan|normal|premium|war|server)\b') {
+                    $clean = [regex]::Replace($fn, '(?i)\b(training|beginner|public|publik|expert|clan|normal|premium|war|server)(?:\s+\d{1,3})?\b', ' ')
+                    $clean = [regex]::Replace($clean, '(?i)\bSV[0-8]\b', ' ')
+                    $clean = ([regex]::Replace($clean, '\s+', ' ').Trim()) + " SV0"
+                    if ($clean -and $clean -ne $fn) {
+                        $p2 = Start-Process -FilePath $vmrunExe -ArgumentList ("-T ws -gu Administrator -gp `"`" renameFileInGuest `"$vmx`" `"C:\$fn`" `"C:\$clean`"") -WindowStyle Hidden -PassThru
+                        if ($p2) { $null = $p2.WaitForExit(8000) }
+                    }
+                }
+            }
+        }
+    }
 }
 exit 0
 '@

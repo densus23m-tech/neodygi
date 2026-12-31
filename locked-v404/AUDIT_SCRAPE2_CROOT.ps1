@@ -7,8 +7,16 @@ Write-Output "=== FULL C:\ LISTING ON PC SCRAPE 2 RUNNING VMs ==="
 $vms = @(& $vmrun -T ws list 2>&1 | Where-Object { $_ -match '\.vmx$' } | Sort-Object)
 foreach ($vmx in $vms) {
     $bn = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
-    $out = (& $vmrun -T ws -gu Administrator -gp "" listDirectoryInGuest "$vmx" "C:\" 2>&1) -join " | "
-    Write-Output "[$bn] C:\ => $out"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $vmrun
+    $psi.Arguments = "-T ws -gu Administrator -gp `"`" listDirectoryInGuest `"$vmx`" `"C:\\`""
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = if ($p.WaitForExit(10000)) { $p.StandardOutput.ReadToEnd() } else { try { $p.Kill() } catch {}; "[TIMEOUT]" }
+    try { $p.Dispose() } catch {}
+    $items = @($out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Directory listing' -and $_ -notmatch '^(Windows|Users|Program Files|ProgramData|PerfLogs|Recovery|System Volume Information|\$|bootmgr|pagefile|hiberfil|ID|Ssc|Zepetto|VBS|VMwareBot|Documents and Settings)' })
+    Write-Output ("[$bn] C:\ codes => " + ($items -join " | "))
 }
 
 Write-Output "`n=== LAST 35 LINES OF bridge.log ==="
