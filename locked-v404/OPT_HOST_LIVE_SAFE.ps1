@@ -279,13 +279,25 @@ try {
             foreach ($pip in $physIps) { if ($pip -match '^192\.168\.(\d+)\.') { $null = $usedOct.Add([int]$Matches[1]) } }
 
             $regBase = "HKLM:\SOFTWARE\WOW6432Node\VMware, Inc.\VMnetLib\VMnetConfig"
+            # CRITICAL: Always read REAL subnet from existing vmnetdhcp.conf / vmnetnat.conf FIRST so we NEVER clobber
+            # VirtualEthernetSegments with a mismatched 192.168.188.x subnet (which crashes VMnetDHCP)!
+            $confOct8 = -1; $confOct1 = -1
+            if (Test-Path $dhcpFile) {
+                $dtCur = Get-Content $dhcpFile -Raw -EA SilentlyContinue
+                if ($dtCur -match '(?s)segment\s+1.*?subnet\s+192\.168\.(\d+)\.0') { $confOct1 = [int]$Matches[1] }
+                if ($dtCur -match '(?s)segment\s+8.*?subnet\s+192\.168\.(\d+)\.0') { $confOct8 = [int]$Matches[1] }
+            }
+            if ($confOct8 -lt 0 -and (Test-Path $natFile)) {
+                $ntCur = Get-Content $natFile -Raw -EA SilentlyContinue
+                if ($ntCur -match 'ip\s*=\s*192\.168\.(\d+)\.2') { $confOct8 = [int]$Matches[1] }
+            }
             $curSub8 = (Get-ItemProperty -LiteralPath "$regBase\vmnet8" -Name "IPSubnetAddress" -EA SilentlyContinue).IPSubnetAddress
             $curSub1 = (Get-ItemProperty -LiteralPath "$regBase\vmnet1" -Name "IPSubnetAddress" -EA SilentlyContinue).IPSubnetAddress
-            $oct8 = if ($curSub8 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 188 }
-            while ($usedOct.Contains($oct8)) { $oct8++ }
+            $oct8 = if ($confOct8 -ge 0) { $confOct8 } elseif ($curSub8 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 188 }
+            if ($confOct8 -lt 0) { while ($usedOct.Contains($oct8)) { $oct8++ } }
             $null = $usedOct.Add($oct8)
-            $oct1 = if ($curSub1 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 184 }
-            while ($usedOct.Contains($oct1)) { $oct1++ }
+            $oct1 = if ($confOct1 -ge 0) { $confOct1 } elseif ($curSub1 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 184 }
+            if ($confOct1 -lt 0) { while ($usedOct.Contains($oct1)) { $oct1++ } }
 
             $mac8 = ((Get-NetAdapter -Name "*VMnet8*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':')
             if (-not $mac8) { $mac8 = "00:50:56:C0:00:08" }
