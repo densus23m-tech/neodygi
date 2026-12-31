@@ -10,7 +10,7 @@ param(
     [string]$Phase = "PostStart",
     [int]$ForceFixView = 0,
     [int]$TimeoutSec = 240,
-    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/3e42f066ffa451abce9efc73cc2fab89d1385626/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"

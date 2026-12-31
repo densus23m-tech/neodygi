@@ -6,7 +6,7 @@
     - Jika vmware.exe memblokir vmrun start (kasus VMware 10 GUI), tutup GUI vmware.exe sementara (0% mematikan vmware-vmx.exe yg sudah jalan!), nyalakan semua VM tersisa, lalu buka kembali GUI via Open VM v9.0 -FixViewOnly!
 #>
 param(
-    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmV8Url = "https://raw.githubusercontent.com/densus23m-tech/neodygi/3e42f066ffa451abce9efc73cc2fab89d1385626/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"

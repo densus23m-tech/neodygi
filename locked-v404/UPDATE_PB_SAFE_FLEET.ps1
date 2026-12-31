@@ -12,7 +12,7 @@ param(
     [string]$HubSecret = "",
     [string]$PbUpdaterUrl = "",
     [string]$CheckVerUrl = "",
-    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/ea7284c826311ed462f8c645c6700f873b6fa11b/locked-v404/TEST_OPEN_VM_V8.ps1"
+    [string]$OpenVmUrl = "https://raw.githubusercontent.com/densus23m-tech/neodygi/3e42f066ffa451abce9efc73cc2fab89d1385626/locked-v404/TEST_OPEN_VM_V8.ps1"
 )
 
 $ErrorActionPreference = "Continue"
@@ -70,11 +70,27 @@ try {
     }
 } catch {}
 $isUtilityPc = ($cfgPcName -match '(?i)SCRAPE|JASA\s*LOGIN') -or ($env:COMPUTERNAME -match '(?i)SCRAPE|JASA\s*LOGIN')
+$isScrape2Host = ($cfgPcName -match '(?i)\bSCRAPE\s*2\b') -or ($env:COMPUTERNAME -match '(?i)\bSCRAPE\s*2\b')
 
 $vmrun = Resolve-Vmrun
 $runningVmx = @()
+$utilityRunningNowCount = @(Get-Process -Name "vmware-vmx*" -EA SilentlyContinue).Count
+if ($isScrape2Host -and $utilityRunningNowCount -ge 1 -and $utilityRunningNowCount -le 10) {
+    try {
+        $s2HostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
+        $s2Live = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe' OR Name='vmware-vmx-debug.exe'" -EA SilentlyContinue | ForEach-Object {
+            $cl = [string]$_.CommandLine
+            if ($cl -match '"([A-Za-z]:\\[^"]+\.vmx)"') { $Matches[1].Trim() }
+            elseif ($cl -match '([A-Za-z]:\\[^\r\n"]+?\.vmx)') { $Matches[1].Trim() }
+        } | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { [System.IO.Path]::GetFullPath($_) } | Select-Object -Unique)
+        if ($s2Live.Count -ge 1 -and $s2Live.Count -le 10) {
+            $s2Json = [ordered]@{ pcName = "PC SCRAPE 2"; maxVms = 10; updatedAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss"); source = "UPDATE_PB_SAFE_FLEET"; vmxPaths = $s2Live } | ConvertTo-Json -Depth 4
+            [System.IO.File]::WriteAllText((Join-Path $s2HostDir "scrape2_active_vms.json"), $s2Json, (New-Object System.Text.UTF8Encoding($false)))
+        }
+    } catch {}
+}
 if ($isUtilityPc) {
-    Write-Output "[1/4] Terdeteksi PC Utility ($cfgPcName) -> SKIP matikan VM agar VM WEB/VMP tetap jalan 100%!"
+    Write-Output "[1/4] Terdeteksi PC Utility ($cfgPcName) -> SKIP matikan VM ($utilityRunningNowCount VM tetap jalan 100%)!"
 } elseif ($vmrun) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($ln in (& $vmrun -T ws list 2>&1)) {
@@ -168,9 +184,12 @@ if ($CheckVerUrl) {
     }
 }
 
-# 4. Nyalakan kembali seluruh VM bertahap Anti-SSD (pakai TEST_OPEN_VM_V8.ps1 v9.0!)
-if ($RestartVms -eq 1 -and $updOk) {
-    Write-Output "[4/4] Update PB sukses -> Menyalakan seluruh VM dengan Open VM v9.0 (Anti-SSD + SOP Workstation)..."
+# 4. Nyalakan kembali seluruh VM bertahap Anti-SSD (pakai TEST_OPEN_VM_V8.ps1 v9.4!)
+#    Khusus PC Utility (PC SCRAPE 2 / JASLOG) yang VM-nya tidak dimatikan di Tahap 1 & masih menyala -> SKIP re-open agar tidak ganggu & tidak buka semua VM!
+if ($RestartVms -eq 1 -and $updOk -and $isUtilityPc -and (@(Get-Process -Name "vmware-vmx*" -EA SilentlyContinue).Count -gt 0)) {
+    Write-Output "[4/4] PC Utility ($cfgPcName) masih memiliki VM aktif yang tidak dimatikan di Tahap 1 -> SKIP Open VM (0% gangguan & anti-bottleneck)!"
+} elseif ($RestartVms -eq 1 -and $updOk) {
+    Write-Output "[4/4] Update PB sukses -> Menyalakan VM target dengan Open VM v9.4 (Anti-SSD + Guard Khusus PC SCRAPE 2 + SOP Workstation)..."
     try {
         $ovmScript = Join-Path $tmpDir "OPEN_VM_V90.ps1"
         $wc3 = New-Object System.Net.WebClient

@@ -29,7 +29,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$V83_COMMIT = "ea7284c826311ed462f8c645c6700f873b6fa11b"
+$V83_COMMIT = "3e42f066ffa451abce9efc73cc2fab89d1385626"
 $V83_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -175,19 +175,31 @@ if (Test-Path $cfgFile) {
     }
 }
 
-# Unduh Open VM v8.3 (commit pinned) atau pakai cache lokal jika offline sesaat
+# Unduh Open VM v9.4 (commit pinned) atau pakai cache lokal jika offline sesaat
+$hostCacheDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
 $v83Local = Join-Path $env:TEMP "TEST_OPEN_VM_V8_$($V83_COMMIT.Substring(0,7)).ps1"
-$v83HostCache = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host\stage2_open_vm_v83_$($V83_COMMIT.Substring(0,7)).ps1"
+$v83HostCache = Join-Path $hostCacheDir "stage2_open_vm_v83_$($V83_COMMIT.Substring(0,7)).ps1"
+$v85LocalMain = Join-Path $hostCacheDir "OPEN_VM_V85.ps1"
 if (-not $UpdatePbOnly) {
     $gotV83 = $false
     try {
         Invoke-WebRequest -Uri $V83_URL -OutFile $v83Local -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
         $gotV83 = $true
+        try {
+            if (Test-Path -LiteralPath $hostCacheDir) {
+                Copy-Item -LiteralPath $v83Local -Destination $v83HostCache -Force -ErrorAction SilentlyContinue
+                Copy-Item -LiteralPath $v83Local -Destination $v85LocalMain -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
     } catch {
-        if (Test-Path $v83HostCache) {
-            Copy-Item $v83HostCache $v83Local -Force
+        if (Test-Path -LiteralPath $v83HostCache) {
+            Copy-Item -LiteralPath $v83HostCache -Destination $v83Local -Force
             $gotV83 = $true
-            Write-Host "[INFO] Memakai cache lokal Open VM v8.3: $v83HostCache" -ForegroundColor Yellow
+            Write-Host "[INFO] Memakai cache lokal Open VM v9.4: $v83HostCache" -ForegroundColor Yellow
+        } elseif (Test-Path -LiteralPath $v85LocalMain) {
+            Copy-Item -LiteralPath $v85LocalMain -Destination $v83Local -Force
+            $gotV83 = $true
+            Write-Host "[INFO] Memakai skrip lokal Open VM v9.4: $v85LocalMain" -ForegroundColor Yellow
         } else {
             Write-Host "[ERROR] Gagal mengunduh TEST_OPEN_VM_V8.ps1: $($_.Exception.Message)" -ForegroundColor Red
             exit 1
