@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    APPEND_SV0_KODE_VMS.ps1 v1.0
-    Menambahkan 'SV0' di belakang file kode C:\ seluruh VM PB berjalan (0% restart VM, 0% ubah idpw.txt):
-      - Menghapus nama server (+ nomor channel 1-3 digit opsional): training, beginner, public, expert, clan, normal, premium, war
+    APPEND_SV0_KODE_VMS.ps1 v2.0 (Pure Host vmrun listDirectoryInGuest + renameFileInGuest!)
+    Menambahkan 'SV0' di belakang file kode C:\ seluruh VM PB berjalan (0% restart VM, 0% ubah idpw.txt, 100% kompatibel Win7 Lite!):
+      - Menghapus nama server (+ nomor channel 1-3 digit opsional): training, beginner, public, expert, clan, normal, premium, war, server
       - Menghapus token SV0..SV8 lama agar tidak duplikat, lalu meletakkan 'SV0' di paling belakang
-      - Mode Scrape2: otomatis SKIP VM WEB (hanya VM PB in-game yg punya file kode IVOS/OC/AQC/KICK/BPR)
-      - Mode Jaslog : menargetkan semua VM berjalan yg punya file kode absen*
+      - Mode SCRAPE2: otomatis SKIP VM WEB (hanya VM PB in-game yg punya file kode IVOS/OC/AQC/KICK/BPR/SSA/SSQC)
+      - Mode JASLOG : menargetkan semua VM berjalan yg punya file kode absen/resetan/reset
 #>
 param(
     [ValidateSet("AUTO", "SCRAPE2", "JASLOG")]
@@ -15,7 +15,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 $hostPc = hostname
-[Console]::WriteLine("=== APPEND_SV0_KODE_VMS v1.0 START | Host=$hostPc | Mode=$Mode | Time=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ===")
+[Console]::WriteLine("=== APPEND_SV0_KODE_VMS v2.0 START | Host=$hostPc | Mode=$Mode | Time=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ===")
 
 $vmrun = ""
 foreach ($c in @(
@@ -35,19 +35,51 @@ function Invoke-Vmrun([string]$argStr, [int]$timeoutMs = 15000) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $vmrun
     $psi.Arguments = $argStr
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [System.Diagnostics.Process]::Start($psi)
     $tOut = $p.StandardOutput.ReadToEndAsync()
     $tErr = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit($timeoutMs)) {
         try { $p.Kill() } catch {}
+        try { $p.Dispose() } catch {}
         return [PSCustomObject]@{ ExitCode = -999; Out = "[TIMEOUT]" }
     }
+    $ec = $p.ExitCode
     $txt = (($tOut.GetAwaiter().GetResult()) + "`n" + ($tErr.GetAwaiter().GetResult())).Trim()
-    return [PSCustomObject]@{ ExitCode = $p.ExitCode; Out = $txt }
+    try { $p.Dispose() } catch {}
+    return [PSCustomObject]@{ ExitCode = $ec; Out = $txt }
+}
+
+function Is-TargetCodeFile([string]$name, [string]$mode) {
+    if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+    $t = $name.Trim()
+    $up = $t.ToUpperInvariant()
+    if ($up.StartsWith("$") -or $up.StartsWith(".") -or $up -in @(
+        "WINDOWS","USERS","PROGRAM FILES","PROGRAM FILES (X86)","PROGRAMDATA","ID","SSC","ZEPETTO",
+        "PERFLOGS","DOCUMENTS AND SETTINGS","RECOVERY","SYSTEM VOLUME INFORMATION","VMQUEUEAGENT",
+        "BOOTMGR","BOOTNXT","PAGEFILE.SYS","HIBERFIL.SYS","SWAPFILE.SYS","NTLDR","DIRECTORY LISTING"
+    )) { return $false }
+    if ($t -match '^Directory listing\b') { return $false }
+    $ext = [System.IO.Path]::GetExtension($t).ToLowerInvariant()
+    if ($ext -in @(".sys",".dll",".exe",".ini",".log",".bat",".vbs",".msi",".bin",".tmp",".txt",".lnk",".mcr")) { return $false }
+    if ($mode -eq "SCRAPE2") {
+        return ($up -match '\b(IVOS|OC|AQC|KICK|BPR|SSA|SSQC)\b')
+    } elseif ($mode -eq "JASLOG") {
+        return ($up -match 'ABSEN|RESETAN|\bRESET\b')
+    }
+    return ($up -match '\b(IVOS|OC|AQC|KICK|BPR)\b|ABSEN|RESETAN')
+}
+
+function Normalize-Sv0Code([string]$oldName) {
+    $clean = $oldName.Trim()
+    # 1. Hapus nama server (+ nomor channel 1-3 digit opsional)
+    $clean = [regex]::Replace($clean, '(?i)\b(training|beginner|public|publik|expert|clan|normal|premium|war|server)(?:\s+\d{1,3})?\b', ' ')
+    # 2. Hapus SV0..SV8 lama agar tidak duplikat lalu tambahkan SV0 di belakang
+    $clean = [regex]::Replace($clean, '(?i)\bSV[0-8]\b', ' ')
+    $clean = [regex]::Replace($clean, '\s+', ' ').Trim()
+    if (-not $clean) { return ($oldName.Trim() + " SV0") }
+    return ($clean + " SV0")
 }
 
 $listRes = Invoke-Vmrun "-T ws list" 15000
@@ -58,114 +90,107 @@ $vms = @($listRes.Out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Obje
 
 [Console]::WriteLine("[0] Running VMs terdeteksi: $($vms.Count)")
 if ($vms.Count -eq 0) {
-    [Console]::WriteLine("[SKIP] 0 VM menyala.")
+    [Console]::WriteLine("SV0_SUMMARY|PC=$hostPc|Mode=$Mode|Total=0|Renamed=0|AlreadyOK=0|Skipped=0|Err=0")
     exit 0
 }
 
-$tmpDir = Join-Path $env:TEMP ("sv0_kode_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
-New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+$renamedCnt = 0; $alreadyOkCnt = 0; $skippedCnt = 0; $errCnt = 0
 
-# Helper script untuk dijalankan di dalam guest Windows (0% sentuh idpw.txt / file sistem!)
-$guestPs1 = Join-Path $tmpDir "sv0_guest.ps1"
-$guestCode = @'
-param([string]$Mode)
-$ErrorActionPreference = "Continue"
-$files = @(Get-ChildItem -LiteralPath "C:\" -File -Force -EA SilentlyContinue | Where-Object {
-    $_.Length -le 64 -and
-    $_.Extension -eq "" -and
-    $_.Name -notmatch '^(pagefile|hiberfil|swapfile|bootmgr|BOOTNXT|NTDETECT|ntldr|IO|MSDOS|AUTOEXEC|CONFIG|Recovery|DumpStack)$'
-})
-
-$candidates = @()
-foreach ($f in $files) {
-    $n = $f.Name.Trim()
-    if ($Mode -eq "SCRAPE2") {
-        if ($n -match '(?i)\b(IVOS|OC|AQC|KICK|BPR|SSA|SSQC)\b') { $candidates += $f }
-    } elseif ($Mode -eq "JASLOG") {
-        if ($n -match '(?i)absen|resetan|reset\b') { $candidates += $f }
-    } else {
-        if ($n -match '(?i)\b(IVOS|OC|AQC|KICK|BPR)\b|absen|resetan') { $candidates += $f }
+for ($i = 0; $i -lt $vms.Count; $i += $BatchSize) {
+    $endIdx = [Math]::Min($i + $BatchSize - 1, $vms.Count - 1)
+    $batch = @($vms[$i..$endIdx])
+    $procs = @()
+    foreach ($vmx in $batch) {
+        $bn = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
+        if ($Mode -eq "SCRAPE2" -and $bn -match '(?i)WEB|CHANGE_PW|SCRAPE_WEB') {
+            $skippedCnt++
+            [Console]::WriteLine("  [SKIP] $bn (VM WEB bukan VM PB)")
+            continue
+        }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $vmrun
+        $psi.Arguments = "-T ws -gu Administrator -gp `"`" listDirectoryInGuest `"$vmx`" `"C:\\`""
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $procs += [PSCustomObject]@{ Vmx = $vmx; Name = $bn; Proc = $p; OutT = $p.StandardOutput.ReadToEndAsync() }
     }
-}
 
-if ($candidates.Count -eq 0) {
-    Set-Content -LiteralPath "C:\Windows\Temp\sv0_res.txt" -Value "SKIP|NO_MATCH|FILES=$(($files | ForEach-Object { $_.Name }) -join ';')" -Encoding UTF8 -Force
-    exit 0
-}
-
-$outLines = @()
-foreach ($f in $candidates) {
-    $old = $f.Name.Trim()
-    # 1. Hapus nama server (+ optional channel 1-3 digit)
-    $clean = [regex]::Replace($old, '(?i)\b(training|beginner|public|expert|clan|normal|premium|war)(?:\s+\d{1,3})?\b', ' ')
-    # 2. Hapus SV0..SV8 lama agar tidak duplikat lalu tambahkan SV0 di belakang
-    $clean = [regex]::Replace($clean, '(?i)\bSV[0-8]\b', ' ')
-    $clean = [regex]::Replace($clean, '\s+', ' ').Trim()
-    $newName = if ($clean) { "$clean SV0" } else { "$old SV0" }
-    if ($newName -ceq $old) {
-        $outLines += "ALREADY_OK|$old"
-    } else {
-        try {
-            $dst = Join-Path "C:\" $newName
-            if ((Test-Path -LiteralPath $dst) -and ($old -ine $newName)) {
-                Remove-Item -LiteralPath $f.FullName -Force -EA Stop
+    $toRename = @()
+    foreach ($pr in $procs) {
+        $ok = $pr.Proc.WaitForExit(14000)
+        if (-not $ok) { try { $pr.Proc.Kill() } catch {} }
+        $outStr = ""
+        if ($ok -and $pr.Proc.ExitCode -eq 0) {
+            try { $outStr = $pr.OutT.GetAwaiter().GetResult() } catch {}
+        }
+        try { $pr.Proc.Dispose() } catch {}
+        if (-not $outStr) {
+            $errCnt++
+            [Console]::WriteLine("  [ERR] $($pr.Name): gagal listDirectoryInGuest")
+            continue
+        }
+        $cands = @()
+        foreach ($ln in ($outStr -split "`r?`n")) {
+            $t = $ln.Trim()
+            if (Is-TargetCodeFile $t $Mode) { $cands += $t }
+        }
+        if ($cands.Count -eq 0) {
+            $skippedCnt++
+            [Console]::WriteLine("  [SKIP] $($pr.Name): tidak ada file kode $Mode di C:\")
+            continue
+        }
+        foreach ($cf in $cands) {
+            $newName = Normalize-Sv0Code $cf
+            if ($newName -ceq $cf) {
+                $alreadyOkCnt++
+                [Console]::WriteLine("  [OK] $($pr.Name): sudah '$cf'")
             } else {
-                # Case-only rename on Windows needs temp hop
-                if ($old -ieq $newName) {
-                    $tmpName = "_sv0_tmp_" + (Get-Random)
-                    Rename-Item -LiteralPath $f.FullName -NewName $tmpName -Force -EA Stop
-                    Rename-Item -LiteralPath (Join-Path "C:\" $tmpName) -NewName $newName -Force -EA Stop
-                } else {
-                    Rename-Item -LiteralPath $f.FullName -NewName $newName -Force -EA Stop
-                }
+                $toRename += [PSCustomObject]@{ Vmx = $pr.Vmx; Name = $pr.Name; Old = $cf; New = $newName }
             }
-            $outLines += "RENAMED|$old -> $newName"
-        } catch {
-            $outLines += "ERR|$old|$($_.Exception.Message)"
+        }
+    }
+
+    # Eksekusi rename secara paralel per batch (aman utk case-only rename via 2-step temp hop!)
+    $rProcs = @()
+    foreach ($rn in $toRename) {
+        if ($rn.Old -ieq $rn.New) {
+            $tmpNm = "_sv0_tmp_" + (Get-Random -Maximum 99999)
+            $r1 = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" renameFileInGuest `"$($rn.Vmx)`" `"C:\$($rn.Old)`" `"C:\$tmpNm`"") 12000
+            $r2 = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" renameFileInGuest `"$($rn.Vmx)`" `"C:\$tmpNm`" `"C:\$($rn.New)`"") 12000
+            if ($r1.ExitCode -eq 0 -and $r2.ExitCode -eq 0) {
+                $renamedCnt++
+                [Console]::WriteLine("  [SV0 OK] $($rn.Name): '$($rn.Old)' -> '$($rn.New)'")
+            } else {
+                $errCnt++
+                [Console]::WriteLine("  [SV0 ERR] $($rn.Name): '$($rn.Old)' -> '$($rn.New)' (e1=$($r1.ExitCode),e2=$($r2.ExitCode))")
+            }
+        } else {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $vmrun
+            $psi.Arguments = "-T ws -gu Administrator -gp `"`" renameFileInGuest `"$($rn.Vmx)`" `"C:\$($rn.Old)`" `"C:\$($rn.New)`""
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $rProcs += [PSCustomObject]@{ Rn = $rn; Proc = $p }
+        }
+    }
+    foreach ($rp in $rProcs) {
+        $ok = $rp.Proc.WaitForExit(14000)
+        if (-not $ok) { try { $rp.Proc.Kill() } catch {} }
+        $ec = if ($ok) { $rp.Proc.ExitCode } else { -99 }
+        try { $rp.Proc.Dispose() } catch {}
+        if ($ec -eq 0) {
+            $renamedCnt++
+            [Console]::WriteLine("  [SV0 OK] $($rp.Rn.Name): '$($rp.Rn.Old)' -> '$($rp.Rn.New)'")
+        } else {
+            $errCnt++
+            [Console]::WriteLine("  [SV0 ERR] $($rp.Rn.Name): '$($rp.Rn.Old)' -> '$($rp.Rn.New)' (exit=$ec)")
         }
     }
 }
-Set-Content -LiteralPath "C:\Windows\Temp\sv0_res.txt" -Value ($outLines -join " || ") -Encoding UTF8 -Force
-exit 0
-'@
-[System.IO.File]::WriteAllText($guestPs1, $guestCode, (New-Object System.Text.UTF8Encoding($false)))
 
-$renamedCnt = 0
-$alreadyOkCnt = 0
-$skippedCnt = 0
-$errCnt = 0
-
-for ($i = 0; $i -lt $vms.Count; $i++) {
-    $vp = $vms[$i]
-    $bn = [System.IO.Path]::GetFileNameWithoutExtension($vp)
-    if ($Mode -eq "SCRAPE2" -and $bn -match '(?i)WEB|CHANGE_PW|SCRAPE_WEB') {
-        $skippedCnt++
-        [Console]::WriteLine("  [$($i+1)/$($vms.Count)] $bn | SKIP (VM WEB bukan VM PB)")
-        continue
-    }
-
-    $cp = Invoke-Vmrun ('-T ws -gu Administrator -gp "" copyFileFromHostToGuest "' + $vp + '" "' + $guestPs1 + '" "C:\Windows\Temp\sv0_guest.ps1"') 15000
-    if ($cp.ExitCode -ne 0) {
-        $errCnt++
-        [Console]::WriteLine("  [$($i+1)/$($vms.Count)] $bn | COPY_ERR: $($cp.Out)")
-        continue
-    }
-    $run = Invoke-Vmrun ('-T ws -gu Administrator -gp "" runProgramInGuest "' + $vp + '" "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\sv0_guest.ps1 -Mode ' + $Mode) 20000
-    $localRes = Join-Path $tmpDir ("res_" + $i + ".txt")
-    $get = Invoke-Vmrun ('-T ws -gu Administrator -gp "" copyFileFromGuestToHost "' + $vp + '" "C:\Windows\Temp\sv0_res.txt" "' + $localRes + '"') 12000
-    $null = Invoke-Vmrun ('-T ws -gu Administrator -gp "" deleteFileInGuest "' + $vp + '" "C:\Windows\Temp\sv0_guest.ps1"') 8000
-    $null = Invoke-Vmrun ('-T ws -gu Administrator -gp "" deleteFileInGuest "' + $vp + '" "C:\Windows\Temp\sv0_res.txt"') 8000
-
-    $resTxt = if ($get.ExitCode -eq 0 -and (Test-Path -LiteralPath $localRes)) { (Get-Content -LiteralPath $localRes -Raw).Trim() } else { "NO_RESULT (runExit=$($run.ExitCode))" }
-    if ($resTxt -match 'RENAMED\|') { $renamedCnt++ }
-    elseif ($resTxt -match 'ALREADY_OK\|') { $alreadyOkCnt++ }
-    elseif ($resTxt -match 'SKIP\|') { $skippedCnt++ }
-    else { $errCnt++ }
-    [Console]::WriteLine("  [$($i+1)/$($vms.Count)] $bn | $resTxt")
-}
-
-try { Remove-Item -LiteralPath $tmpDir -Recurse -Force -EA SilentlyContinue } catch {}
 [Console]::WriteLine("======================================================================")
 [Console]::WriteLine("SV0_SUMMARY|PC=$hostPc|Mode=$Mode|Total=$($vms.Count)|Renamed=$renamedCnt|AlreadyOK=$alreadyOkCnt|Skipped=$skippedCnt|Err=$errCnt")
-[Console]::WriteLine("=== APPEND_SV0_KODE_VMS v1.0 END ===")
+[Console]::WriteLine("=== APPEND_SV0_KODE_VMS v2.0 END ===")
 exit 0
