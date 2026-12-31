@@ -1,5 +1,6 @@
 param(
-    [switch]$Detail
+    [switch]$Detail,
+    [switch]$Paths
 )
 $ErrorActionPreference = "Continue"
 $invPath = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "VMware\inventory.vmls"
@@ -71,6 +72,12 @@ if ($Detail) {
         $offList = @($arr | Where-Object { -not $_.On } | ForEach-Object { $_.Name }) -join ", "
         Write-Output "DETAIL|Folder=$fk|ON($(@($arr | Where-Object { $_.On }).Count))=[$onList]"
         Write-Output "DETAIL|Folder=$fk|OFF($(@($arr | Where-Object { -not $_.On }).Count))=[$offList]"
+        if ($Paths) {
+            foreach ($x in $arr) {
+                $st = if ($x.On) { "ON " } else { "OFF" }
+                Write-Output "VM|$st|$($x.Name)|$($x.Path)"
+            }
+        }
     }
     $cfgP2 = Join-Path $hostDir "config.ini"
     if (Test-Path -LiteralPath $cfgP2) {
