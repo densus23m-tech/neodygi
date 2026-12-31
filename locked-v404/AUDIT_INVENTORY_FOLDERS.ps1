@@ -1,3 +1,6 @@
+param(
+    [switch]$Detail
+)
 $ErrorActionPreference = "Continue"
 $invPath = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "VMware\inventory.vmls"
 $hostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
@@ -61,4 +64,18 @@ foreach ($fk in ($byFolder.Keys | Sort-Object { -$byFolder[$_].Count }, { $_ }))
     $parts += "$fk=$($arr.Count)(ON:$onC)[$sample..]"
 }
 Write-Output ("INV_SUMMARY|PC=$pcName|Run=$($runningSet.Count)|Folders=" + ($parts -join " ; "))
+if ($Detail) {
+    foreach ($fk in ($byFolder.Keys | Sort-Object { -$byFolder[$_].Count }, { $_ })) {
+        $arr = @($byFolder[$fk] | Sort-Object { if ($_.Name -match '(\d+)') { [int]$Matches[1] } else { 9999 } }, Name)
+        $onList = @($arr | Where-Object { $_.On } | ForEach-Object { $_.Name }) -join ", "
+        $offList = @($arr | Where-Object { -not $_.On } | ForEach-Object { $_.Name }) -join ", "
+        Write-Output "DETAIL|Folder=$fk|ON($(@($arr | Where-Object { $_.On }).Count))=[$onList]"
+        Write-Output "DETAIL|Folder=$fk|OFF($(@($arr | Where-Object { -not $_.On }).Count))=[$offList]"
+    }
+    $cfgP2 = Join-Path $hostDir "config.ini"
+    if (Test-Path -LiteralPath $cfgP2) {
+        $abf = @([System.IO.File]::ReadAllLines($cfgP2, [System.Text.Encoding]::UTF8) | Where-Object { $_ -match '^(?i)(AutoBoot|Folder|TargetVm|PcName)' }) -join " ; "
+        Write-Output "DETAIL|Config=$abf"
+    }
+}
 exit 0
