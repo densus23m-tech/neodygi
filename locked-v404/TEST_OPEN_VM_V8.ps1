@@ -15,7 +15,9 @@
     [ValidateSet("OWNER", "MT_PB", "AUTO_REBOOT")]
     [string]$TriggerReason = "OWNER",
     [int]$MaxRebootUptimeSec = 120,
-    [int]$InitialUptimeSec = -1
+    [int]$InitialUptimeSec = -1,
+    [string]$OnlyVmxList = "",
+    [switch]$SimulateZeroRunning
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,7 +37,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v9.3 (ANTI TYPE_ALREADY_EXISTS + GOLDEN INVENTORY GUARDIAN + EMPTY-TREE RETRY + WIN32 DIRECT-CHILD + 3 KONDISI)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.4 (PC SCRAPE 2 SELECTIVE ACTIVE-VM GUARD + ANTI TYPE_ALREADY_EXISTS + GOLDEN INVENTORY GUARDIAN + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -278,6 +280,300 @@ public static class VmHybridOpenerV8
     {
         string s = ((dispName ?? "") + " " + Path.GetFileNameWithoutExtension(vmxPath ?? "")).Trim().ToLowerInvariant();
         return Regex.IsMatch(s, @"(^|\b)(00|master|template|cadangan|backup|bak|rusak|mati|off|test|uji)(\b|$)");
+    }
+
+    // =========================================================================
+    // GUARD KHUSUS PC SCRAPE 2 (ANTI CPU BOTTLENECK — MAKS 10 VM AKTIF SAJA!)
+    // - PC SCRAPE 2 punya 16 VM di Library (8 PB + 8 VM WEB) di Ryzen 7 1800X.
+    // - Saat PC mati (reboot/cold boot) ATAU saat matikan semua VM lalu re-open,
+    //   HANYA nyalakan VM yang sedang/terakhir dipakai (<= 10 VM), JANGAN semua 16 VM!
+    // =========================================================================
+    private const int SCRAPE2_MAX_ACTIVE_VMS = 10;
+
+    private static string GetScrape2ActiveJsonPath(string hostDir)
+    {
+        return Path.Combine(hostDir, "scrape2_active_vms.json");
+    }
+
+    private static bool IsScrape2Host(string hostDir)
+    {
+        try
+        {
+            if (Regex.IsMatch(Environment.MachineName ?? "", @"\bSCRAPE\s*2\b", RegexOptions.IgnoreCase))
+                return true;
+        }
+        catch { }
+        try
+        {
+            string cfgPath = Path.Combine(hostDir, "config.ini");
+            if (File.Exists(cfgPath))
+            {
+                foreach (string raw in File.ReadAllLines(cfgPath, Encoding.UTF8))
+                {
+                    Match m = Regex.Match(raw.Trim(), @"^PcName\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+                    if (m.Success && Regex.IsMatch(m.Groups[1].Value.Trim(), @"\bSCRAPE\s*2\b", RegexOptions.IgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch { }
+        try
+        {
+            string lastNm = Path.Combine(hostDir, "last_pc_name.txt");
+            if (File.Exists(lastNm))
+            {
+                string txt = File.ReadAllText(lastNm, Encoding.UTF8).Trim();
+                if (Regex.IsMatch(txt, @"\bSCRAPE\s*2\b", RegexOptions.IgnoreCase))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsScrape2WebVm(VmItemInfo vm)
+    {
+        if (vm == null) return false;
+        string s = (vm.DisplayName ?? "") + " " + (vm.VmxPath ?? "");
+        return Regex.IsMatch(s, @"(^|[\s\\/_-])VM[\s_-]*WEB\b|(^|[\s\\/_-])WEB[\s_-]*\d+", RegexOptions.IgnoreCase);
+    }
+
+    private static List<string> LoadScrape2SavedVmxList(string hostDir, out string sourceLabel)
+    {
+        sourceLabel = "";
+        string jsonPath = GetScrape2ActiveJsonPath(hostDir);
+        if (File.Exists(jsonPath))
+        {
+            try
+            {
+                string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
+                JavaScriptSerializer jss = new JavaScriptSerializer();
+                Dictionary<string, object> obj = jss.Deserialize<Dictionary<string, object>>(raw);
+                if (obj != null && obj.ContainsKey("vmxPaths") && obj["vmxPaths"] != null)
+                {
+                    List<string> valid = new List<string>();
+                    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    System.Collections.IEnumerable arr = obj["vmxPaths"] as System.Collections.IEnumerable;
+                    if (arr != null)
+                    {
+                        foreach (object item in arr)
+                        {
+                            string p = (item == null ? "" : item.ToString()).Trim();
+                            if (string.IsNullOrEmpty(p) || !p.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!File.Exists(p)) continue;
+                            string fp = p;
+                            try { fp = Path.GetFullPath(p); } catch { }
+                            if (seen.Add(fp)) valid.Add(fp);
+                        }
+                    }
+                    if (valid.Count >= 1 && valid.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+                    {
+                        string savedSrc = (obj.ContainsKey("source") && obj["source"] != null) ? obj["source"].ToString() : "";
+                        string savedAt = (obj.ContainsKey("updatedAt") && obj["updatedAt"] != null) ? obj["updatedAt"].ToString() : "";
+                        sourceLabel = "SCRAPE2_ACTIVE_JSON" + (!string.IsNullOrEmpty(savedSrc) ? ("(" + savedSrc + (string.IsNullOrEmpty(savedAt) ? "" : " @ " + savedAt) + ")") : "");
+                        return valid;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        string snapPath = Path.Combine(hostDir, "active_vms_snapshot.txt");
+        if (File.Exists(snapPath))
+        {
+            try
+            {
+                List<string> valid = new List<string>();
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string ln in File.ReadAllLines(snapPath, Encoding.UTF8))
+                {
+                    string p = (ln ?? "").Trim();
+                    if (string.IsNullOrEmpty(p) || !p.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!File.Exists(p)) continue;
+                    string fp = p;
+                    try { fp = Path.GetFullPath(p); } catch { }
+                    if (seen.Add(fp)) valid.Add(fp);
+                }
+                if (valid.Count >= 1 && valid.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+                {
+                    sourceLabel = "ACTIVE_VMS_SNAPSHOT";
+                    return valid;
+                }
+            }
+            catch { }
+        }
+        return new List<string>();
+    }
+
+    private static void SaveScrape2ActiveVmxList(string hostDir, IEnumerable<string> vmxPaths, string sourceTag)
+    {
+        if (vmxPaths == null) return;
+        try
+        {
+            List<string> clean = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in vmxPaths)
+            {
+                string p = (raw ?? "").Trim();
+                if (string.IsNullOrEmpty(p) || !p.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!File.Exists(p)) continue;
+                string fp = p;
+                try { fp = Path.GetFullPath(p); } catch { }
+                if (seen.Add(fp)) clean.Add(fp);
+            }
+            // Jangan pernah simpan 0 VM atau >10 VM (anti-corrupt & anti-bottleneck!)
+            if (clean.Count < 1 || clean.Count > SCRAPE2_MAX_ACTIVE_VMS) return;
+            clean.Sort(delegate(string a, string b) { return NaturalCompare(Path.GetFileNameWithoutExtension(a), Path.GetFileNameWithoutExtension(b)); });
+
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["pcName"] = "PC SCRAPE 2";
+            payload["maxVms"] = SCRAPE2_MAX_ACTIVE_VMS;
+            payload["updatedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            payload["source"] = string.IsNullOrEmpty(sourceTag) ? "OPEN_VM" : sourceTag;
+            payload["vmxPaths"] = clean.ToArray();
+
+            JavaScriptSerializer jss = new JavaScriptSerializer();
+            string json = jss.Serialize(payload);
+            string jsonPath = GetScrape2ActiveJsonPath(hostDir);
+            string tmpPath = jsonPath + ".tmp";
+            File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
+            File.Copy(tmpPath, jsonPath, true);
+            try { File.Delete(tmpPath); } catch { }
+
+            // Sinkronkan juga active_vms_snapshot.txt agar HostSheetBridge tidak menyimpan list 16 VM basi!
+            try
+            {
+                string snapPath = Path.Combine(hostDir, "active_vms_snapshot.txt");
+                File.WriteAllLines(snapPath, clean.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+        catch { }
+    }
+
+    private static void ApplyScrape2SelectiveFilter(
+        string hostDir, string onlyVmxListArg, HashSet<string> preRunningSet,
+        List<List<VmItemInfo>> windowsVms, List<string> windowFolderNames, List<VmItemInfo> allTargetVms,
+        List<string> skipped, out string summaryMsg)
+    {
+        summaryMsg = "";
+        int totalBefore = allTargetVms.Count;
+        if (totalBefore == 0) return;
+
+        List<VmItemInfo> allCandidates = new List<VmItemInfo>(allTargetVms);
+        HashSet<string> allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string chosenSource = "";
+
+        // Prioritas 1: Daftar eksplisit -OnlyVmxList dari parameter
+        if (!string.IsNullOrWhiteSpace(onlyVmxListArg))
+        {
+            string[] tokens = onlyVmxListArg.Split(new char[] { ';', '|', ',' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (VmItemInfo vm in allCandidates)
+            {
+                string vmxBase = Path.GetFileNameWithoutExtension(vm.VmxPath ?? "");
+                foreach (string rawTok in tokens)
+                {
+                    string tok = rawTok.Trim().Trim('"');
+                    if (string.IsNullOrEmpty(tok)) continue;
+                    bool match = vm.VmxPath.Equals(tok, StringComparison.OrdinalIgnoreCase) ||
+                                 vmxBase.Equals(tok, StringComparison.OrdinalIgnoreCase) ||
+                                 (vm.DisplayName ?? "").Equals(tok, StringComparison.OrdinalIgnoreCase) ||
+                                 (vm.DisplayName ?? "").StartsWith(tok + " ", StringComparison.OrdinalIgnoreCase);
+                    if (match)
+                    {
+                        allowedPaths.Add(vm.VmxPath);
+                        break;
+                    }
+                }
+                if (allowedPaths.Count >= SCRAPE2_MAX_ACTIVE_VMS) break;
+            }
+            if (allowedPaths.Count > 0) chosenSource = "EXPLICIT_ONLY_VMX";
+        }
+
+        // Prioritas 2: VM yang SEDANG MENYALA sebelum dimatikan/re-open (jika 1..10 VM!)
+        if (allowedPaths.Count == 0 && preRunningSet != null && preRunningSet.Count >= 1 && preRunningSet.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+        {
+            foreach (VmItemInfo vm in allCandidates)
+            {
+                if (preRunningSet.Contains(vm.VmxPath))
+                {
+                    allowedPaths.Add(vm.VmxPath);
+                    if (allowedPaths.Count >= SCRAPE2_MAX_ACTIVE_VMS) break;
+                }
+            }
+            if (allowedPaths.Count > 0) chosenSource = "RUNNING_BEFORE_STOP";
+        }
+
+        // Prioritas 3: File persisten scrape2_active_vms.json / active_vms_snapshot.txt (untuk PC MATI / REBOOT / PASCA FORCE-STOP!)
+        if (allowedPaths.Count == 0)
+        {
+            string savedSrc;
+            List<string> saved = LoadScrape2SavedVmxList(hostDir, out savedSrc);
+            if (saved.Count >= 1 && saved.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+            {
+                HashSet<string> savedSet = new HashSet<string>(saved, StringComparer.OrdinalIgnoreCase);
+                foreach (VmItemInfo vm in allCandidates)
+                {
+                    if (savedSet.Contains(vm.VmxPath))
+                    {
+                        allowedPaths.Add(vm.VmxPath);
+                        if (allowedPaths.Count >= SCRAPE2_MAX_ACTIVE_VMS) break;
+                    }
+                }
+                if (allowedPaths.Count > 0) chosenSource = savedSrc;
+            }
+        }
+
+        // Prioritas 4 (Fallback Aman Mutlak): HANYA VM PB In-Game (VM 1..8, TANPA VM WEB idle!), maks 8 VM!
+        if (allowedPaths.Count == 0)
+        {
+            List<VmItemInfo> pbOnly = new List<VmItemInfo>();
+            foreach (VmItemInfo vm in allCandidates)
+            {
+                if (!IsScrape2WebVm(vm)) pbOnly.Add(vm);
+            }
+            pbOnly.Sort(delegate(VmItemInfo a, VmItemInfo b) { return NaturalCompare(a.DisplayName, b.DisplayName); });
+            List<VmItemInfo> pickPool = (pbOnly.Count > 0) ? pbOnly : allCandidates;
+            int cap = Math.Min(8, Math.Min(SCRAPE2_MAX_ACTIVE_VMS, pickPool.Count));
+            for (int i = 0; i < cap; i++) allowedPaths.Add(pickPool[i].VmxPath);
+            chosenSource = pbOnly.Count > 0 ? "DEFAULT_PB_ONLY_NO_WEB" : "DEFAULT_SAFE_CAP_8";
+        }
+
+        // Terapkan filter ketat ke windowsVms & allTargetVms
+        List<string> chosenNames = new List<string>();
+        int excludedCount = 0;
+        for (int wi = windowsVms.Count - 1; wi >= 0; wi--)
+        {
+            List<VmItemInfo> kept = new List<VmItemInfo>();
+            foreach (VmItemInfo vm in windowsVms[wi])
+            {
+                if (allowedPaths.Contains(vm.VmxPath))
+                {
+                    kept.Add(vm);
+                    chosenNames.Add(vm.DisplayName);
+                }
+                else
+                {
+                    excludedCount++;
+                    skipped.Add("[PC SCRAPE 2 GUARD - ANTI BOTTLENECK CPU] " + vm.DisplayName + " (tidak dipakai/idle -> 100% SKIP!)");
+                }
+            }
+            if (kept.Count > 0)
+            {
+                windowsVms[wi] = kept;
+            }
+            else
+            {
+                windowsVms.RemoveAt(wi);
+                if (wi < windowFolderNames.Count) windowFolderNames.RemoveAt(wi);
+            }
+        }
+
+        allTargetVms.Clear();
+        foreach (List<VmItemInfo> wl in windowsVms) allTargetVms.AddRange(wl);
+
+        summaryMsg = string.Format("Sumber={0} | Dipilih={1}/{2} VM (Maks={3}) | Di-Skip={4} VM idle -> [{5}]",
+            chosenSource, allTargetVms.Count, totalBefore, SCRAPE2_MAX_ACTIVE_VMS, excludedCount, string.Join(", ", chosenNames.ToArray()));
     }
 
     private static int NaturalCompare(string a, string b)
@@ -2766,7 +3062,8 @@ public static class VmHybridOpenerV8
 
     public static void RunTest(
         bool dryRun, bool fixViewOnly, bool skipStartVm, string foldersArg, int maxFoldersArg, int targetVmArg,
-        int delaySec, int roomDelaySec, int tabDelayMs, int openTabsSettleSec, string startMode, bool noPrompt)
+        int delaySec, int roomDelaySec, int tabDelayMs, int openTabsSettleSec, string startMode, bool noPrompt,
+        string onlyVmxListArg, bool simulateZeroRunning)
     {
         try { SetProcessDPIAware(); } catch { }
         if (delaySec < 2) delaySec = 2;
@@ -2869,7 +3166,23 @@ public static class VmHybridOpenerV8
         if (!isVmw10 && windowsVms.Count == 1 && windowsVms[0].Count > 28)
             warnings.Add("BATAS VMWARE 12: Jendela 1 berisi " + windowsVms[0].Count + " VM (>28 batas max 1 jendela VMware 12)! Wajib bagi ke 2 folder!");
 
-        HashSet<string> runningNowSet = GetRunningVmxPaths();
+        HashSet<string> runningNowSet = (dryRun && simulateZeroRunning)
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : GetRunningVmxPaths();
+        HashSet<string> preStopRunningSnapshot = new HashSet<string>(runningNowSet, StringComparer.OrdinalIgnoreCase);
+
+        bool isScrape2Guard = IsScrape2Host(hostDir) || !string.IsNullOrWhiteSpace(onlyVmxListArg);
+        string scrape2GuardSummary = "";
+        if (isScrape2Guard)
+        {
+            // Simpan snapshot VM yang sedang menyala SEBELUM dimatikan (hanya saat bukan DryRun dan 1..10 VM!)
+            if (!dryRun && !fixViewOnly && preStopRunningSnapshot.Count >= 1 && preStopRunningSnapshot.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+            {
+                SaveScrape2ActiveVmxList(hostDir, preStopRunningSnapshot, "OPEN_VM_PRESTOP");
+            }
+            ApplyScrape2SelectiveFilter(hostDir, onlyVmxListArg, preStopRunningSnapshot, windowsVms, windowFolderNames, allTargetVms, skipped, out scrape2GuardSummary);
+        }
+
         List<VmItemInfo> w1ToStart = new List<VmItemInfo>();
         List<VmItemInfo> w2ToStart = new List<VmItemInfo>();
         int alreadyOnTargetCount = 0;
@@ -2918,6 +3231,10 @@ public static class VmHybridOpenerV8
             " | jeda tab=" + tabDelayMs + "ms, start=" + delaySec + "s/VM, " + roomDelaySec + "s/9 VM", ConsoleColor.Cyan);
         Log(string.Format("      Status Saat Ini: {0} VM menyala | {1}/{2} target ON | {3} target akan dinyalakan",
             runningNowSet.Count, alreadyOnTargetCount, allTargetVms.Count, totalToStart), ConsoleColor.Cyan);
+        if (isScrape2Guard && !string.IsNullOrEmpty(scrape2GuardSummary))
+        {
+            Log("      [PC SCRAPE 2 GUARD] Mode Selektif Anti-Bottleneck CPU AKTIF! " + scrape2GuardSummary, ConsoleColor.Magenta);
+        }
 
         Log("[2/7] Daftar VM TARGET (STRICT LIBRARY-ONLY):", ConsoleColor.Green);
         for (int wi = 0; wi < windowsVms.Count; wi++)
@@ -3215,6 +3532,12 @@ public static class VmHybridOpenerV8
             {
                 windowsVms.Add(rootVms); windowFolderNames.Add(""); allTargetVms.AddRange(rootVms);
             }
+            if (isScrape2Guard)
+            {
+                string healGuardSummary;
+                ApplyScrape2SelectiveFilter(hostDir, onlyVmxListArg, preStopRunningSnapshot, windowsVms, windowFolderNames, allTargetVms, skipped, out healGuardSummary);
+                Log("  [PC SCRAPE 2 GUARD POST-HEAL] " + healGuardSummary, ConsoleColor.Magenta);
+            }
             if (allTargetVms.Count == 0) { Log("[ERROR] Tidak ada VM target setelah Auto-Heal inventory.vmls!", ConsoleColor.Red); return; }
             w1ToStart = (windowsVms.Count >= 1) ? new List<VmItemInfo>(windowsVms[0]) : new List<VmItemInfo>();
             w2ToStart = (windowsVms.Count >= 2) ? new List<VmItemInfo>(windowsVms[1]) : new List<VmItemInfo>();
@@ -3447,6 +3770,10 @@ public static class VmHybridOpenerV8
         if (!string.IsNullOrEmpty(popEnd)) Log("  [POPUP AKHIR AUTO-DISMISSED]: " + popEnd, ConsoleColor.Yellow);
 
         HashSet<string> finalSet = GetRunningVmxPaths();
+        if (isScrape2Guard && finalSet.Count >= 1 && finalSet.Count <= SCRAPE2_MAX_ACTIVE_VMS)
+        {
+            SaveScrape2ActiveVmxList(hostDir, finalSet, "OPEN_VM_POSTSTART");
+        }
         int finalTargetOn = 0;
         foreach (VmItemInfo v in allTargetVms) if (finalSet.Contains(v.VmxPath)) finalTargetOn++;
 
@@ -3478,4 +3805,4 @@ if (-not ($openerTypeName -as [type])) {
     $csCodeVersioned = $csCode.Replace("public static class VmHybridOpenerV8", "public static class $openerTypeName")
     Add-Type -TypeDefinition $csCodeVersioned -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms", "System.Web.Extensions", "System.ServiceProcess", "System.Management", "WindowsBase", $uiaClient, $uiaTypes)
 }
-([type]$openerTypeName)::RunTest([bool]$DryRun, [bool]$FixViewOnly, [bool]$SkipStartVm, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt)
+([type]$openerTypeName)::RunTest([bool]$DryRun, [bool]$FixViewOnly, [bool]$SkipStartVm, $Folders, $MaxFolders, $TargetVm, $DelaySec, $RoomDelaySec, $TabDelayMs, $OpenTabsSettleSec, $StartMode, [bool]$NoPrompt, $OnlyVmxList, [bool]$SimulateZeroRunning)

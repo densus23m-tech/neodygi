@@ -623,6 +623,62 @@ public static class SmartVmRecoveryV1
         List<string> skipped, warnings;
         List<VmInfo> targets = LoadTargetVmsStrict(foldersArg, maxFoldersArg, targetVmArg, out skipped, out warnings);
 
+        // GUARD KHUSUS PC SCRAPE 2: Hanya boleh recovery VM yang termasuk daftar aktif dipakai (scrape2_active_vms.json, maks 10 VM; default PB VM 1..8) -> 0% menyalakan VM WEB idle!
+        bool isScrape2Rec = false;
+        try
+        {
+            if (Regex.IsMatch(Environment.MachineName ?? "", @"\bSCRAPE\s*2\b", RegexOptions.IgnoreCase)) isScrape2Rec = true;
+            string s2CfgP = Path.Combine(hostDir, "config.ini");
+            if (!isScrape2Rec && File.Exists(s2CfgP))
+            {
+                foreach (string raw in File.ReadAllLines(s2CfgP, Encoding.UTF8))
+                {
+                    Match sm = Regex.Match(raw.Trim(), @"^PcName\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+                    if (sm.Success && Regex.IsMatch(sm.Groups[1].Value.Trim(), @"\bSCRAPE\s*2\b", RegexOptions.IgnoreCase)) { isScrape2Rec = true; break; }
+                }
+            }
+        }
+        catch { }
+        if (isScrape2Rec && targets.Count > 0)
+        {
+            HashSet<string> s2Allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string s2JsonP = Path.Combine(hostDir, "scrape2_active_vms.json");
+            if (File.Exists(s2JsonP))
+            {
+                try
+                {
+                    JavaScriptSerializer jss = new JavaScriptSerializer();
+                    Dictionary<string, object> obj = jss.Deserialize<Dictionary<string, object>>(File.ReadAllText(s2JsonP, Encoding.UTF8));
+                    if (obj != null && obj.ContainsKey("vmxPaths") && obj["vmxPaths"] is System.Collections.IEnumerable)
+                    {
+                        List<string> tmp = new List<string>();
+                        foreach (object it in (System.Collections.IEnumerable)obj["vmxPaths"])
+                        {
+                            string vp = (it == null ? "" : it.ToString()).Trim();
+                            if (!string.IsNullOrEmpty(vp) && File.Exists(vp)) { try { tmp.Add(Path.GetFullPath(vp)); } catch { tmp.Add(vp); } }
+                        }
+                        if (tmp.Count >= 1 && tmp.Count <= 10) foreach (string vp in tmp) s2Allow.Add(vp);
+                    }
+                }
+                catch { }
+            }
+            if (s2Allow.Count == 0)
+            {
+                foreach (VmInfo vm in targets)
+                {
+                    if (!Regex.IsMatch((vm.DisplayName ?? "") + " " + (vm.VmxPath ?? ""), @"(^|[\s\\/_-])VM[\s_-]*WEB\b", RegexOptions.IgnoreCase))
+                    {
+                        s2Allow.Add(vm.VmxPath);
+                        if (s2Allow.Count >= 8) break;
+                    }
+                }
+            }
+            List<VmInfo> filteredRec = new List<VmInfo>();
+            foreach (VmInfo vm in targets) if (s2Allow.Contains(vm.VmxPath)) filteredRec.Add(vm);
+            Log(string.Format("  [PC SCRAPE 2 GUARD] Recovery dibatasi ke {0}/{1} VM aktif dipakai (VM WEB idle 100% di-skip).", filteredRec.Count, targets.Count), ConsoleColor.Magenta);
+            targets = filteredRec;
+        }
+
         long usedMb, totalMb;
         double ramPct = GetHostRamPct(out usedMb, out totalMb);
         HashSet<string> running = GetRunningVmxPaths();

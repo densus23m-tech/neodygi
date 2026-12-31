@@ -99,6 +99,39 @@ if (Test-Path -LiteralPath $invPath) {
     }
 }
 $allVms = @($allSet | Sort-Object { Get-VmxOrder $_ }, { $_ })
+
+# GUARD KHUSUS PC SCRAPE 2: jangan pernah menyalakan VM WEB idle (maks 10 VM dari scrape2_active_vms.json, default PB VM 1..8)!
+$s2HostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
+$s2PcName = ""
+try {
+    $s2Cfg = Join-Path $s2HostDir "config.ini"
+    if (Test-Path -LiteralPath $s2Cfg) {
+        foreach ($cl in [System.IO.File]::ReadAllLines($s2Cfg, [System.Text.Encoding]::UTF8)) {
+            if ($cl.Trim() -match '^PcName\s*=\s*(.+)$') { $s2PcName = $Matches[1].Trim(); break }
+        }
+    }
+} catch {}
+if (($s2PcName -match '(?i)\bSCRAPE\s*2\b') -or ($env:COMPUTERNAME -match '(?i)\bSCRAPE\s*2\b')) {
+    $s2Allowed = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $s2Json = Join-Path $s2HostDir "scrape2_active_vms.json"
+    if (Test-Path -LiteralPath $s2Json) {
+        try {
+            $obj = (Get-Content -LiteralPath $s2Json -Raw -Encoding UTF8) | ConvertFrom-Json
+            $arr = @($obj.vmxPaths | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+            if ($arr.Count -ge 1 -and $arr.Count -le 10) {
+                foreach ($p in $arr) { $null = $s2Allowed.Add([System.IO.Path]::GetFullPath($p)) }
+            }
+        } catch {}
+    }
+    if ($s2Allowed.Count -eq 0) {
+        $pbOnly = @($allVms | Where-Object { $_ -notmatch '(?i)(?:^|[\s\\/_-])VM[\s_-]*WEB\b' } | Select-Object -First 8)
+        foreach ($p in $pbOnly) { $null = $s2Allowed.Add([System.IO.Path]::GetFullPath($p)) }
+    }
+    $beforeCnt = $allVms.Count
+    $allVms = @($allVms | Where-Object { $s2Allowed.Contains([System.IO.Path]::GetFullPath($_)) })
+    [Console]::WriteLine("[PC SCRAPE 2 GUARD] Filter selektif aktif: $($allVms.Count)/$beforeCnt VM target (VM WEB idle 100% di-skip anti CPU bottleneck!)")
+}
+
 $missing = @($allVms | Where-Object { -not $runSet.Contains($_) })
 
 [Console]::WriteLine("========================================================================")

@@ -414,7 +414,7 @@ if ($TargetVm) {
 # MODE 1: MATIKAN PAKSA & DEEP CLEAR SEMUA VM DI HOST (TANPA HARUS MAINTENANCE!)
 # ==============================================================================
 Write-Output "======================================================================"
-Write-Output "  FORCE STOP & DEEP CLEAN SEMUA VM v1.0 ($env:COMPUTERNAME)"
+Write-Output "  FORCE STOP & DEEP CLEAN SEMUA VM v1.1 ($env:COMPUTERNAME)"
 Write-Output "  Atasi: 'is busy', 'appears to be in use', Paused/Suspended, Not Responding"
 Write-Output "  100% aman untuk disk VM (.vmdk/.nvram/Snapshot TIDAK disentuh!)"
 Write-Output "======================================================================"
@@ -428,6 +428,48 @@ Write-Output "[1/6] Tutup popup VMware nyangkut ($popCount popup) & bersihkan pr
 $runningBefore = @(Get-RunningVmProcesses)
 $runningVmx = @($runningBefore | Where-Object { $_.VmxPath } | ForEach-Object { $_.VmxPath } | Select-Object -Unique)
 Write-Output "      Terdeteksi $($runningBefore.Count) proses vmware-vmx aktif."
+
+# GUARD KHUSUS PC SCRAPE 2: Simpan daftar VM aktif (1..10 VM) SEBELUM dimatikan!
+# Agar ketika di-reopen kembali (Open VM / pasca-reboot), HANYA VM yang dipakai saja yang dinyalakan (anti CPU bottleneck)!
+try {
+    $s2HostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
+    $s2PcName = ""
+    $s2CfgP = Join-Path $s2HostDir "config.ini"
+    if (Test-Path -LiteralPath $s2CfgP) {
+        foreach ($cln in [System.IO.File]::ReadAllLines($s2CfgP, [System.Text.Encoding]::UTF8)) {
+            if ($cln.Trim() -match '^PcName\s*=\s*(.+)$') { $s2PcName = $Matches[1].Trim(); break }
+        }
+    }
+    if (-not $s2PcName) {
+        $s2LastP = Join-Path $s2HostDir "last_pc_name.txt"
+        if (Test-Path -LiteralPath $s2LastP) { $s2PcName = ([System.IO.File]::ReadAllText($s2LastP, [System.Text.Encoding]::UTF8)).Trim() }
+    }
+    $isScrape2Host = ($s2PcName -match '(?i)\bSCRAPE\s*2\b') -or ($env:COMPUTERNAME -match '(?i)\bSCRAPE\s*2\b')
+    if ($isScrape2Host) {
+        if ($runningVmx.Count -ge 1 -and $runningVmx.Count -le 10) {
+            New-Item -ItemType Directory -Path $s2HostDir -Force | Out-Null
+            $cleanVmx = @($runningVmx | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { [System.IO.Path]::GetFullPath($_) } | Select-Object -Unique)
+            if ($cleanVmx.Count -ge 1 -and $cleanVmx.Count -le 10) {
+                $s2Payload = [ordered]@{
+                    pcName    = "PC SCRAPE 2"
+                    maxVms    = 10
+                    updatedAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+                    source    = "FORCE_STOP_CLEAN_VMS"
+                    vmxPaths  = $cleanVmx
+                } | ConvertTo-Json -Depth 4
+                $s2JsonPath = Join-Path $s2HostDir "scrape2_active_vms.json"
+                [System.IO.File]::WriteAllText($s2JsonPath, $s2Payload, (New-Object System.Text.UTF8Encoding($false)))
+                [System.IO.File]::WriteAllLines((Join-Path $s2HostDir "active_vms_snapshot.txt"), $cleanVmx, (New-Object System.Text.UTF8Encoding($false)))
+                $shortNames = ($cleanVmx | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) -join ", "
+                Write-Output "      [PC SCRAPE 2 GUARD] Tersimpan $($cleanVmx.Count) VM aktif ke scrape2_active_vms.json ($shortNames) -> saat Re-Open HANYA VM ini yang dinyalakan!"
+            }
+        } elseif ($runningVmx.Count -gt 10) {
+            Write-Output "      [PC SCRAPE 2 GUARD] Terdeteksi $($runningVmx.Count) VM (>10) -> TIDAK menimpa scrape2_active_vms.json agar tidak mengulang bottleneck!"
+        } else {
+            Write-Output "      [PC SCRAPE 2 GUARD] 0 VM menyala -> mempertahankan daftar terakhir di scrape2_active_vms.json."
+        }
+    }
+} catch {}
 
 # [2/6] Coba soft stop cepat (maks 8 dtk) untuk VM yang sehat, lalu paksa kill semua yang bandel/busy!
 if (-not $SkipSoftStop -and $vmrun -and $runningVmx.Count -gt 0) {
