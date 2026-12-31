@@ -13,7 +13,8 @@
           "restartMacro": ["VM 26"],                                 // optional: force-restart paused/hung MacroRecorder.exe in Session 1
           "fixZLauncherLnk": ["VM 27"],                              // optional: copy *Z-Launcher*.lnk -> ZLauncher.lnk + restart MacroRecorder
           "kickStuck": ["VMP 2"],                                    // optional: kill hung ZLauncher/notepad/PB + ensure Macro
-          "startVms": ["VM 35", "VM 36"]                             // optional: start missing VMs with GUI (staggered 8s)
+          "startVms": ["VM 35", "VM 36"],                            // optional: start missing VMs with GUI (staggered 8s)
+          "stopVms": ["VM 19", "VM 20"]                              // optional: cleanly stop colliding/excess VMs (soft -> hard fallback)
         }
 #>
 param([Parameter(Mandatory=$true)][string]$ActionsB64)
@@ -368,13 +369,37 @@ if ($act.startVms) {
         if ($runMap.ContainsKey($vn)) { $report.done += "startVm:$vn(already_on)"; continue }
         $vf = $allVmx[$vn]
         if (-not $vf) { $report.errs += "startVm:$vn=VMX_NOT_FOUND"; continue }
-        # Ensure vmx has tuned VRAM/pshare before boot if possible? Keep untouched to avoid lock issues, just start with gui!
+        # Clean orphan .lck/.vmss ONLY on genuinely stopped VMs (common after power outage!)
+        $vDir = Split-Path -Parent $vf
+        if ($vDir -and (Test-Path -LiteralPath $vDir)) {
+            foreach ($lf in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss)$' })) {
+                Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue
+            }
+        }
         $r = Invoke-Vmrun "-T ws start `"$vf`" gui" 25000
         if ($r.ec -eq 0) {
             $report.done += "startVm:$vn(started_gui)"
             Start-Sleep -Seconds 8
         } else {
             $report.errs += "startVm:$vn=ec($($r.ec)):$($r.msg)"
+        }
+    }
+}
+
+# 8. STOP_VMS (stop excess/colliding VMs cleanly without deleting any account data!)
+if ($act.stopVms) {
+    foreach ($vn in @($act.stopVms)) {
+        $vmx = $runMap[$vn]
+        if (-not $vmx) { $report.done += "stopVm:$vn(already_off)"; continue }
+        $r = Invoke-Vmrun "-T ws stop `"$vmx`" soft" 15000
+        if ($r.ec -ne 0) {
+            $r = Invoke-Vmrun "-T ws stop `"$vmx`" hard" 15000
+        }
+        if ($r.ec -eq 0) {
+            $report.done += "stopVm:$vn(stopped)"
+            Start-Sleep -Seconds 2
+        } else {
+            $report.errs += "stopVm:$vn=ec($($r.ec)):$($r.msg)"
         }
     }
 }
