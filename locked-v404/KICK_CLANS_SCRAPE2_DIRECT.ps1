@@ -126,7 +126,12 @@ End If
 '@, [System.Text.Encoding]::ASCII)
     foreach ($j in $jobs) {
         $dir = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" listDirectoryInGuest `"$($j.vmx)`" `"C:\\`"") 10000
-        foreach ($kf in @($dir.Out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { Is-KodeFile $_ })) {
+        $liveKodes = @($dir.Out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { Is-KodeFile $_ })
+        if (($liveKodes | Where-Object { $_ -match '(?i)KICK' }).Count -eq 0) {
+            Log "[CLEANUP SKIP] $($j.vmName) ($($j.clan)) sudah kembali aktif ke [$($liveKodes -join ', ')] -> 0% disentuh!"
+            continue
+        }
+        foreach ($kf in $liveKodes) {
             $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" deleteFileInGuest `"$($j.vmx)`" `"C:\$kf`"") 10000
         }
         $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$tmpEmpty`" `"C:\IVOS OC SV0`"") 10000
