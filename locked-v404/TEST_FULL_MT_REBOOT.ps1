@@ -23,10 +23,10 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$PB_OPEN_COMMIT = "bb8700a0978af53fad82c105a3aa1f23699d1bf5"
+$PB_OPEN_COMMIT = "f19796e1d42f37a8b0427fa338e9ac2f677dba1d"
 $PB_OPEN_SHORT  = $PB_OPEN_COMMIT.Substring(0,7)
 $PB_OPEN_URL    = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$PB_OPEN_COMMIT/locked-v404/TEST_PB_UPDATE_DAN_OPEN_VM.ps1"
-$V83_COMMIT     = "63f0bbc7e8daaaa8c41e797ed0c369fee7a2e1d6"
+$V83_COMMIT     = "3e42f066ffa451abce9efc73cc2fab89d1385626"
 $V83_SHORT      = $V83_COMMIT.Substring(0,7)
 $V83_URL        = "https://raw.githubusercontent.com/densus23m-tech/neodygi/$V83_COMMIT/locked-v404/TEST_OPEN_VM_V8.ps1"
 $SAFE_HOST_SHAS = @(
@@ -209,6 +209,26 @@ Set-Content -Path $LOG_FILE -Value "=== TEST FULL 4 TAHAP MT STARTED $(Get-Date 
 if (-not $InstallPermanentAutoBoot) {
 Write-Host ""
 Write-TestLog "================ [TAHAP 1/4: MATIKAN SEMUA VM] ================" Cyan
+
+# GUARD KHUSUS PC SCRAPE 2: Simpan daftar VM aktif (1..10 VM) sebelum dimatikan & reboot PC!
+try {
+    $s2PcNm = ""
+    $s2CfgP = Join-Path $HOST_DIR "config.ini"
+    if (Test-Path -LiteralPath $s2CfgP) {
+        foreach ($cln in [System.IO.File]::ReadAllLines($s2CfgP, [System.Text.Encoding]::UTF8)) {
+            if ($cln.Trim() -match '^PcName\s*=\s*(.+)$') { $s2PcNm = $Matches[1].Trim(); break }
+        }
+    }
+    if ((($s2PcNm -match '(?i)\bSCRAPE\s*2\b') -or ($env:COMPUTERNAME -match '(?i)\bSCRAPE\s*2\b')) -and $runningVms.Count -ge 1 -and $runningVms.Count -le 10) {
+        $cleanVmx = @($runningVms | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { [System.IO.Path]::GetFullPath($_) } | Select-Object -Unique)
+        if ($cleanVmx.Count -ge 1 -and $cleanVmx.Count -le 10) {
+            $s2Payload = [ordered]@{ pcName = "PC SCRAPE 2"; maxVms = 10; updatedAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss"); source = "FULL_MT_REBOOT"; vmxPaths = $cleanVmx } | ConvertTo-Json -Depth 4
+            [System.IO.File]::WriteAllText((Join-Path $HOST_DIR "scrape2_active_vms.json"), $s2Payload, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllLines((Join-Path $HOST_DIR "active_vms_snapshot.txt"), $cleanVmx, (New-Object System.Text.UTF8Encoding($false)))
+            Write-TestLog "[PC SCRAPE 2 GUARD] Tersimpan $($cleanVmx.Count) VM aktif ke scrape2_active_vms.json sebelum reboot!" Magenta
+        }
+    }
+} catch {}
 
 # Tutup PB Launcher / Z-Launcher dulu jika ada yg terbuka
 foreach ($pn in @("ZLauncher", "Z-Launcher", "PBLauncher", "ZSelfUpdater", "PointBlank")) {
