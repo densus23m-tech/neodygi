@@ -252,12 +252,22 @@ if ($TargetPc -eq "MAJA") {
 
 Log "=== FIX_MAJ_AC_3ROOM v1.0 | TARGET=$TargetPc | HOST=$env:COMPUTERNAME | FOLDER=$activeFolderName ==="
 
-# [1/5] Parse inventory.vmls & peta semua VM (AKTIF 3R + CADANGAN)
+# [1/5] Parse inventory.vmls (+ fallback inventory_golden.vmls + running vmx jika ada gap!)
 $entries = @{}
-foreach ($ln in [System.IO.File]::ReadAllLines($invPath, $ansiEnc)) {
-    if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
-        if (-not $entries.ContainsKey($Matches[1])) { $entries[$Matches[1]] = @{} }
-        $entries[$Matches[1]][$Matches[2]] = $Matches[3]
+$invSources = @($invPath, $goldenInv) | Where-Object { Test-Path -LiteralPath $_ }
+foreach ($srcInv in $invSources) {
+    $tmpEntries = @{}
+    foreach ($ln in [System.IO.File]::ReadAllLines($srcInv, $ansiEnc)) {
+        if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+            if (-not $tmpEntries.ContainsKey($Matches[1])) { $tmpEntries[$Matches[1]] = @{} }
+            $tmpEntries[$Matches[1]][$Matches[2]] = $Matches[3]
+        }
+    }
+    $vmCntInSrc = @($tmpEntries.Values | Where-Object { ([string]$_["config"]) -match '(?i)\.vmx$' }).Count
+    if ($vmCntInSrc -ge 27) {
+        $entries = $tmpEntries
+        Log "      [INV] Loaded $vmCntInSrc VMs from $(Split-Path -Leaf $srcInv)"
+        break
     }
 }
 $folderUuids = @{}; $folderIdToName = @{}
@@ -291,6 +301,22 @@ foreach ($e in $entries.Values) {
     $obj = [PSCustomObject]@{ Slot = $slot; Path = $fp; OldName = $dn; VmxName = $vmxDn; Uuid = $uu; Guest = (Get-GuestIndexLabel $guest); Folder = $fn }
     $vmBySlot[$slot] = $obj
     if (($fn -match '(?i)cadangan') -and (-not $planSlotSet.Contains($slot))) { $cadanganList.Add($obj) }
+}
+# Fallback tambahan: pastikan semua running vmx ikut terpeta walau inventory.vmls sempat terpotong!
+foreach ($rp in (Get-RunningVmxSet)) {
+    if (-not (Test-Path -LiteralPath $rp)) { continue }
+    $slot = Get-VmxPathSlot $rp
+    if (-not $vmBySlot.ContainsKey($slot)) {
+        $uu = ""; $guest = "windows7"; $vmxDn = [System.IO.Path]::GetFileNameWithoutExtension($rp)
+        try {
+            foreach ($vl in [System.IO.File]::ReadAllLines($rp, $ansiEnc)) {
+                if ($vl -match '^\s*uuid\.bios\s*=\s*"([^"]*)"' -and -not $uu) { $uu = $Matches[1].Trim() }
+                elseif ($vl -match '^\s*guestOS\s*=\s*"([^"]*)"') { $guest = $Matches[1].Trim() }
+                elseif ($vl -match '^\s*displayName\s*=\s*"([^"]*)"') { $vmxDn = $Matches[1].Trim() }
+            }
+        } catch {}
+        $vmBySlot[$slot] = [PSCustomObject]@{ Slot = $slot; Path = $rp; OldName = $vmxDn; VmxName = $vmxDn; Uuid = $uu; Guest = (Get-GuestIndexLabel $guest); Folder = "(RUNNING)" }
+    }
 }
 
 $orderedActive = New-Object 'System.Collections.Generic.List[object]'
@@ -498,7 +524,10 @@ $sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine(('vmlist1.UUID = "{0}"' -f $f1Uuid))
 [void]$sb.AppendLine('vmlist1.Expanded = "TRUE"')
 
-$nextId = 3; $seq1 = 0
+# Penting: VMware Workstation berhenti parsing inventory.vmls jika ada gap nomor vmlistN!
+# Jadi jika tidak ada folder CADANGAN, VM langsung mulai dari vmlist2 (0 gap!).
+$nextId = if ($cadanganList.Count -gt 0) { 3 } else { 2 }
+$seq1 = 0
 $indexItems = New-Object 'System.Collections.Generic.List[object]'
 foreach ($v in $orderedActive) {
     $id = $nextId++
