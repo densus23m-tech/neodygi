@@ -462,7 +462,7 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         if ($vr.zl -eq 1) { $res.vmZLaunchOn++ }
         if ($vr.agent -eq 1) { $res.vmAgentOn++ } else { $res.vmNoAgent += $vr.vn }
         if ($vr.zlnk -eq 0) { $res.vmMissingZLnk += $vr.vn }
-        elseif ($vr.zexact -eq 0 -and $vr.pb -eq 0) { $res.vmBadZLnkName += $vr.vn }
+        elseif ($vr.zexact -eq 0 -and $vr.pb -eq 0 -and $vr.zl -eq 0 -and $vr.idStat -eq "ACTIVE" -and $vr.lastLp -match 'GAGALOPENLAUNCHER|GAGALWAITLAUNCHER') { $res.vmBadZLnkName += $vr.vn }
         if ($vr.idStat -eq "ID_ERROR") { $res.vmIdError += $vr.vn }
         elseif ($vr.idStat -eq "ID_RED") { $res.vmIdRed += $vr.vn }
         elseif ($vr.idStat -eq "ALL_KELAR") { $res.vmIdKelar += $vr.vn }
