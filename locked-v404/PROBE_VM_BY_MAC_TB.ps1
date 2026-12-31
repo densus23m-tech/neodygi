@@ -166,22 +166,27 @@ if (Test-Path -LiteralPath $idpwDst) {
     } catch {}
 }
 
-# Read root C:\ kode folder name cleanly (read-only cmd /c dir /b /ad C:\)
+# Read root C:\ kode folder name cleanly via 1-line bat (avoids cmd /c quote/redirect escaping issues!)
 $kodeText = ""
 $kodeDst = Join-Path $tmpDir "croot.txt"
-$rDir = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($matched.VmxPath)`" `"C:\Windows\System32\cmd.exe`" /c `"dir /b C:\ > C:\Windows\Temp\_probe_croot.txt`"" 12000
-if ($rDir.ExitCode -eq 0) {
-    $rCp = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$($matched.VmxPath)`" `"C:\Windows\Temp\_probe_croot.txt`" `"$kodeDst`"" 10000
-    if ($rCp.ExitCode -eq 0 -and (Test-Path -LiteralPath $kodeDst)) {
-        try {
-            $lines = @(Get-Content -LiteralPath $kodeDst -EA SilentlyContinue)
-            foreach ($l in $lines) {
-                $c = ([string]$l).Trim()
-                if ($c -match '(?i)\b(BUNDIR|GB|IVOS|JASLOG|MASMED|TUTOR|TB1|TB2|JOB|PUBLIC|TRAINING|BEGINNER|CLAN)\b') {
-                    if ($c.Length -ge 8) { $kodeText = $c; break }
+$batLocal = Join-Path $tmpDir "_probe_croot.bat"
+[System.IO.File]::WriteAllText($batLocal, "@echo off`r`ndir /b C:\ > C:\Windows\Temp\_probe_croot.txt`r`n", [System.Text.Encoding]::ASCII)
+$rBat = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($matched.VmxPath)`" `"$batLocal`" `"C:\Windows\Temp\_probe_croot.bat`"" 10000
+if ($rBat.ExitCode -eq 0) {
+    $rDir = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($matched.VmxPath)`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\_probe_croot.bat" 12000
+    if ($rDir.ExitCode -eq 0) {
+        $rCp = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$($matched.VmxPath)`" `"C:\Windows\Temp\_probe_croot.txt`" `"$kodeDst`"" 10000
+        if ($rCp.ExitCode -eq 0 -and (Test-Path -LiteralPath $kodeDst)) {
+            try {
+                $lines = @(Get-Content -LiteralPath $kodeDst -EA SilentlyContinue)
+                foreach ($l in $lines) {
+                    $c = ([string]$l).Trim()
+                    if ($c -match '(?i)\b(BUNDIR|GB|IVOS|JASLOG|MASMED|TUTOR|TB1|TB2|JOB|PUBLIC|TRAINING|BEGINNER|CLAN)\b') {
+                        if ($c.Length -ge 8) { $kodeText = $c; break }
+                    }
                 }
-            }
-        } catch {}
+            } catch {}
+        }
     }
 }
 
