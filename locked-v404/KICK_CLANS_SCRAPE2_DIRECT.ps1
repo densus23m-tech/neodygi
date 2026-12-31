@@ -75,7 +75,10 @@ if ($Action -eq "STATUS") {
     if (Test-Path -LiteralPath $stateFile) {
         try {
             $rawSt = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8
-            $jobs = @(ConvertFrom-Json -InputObject $rawSt)
+            $parsed = ConvertFrom-Json -InputObject $rawSt
+            if ($parsed -is [System.Collections.IEnumerable] -and -not ($parsed -is [string])) {
+                foreach ($x in $parsed) { $jobs += $x }
+            } elseif ($parsed) { $jobs += $parsed }
         } catch {}
     }
     Log "=== KICK STATUS (Tracked=$($jobs.Count)) ==="
@@ -101,7 +104,9 @@ if ($Action -eq "CLEANUP") {
         try {
             $rawSt = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8
             $parsedSt = ConvertFrom-Json -InputObject $rawSt
-            $jobs = @($parsedSt)
+            if ($parsedSt -is [System.Collections.IEnumerable] -and -not ($parsedSt -is [string])) {
+                foreach ($x in $parsedSt) { $jobs += $x }
+            } elseif ($parsedSt) { $jobs += $parsedSt }
         } catch {}
     }
     $tmpEmpty = Join-Path $env:TEMP "s2_empty.tmp"
