@@ -249,8 +249,8 @@ try {
         $dhcpFile = Join-Path $progVm "vmnetdhcp.conf"
         $natFile  = Join-Path $progVm "vmnetnat.conf"
         $ves8Key  = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments\8"
-        $vm8Adp   = Get-NetAdapter -Name "*VMnet8*" -EA SilentlyContinue | Select-Object -First 1
-        $vm8Obj   = Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1
+        $vm8Adp   = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Name -match 'VMnet8' -or $_.InterfaceDescription -match 'VMnet8' } | Select-Object -First 1
+        $vm8Obj   = if ($vm8Adp) { Get-NetIPAddress -InterfaceIndex $vm8Adp.ifIndex -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1 } else { $null }
         $vm8IpCur = if ($vm8Obj) { [string]$vm8Obj.IPAddress } else { "" }
         $vmnatPid = (Get-Process -Name "vmnat" -EA SilentlyContinue | Select-Object -First 1).Id
         $vmnatTcp = if ($vmnatPid) { @(Get-NetTCPConnection -OwningProcess $vmnatPid -State Established -EA SilentlyContinue).Count } else { 0 }
@@ -299,9 +299,10 @@ try {
             $oct1 = if ($confOct1 -ge 0) { $confOct1 } elseif ($curSub1 -match '^192\.168\.(\d+)\.0$' -and (-not $usedOct.Contains([int]$Matches[1]))) { [int]$Matches[1] } else { 184 }
             if ($confOct1 -lt 0) { while ($usedOct.Contains($oct1)) { $oct1++ } }
 
-            $mac8 = ((Get-NetAdapter -Name "*VMnet8*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':')
+            $mac8 = if ($vm8Adp) { ($vm8Adp.MacAddress -replace '-', ':') } else { "" }
             if (-not $mac8) { $mac8 = "00:50:56:C0:00:08" }
-            $mac1 = ((Get-NetAdapter -Name "*VMnet1*" -EA SilentlyContinue | Select-Object -First 1).MacAddress -replace '-', ':')
+            $vm1Adp = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Name -match 'VMnet1' -or $_.InterfaceDescription -match 'VMnet1' } | Select-Object -First 1
+            $mac1 = if ($vm1Adp) { ($vm1Adp.MacAddress -replace '-', ':') } else { "" }
             if (-not $mac1) { $mac1 = "00:50:56:C0:00:01" }
 
             Stop-Service -Name "VMnetDHCP" -Force -EA SilentlyContinue
@@ -418,10 +419,17 @@ autodetect = 1
             Start-Service -Name "VMnetDHCP" -EA SilentlyContinue
             Start-Service -Name "VMware NAT Service" -EA SilentlyContinue
             Start-Sleep -Seconds 3
-            ipconfig /renew "VMware Network Adapter VMnet8" >$null 2>&1
+            if ($vm8Adp) {
+                $cur8A = Get-NetIPAddress -InterfaceIndex $vm8Adp.ifIndex -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1
+                if (-not $cur8A -or $cur8A.IPAddress -match '^169\.254\.') {
+                    netsh interface ip set address name="$($vm8Adp.Name)" static "192.168.$oct8.1" 255.255.255.0 >$null 2>&1
+                }
+            } else {
+                ipconfig /renew "VMware Network Adapter VMnet8" >$null 2>&1
+            }
             ipconfig /renew "VMware Network Adapter VMnet1" >$null 2>&1
             Start-Sleep -Seconds 1
-            $vm8After = (Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1).IPAddress
+            $vm8After = if ($vm8Adp) { (Get-NetIPAddress -InterfaceIndex $vm8Adp.ifIndex -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1).IPAddress } else { "" }
             $out.after.vmnet8Ip = [string]$vm8After
             $out.changes += "VMnet8:AutoHealed(192.168.$oct8.0/24->Host:$vm8After)"
         } else {

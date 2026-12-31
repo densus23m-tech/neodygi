@@ -222,7 +222,8 @@ try {
     if ($svDhcp -and $svNat) {
         $res.vmnetDhcpRun = ($svDhcp.Status -eq 'Running')
         $res.vmnetNatRun  = ($svNat.Status -eq 'Running')
-        $v8Obj = Get-NetIPAddress -InterfaceAlias "*VMnet8*" -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1
+        $v8Adp = Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Name -match 'VMnet8' -or $_.InterfaceDescription -match 'VMnet8' } | Select-Object -First 1
+        $v8Obj = if ($v8Adp) { Get-NetIPAddress -InterfaceIndex $v8Adp.ifIndex -AddressFamily IPv4 -EA SilentlyContinue | Select-Object -First 1 } else { $null }
         if ($v8Obj) { $res.vmnet8Ip = [string]$v8Obj.IPAddress }
         $ves8P = "HKLM:\SYSTEM\CurrentControlSet\Services\VMnetDHCP\Parameters\VirtualEthernetSegments\8"
         $res.vmnetConfOk = ((Test-Path "C:\ProgramData\VMware\vmnetdhcp.conf") -and (Test-Path "C:\ProgramData\VMware\vmnetnat.conf") -and (Test-Path $ves8P))
