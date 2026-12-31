@@ -275,36 +275,66 @@ End If
     Remove-Item -LiteralPath $stopBat, $launchVbs -Force -EA SilentlyContinue
 }
 
-# [3/4] Update displayName di file .vmx (untuk yg berubah nama) + Tulis ulang inventory.vmls & inventory_golden.vmls urut 1..18!
-Log "[3/4] Mengurutkan nama VM (VM 1..8, VM 9 TB, VM 10..17, VM 18 TB) di .vmx + inventory.vmls + inventory_golden.vmls..."
-foreach ($v in $orderedActive) {
-    if ($v.OldName -cne $v.NewName) {
-        try {
-            $vLines = [System.IO.File]::ReadAllLines($v.Path, $ansiEnc)
-            $outV = New-Object 'System.Collections.Generic.List[string]'
-            $foundDn = $false
-            foreach ($vl in $vLines) {
-                if ($vl -match '^\s*displayName\s*=') {
-                    $outV.Add('displayName = "' + $v.NewName + '"')
-                    $foundDn = $true
-                } else { $outV.Add($vl) }
+# [3/4] Untuk VM yg berubah nama (#10->VM 16, #11->VM 17, #22->VM 9 TB, #25->VM 18 TB):
+#       Matikan HANYA 4 VM tsb (agar cache displayName di RAM vmware-vmx.exe bersih 100%!) -> update .vmx + inventory.vmls + golden -> nyalakan ulang 4 VM tsb!
+#       14 VM lain 100% TETAP MENYALA NONSTOP!
+$renameTargets = @($orderedActive | Where-Object { $_.OldName -cne $_.NewName })
+Log "[3/4] Mengurutkan & mengunci permanen nama $($renameTargets.Count) VM di .vmx + inventory.vmls + inventory_golden.vmls (14 VM lain tetap jalan)..."
+
+$stoppedForRename = New-Object 'System.Collections.Generic.List[object]'
+if ($renameTargets.Count -gt 0) {
+    $runNow3 = Get-RunningVmxSet
+    $toStopRen = @($renameTargets | Where-Object { $runNow3.Contains($_.Path) })
+    if ($toStopRen.Count -gt 0) {
+        Log "      Mematikan sementara HANYA $($toStopRen.Count) VM yg ganti nama ($(($toStopRen | ForEach-Object { "$($_.OldName)->$($_.NewName)" }) -join ', '))..."
+        foreach ($rv in $toStopRen) {
+            $null = Invoke-Vmrun ("-T ws stop `"$($rv.Path)`" soft") 15000
+            $stoppedForRename.Add($rv)
+        }
+        Start-Sleep -Seconds 3
+        foreach ($rv in @($toStopRen | Where-Object { (Get-RunningVmxSet).Contains($_.Path) })) {
+            $null = Invoke-Vmrun ("-T ws stop `"$($rv.Path)`" hard") 15000
+        }
+        Start-Sleep -Seconds 2
+        # Bersihkan .lck / .vmss pada 4 VM yg sudah mati agar start bersih
+        foreach ($rv in $toStopRen) {
+            if (-not (Get-RunningVmxSet).Contains($rv.Path)) {
+                $vDir = Split-Path -Parent $rv.Path
+                foreach ($lf in @(Get-ChildItem -LiteralPath $vDir -Force -EA SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(lck|vmss|vmx~)$' })) {
+                    try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -EA SilentlyContinue } catch {}
+                }
             }
-            if (-not $foundDn) { $outV.Add('displayName = "' + $v.NewName + '"') }
-            [System.IO.File]::WriteAllLines($v.Path, $outV.ToArray(), $ansiEnc)
-            Log "  [VMX RENAME] #$($v.Slot): '$($v.OldName)' -> '$($v.NewName)'"
-        } catch {
-            Log "  [VMX RENAME WARN] #$($v.Slot): $($_.Exception.Message) (tetap diupdate di inventory.vmls)"
         }
     }
 }
 
 $vmxBeforeGui = (Get-RunningVmxSet).Count
-# Tutup GUI disconnect-safe (0% sentuh vmware-vmx.exe!)
+# Tutup GUI disconnect-safe (0% sentuh 14 vmware-vmx.exe yg tetap menyala!)
 foreach ($gp in @(Get-Process -Name "vmware" -EA SilentlyContinue)) { try { $null = $gp.CloseMainWindow() } catch {} }
 Start-Sleep -Seconds 3
 foreach ($gp in @(Get-Process -Name "vmware", "vmware-tray" -EA SilentlyContinue)) { try { Stop-Process -Id $gp.Id -Force -EA SilentlyContinue } catch {} }
 Start-Sleep -Seconds 1
 foreach ($rv in (Get-RunningVmxSet)) { $null = Clear-DeadVmwareGuiLock "$rv.lck" }
+
+# Tulis displayName baru ke .vmx SEKARANG saat 4 VM tsb mati & GUI tertutup (100% permanen, 0% ditimpa RAM!)
+foreach ($v in $renameTargets) {
+    try {
+        $vLines = [System.IO.File]::ReadAllLines($v.Path, $ansiEnc)
+        $outV = New-Object 'System.Collections.Generic.List[string]'
+        $foundDn = $false
+        foreach ($vl in $vLines) {
+            if ($vl -match '^\s*displayName\s*=') {
+                $outV.Add('displayName = "' + $v.NewName + '"')
+                $foundDn = $true
+            } else { $outV.Add($vl) }
+        }
+        if (-not $foundDn) { $outV.Add('displayName = "' + $v.NewName + '"') }
+        [System.IO.File]::WriteAllLines($v.Path, $outV.ToArray(), $ansiEnc)
+        Log "  [VMX RENAME OK] #$($v.Slot): '$($v.OldName)' -> '$($v.NewName)'"
+    } catch {
+        Log "  [VMX RENAME ERR] #$($v.Slot): $($_.Exception.Message)"
+    }
+}
 
 $f1Uuid = if ($folderUuids.ContainsKey("AKTIF 2R")) { $folderUuids["AKTIF 2R"] } else { "folder:52 11 22 33 44 55 66 77-88 99 aa bb cc dd ee 01" }
 $f2Uuid = if ($folderUuids.ContainsKey("CADANGAN")) { $folderUuids["CADANGAN"] } else { "folder:52 11 22 33 44 55 66 77-88 99 aa bb cc dd ee 02" }
@@ -386,6 +416,17 @@ $tmpInv = "$invPath.new_tmp"
 [System.IO.File]::WriteAllText($goldenInv, $newInvText, $ansiEnc)
 [System.IO.File]::WriteAllLines((Join-Path $hostDir "active_vms_snapshot.txt"), @($orderedActive | ForEach-Object { $_.Path }), (New-Object System.Text.UTF8Encoding($false)))
 Log "      [OK] inventory.vmls & inventory_golden.vmls diperbarui urut VM 1..18 (Running=$((Get-RunningVmxSet).Count)/$vmxBeforeGui)!"
+
+# Nyalakan ulang 4 VM yg baru ganti nama SEBELUM membuka GUI (sehingga vmware-vmx.exe memuat displayName BARU ke RAM!)
+if ($stoppedForRename.Count -gt 0) {
+    Log "[3B] Menyalakan kembali $($stoppedForRename.Count) VM dengan nama baru (nogui, jeda 4s/VM)..."
+    foreach ($rv in $stoppedForRename) {
+        $st = Invoke-Vmrun ("-T ws start `"$($rv.Path)`" nogui") 35000
+        Log "  [START-RENAMED] $($rv.NewName) (#$($rv.Slot)) -> ec=$($st.ExitCode)"
+        Start-Sleep -Seconds 4
+    }
+    Start-Sleep -Seconds 5
+}
 
 # [4/4] Buka ulang GUI 1 Jendela Penuh Small Thumbnails via OPEN_VM_V85.ps1 -FixViewOnly (0% restart VM!)
 $openVmLocal = Join-Path $hostDir "OPEN_VM_V85.ps1"
