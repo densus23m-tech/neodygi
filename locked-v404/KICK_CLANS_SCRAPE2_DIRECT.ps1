@@ -10,7 +10,8 @@ param(
     [ValidateSet("START", "STATUS", "CLEANUP")]
     [string]$Action = "START",
     [string]$ClansJsonB64 = "",
-    [string]$VmSlots = "1,2,4,5,8"
+    [string]$VmSlots = "4,2,6,1,5,8",
+    [switch]$ForceBorrow
 )
 
 $ErrorActionPreference = "Continue"
@@ -72,7 +73,10 @@ function Is-KodeFile([string]$n) {
 if ($Action -eq "STATUS") {
     $jobs = @()
     if (Test-Path -LiteralPath $stateFile) {
-        try { $jobs = @((Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8) | ConvertFrom-Json) } catch {}
+        try {
+            $rawSt = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8
+            $jobs = @(ConvertFrom-Json -InputObject $rawSt)
+        } catch {}
     }
     Log "=== KICK STATUS (Tracked=$($jobs.Count)) ==="
     foreach ($j in $jobs) {
@@ -94,62 +98,91 @@ if ($Action -eq "STATUS") {
 if ($Action -eq "CLEANUP") {
     $jobs = @()
     if (Test-Path -LiteralPath $stateFile) {
-        try { $jobs = @((Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8) | ConvertFrom-Json) } catch {}
+        try {
+            $rawSt = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8
+            $parsedSt = ConvertFrom-Json -InputObject $rawSt
+            $jobs = @($parsedSt)
+        } catch {}
     }
     $tmpEmpty = Join-Path $env:TEMP "s2_empty.tmp"
     [System.IO.File]::WriteAllText($tmpEmpty, "", [System.Text.Encoding]::ASCII)
+    $launchVbs2 = Join-Path $env:TEMP "s2_cleanup_launch.vbs"
+    [System.IO.File]::WriteAllText($launchVbs2, @'
+Set sh = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+Dim p1, p2
+p1 = "C:\Users\Administrator\Desktop\_Single X-Code AIO.lnk"
+p2 = "C:\Users\Administrator\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\_Single X-Code AIO.lnk"
+If fso.FileExists(p1) Then
+  sh.Run """" & p1 & """", 1, False
+ElseIf fso.FileExists(p2) Then
+  sh.Run """" & p2 & """", 1, False
+End If
+'@, [System.Text.Encoding]::ASCII)
     foreach ($j in $jobs) {
         $dir = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" listDirectoryInGuest `"$($j.vmx)`" `"C:\\`"") 10000
         foreach ($kf in @($dir.Out -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { Is-KodeFile $_ })) {
             $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" deleteFileInGuest `"$($j.vmx)`" `"C:\$kf`"") 10000
         }
         $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$tmpEmpty`" `"C:\IVOS OC SV0`"") 10000
-        $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$tmpEmpty`" `"C:\ID\idpw.txt`"") 10000
-        Log "[CLEANUP OK] $($j.vmName) ($($j.clan)) -> restored C:\IVOS OC SV0 & cleared idpw.txt"
+        $savedText = [string]$j.savedIdpw
+        if (-not [string]::IsNullOrWhiteSpace($savedText)) {
+            $tmpRest = Join-Path $env:TEMP ("s2_rest_idpw_" + $j.slot + ".txt")
+            [System.IO.File]::WriteAllText($tmpRest, $savedText, [System.Text.Encoding]::ASCII)
+            $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$tmpRest`" `"C:\ID\idpw.txt`"") 10000
+            Remove-Item -LiteralPath $tmpRest -Force -EA SilentlyContinue
+            $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$launchVbs2`" `"C:\Windows\Temp\s2_cleanup_launch.vbs`"") 10000
+            $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($j.vmx)`" -noWait -interactive `"C:\Windows\System32\wscript.exe`" //nologo `"C:\Windows\Temp\s2_cleanup_launch.vbs`"") 12000
+            Log "[CLEANUP OK] $($j.vmName) ($($j.clan)) -> restored C:\IVOS OC SV0 + restored pending OUT_CLAN idpw.txt & relaunched MCR!"
+        } else {
+            $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($j.vmx)`" `"$tmpEmpty`" `"C:\ID\idpw.txt`"") 10000
+            Log "[CLEANUP OK] $($j.vmName) ($($j.clan)) -> restored C:\IVOS OC SV0 & cleared idpw.txt"
+        }
     }
-    Remove-Item -LiteralPath $tmpEmpty -Force -EA SilentlyContinue
+    Remove-Item -LiteralPath $tmpEmpty, $launchVbs2 -Force -EA SilentlyContinue
     exit 0
 }
 
 # ACTION = START
 if ([string]::IsNullOrWhiteSpace($ClansJsonB64)) { Log "[ERROR] ClansJsonB64 wajib diisi!"; exit 1 }
-$clans = @([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ClansJsonB64)) | ConvertFrom-Json)
+$jsonStr = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ClansJsonB64))
+$parsedClans = ConvertFrom-Json -InputObject $jsonStr
+$clans = @($parsedClans)
+Log "Target Clans ($($clans.Count)): $((($clans | ForEach-Object { "$($_.clan)($($_.cmId))" }) -join ', '))"
 $prefSlots = @($VmSlots -split '[,\s]+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
 
 $runningVms = Get-RunningPbVms
 Log "Running PB VMs on PC SCRAPE 2: $($runningVms.Count) ($((($runningVms | ForEach-Object { $_.Name }) -join ', ')))"
 
-# Cari VM idle (tidak sedang menjalankan PB/MacroRecorder DAN tidak punya idpb: pending)
-$idleVms = New-Object 'System.Collections.Generic.List[object]'
+# Scan seluruh PB VM untuk memilih prioritas: 1) Idle total, 2) HasPendingIdpb=False, 3) PB=False (jika -ForceBorrow)
+$scanned = @()
 $orderedCands = @($runningVms | Sort-Object { $idx = [Array]::IndexOf($prefSlots, $_.Slot); if ($idx -ge 0) { $idx } else { 999 + $_.Slot } })
 foreach ($v in $orderedCands) {
     $pr = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" listProcessesInGuest `"$($v.Path)`"") 10000
     if ($pr.ExitCode -ne 0) { Log "  [SKIP] $($v.Name): Tools tidak merespon"; continue }
     $pbOn = ($pr.Out -match '(?i)PointBlank\.exe|ZLauncher\.exe')
     $mcrOn = ($pr.Out -match '(?i)MacroRecorder')
-    $idTxt = (Read-GuestIdpw $v.Path $v.Slot).Trim()
-    $hasPending = ($idTxt -match '(?i)idpb\s*:')
-    Log "  [SCAN] $($v.Name): PB=$pbOn MCR=$mcrOn HasPendingIdpb=$hasPending"
-    if (-not $pbOn -and -not $mcrOn -and -not $hasPending) {
-        $idleVms.Add($v)
-    }
+    $idRaw = Read-GuestIdpw $v.Path $v.Slot
+    $hasPending = ($idRaw -match '(?i)idpb\s*:')
+    $prio = if (-not $pbOn -and -not $mcrOn -and -not $hasPending) { 1 }
+            elseif (-not $pbOn -and -not $hasPending) { 2 }
+            elseif (-not $pbOn) { 3 }
+            else { 4 }
+    Log "  [SCAN] $($v.Name): Prio=$prio PB=$pbOn MCR=$mcrOn HasPendingIdpb=$hasPending"
+    $scanned += [PSCustomObject]@{ Vm = $v; Prio = $prio; PbOn = $pbOn; McrOn = $mcrOn; HasPending = $hasPending; SavedIdpw = $idRaw }
 }
 
-# Jika butuh lebih banyak VM, izinkan VM yg PB=False & MCR=False (bahkan jika ada sisa idpb lama yg sudah stop)
-if ($idleVms.Count -lt $clans.Count) {
-    foreach ($v in $orderedCands) {
-        if (($idleVms | Where-Object { $_.Slot -eq $v.Slot }).Count -gt 0) { continue }
-        $pr = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" listProcessesInGuest `"$($v.Path)`"") 10000
-        if ($pr.ExitCode -eq 0 -and $pr.Out -notmatch '(?i)PointBlank\.exe|ZLauncher\.exe|MacroRecorder') {
-            $idleVms.Add($v)
-        }
-    }
+$eligible = if ($ForceBorrow) {
+    @($scanned | Sort-Object Prio, { $idx = [Array]::IndexOf($prefSlots, $_.Vm.Slot); if ($idx -ge 0) { $idx } else { 999 } })
+} else {
+    @($scanned | Where-Object { $_.Prio -le 2 } | Sort-Object Prio)
 }
 
-if ($idleVms.Count -lt $clans.Count) {
-    Log "[ERROR] Hanya tersedia $($idleVms.Count) VM idle, butuh $($clans.Count) VM!"
+if ($eligible.Count -lt $clans.Count) {
+    Log "[ERROR] Hanya tersedia $($eligible.Count) VM eligible, butuh $($clans.Count) VM!"
     exit 1
 }
+$picked = @($eligible | Select-Object -First $clans.Count)
 
 $tmpEmpty = Join-Path $env:TEMP "s2_kick_code.tmp"
 [System.IO.File]::WriteAllText($tmpEmpty, "", [System.Text.Encoding]::ASCII)
@@ -191,8 +224,9 @@ End If
 $tracked = @()
 for ($i = 0; $i -lt $clans.Count; $i++) {
     $c = $clans[$i]
-    $v = $idleVms[$i]
-    Log "[LAUNCH $($i+1)/$($clans.Count)] Clan=$($c.clan) | CM=$($c.cmId) -> $($v.Name)"
+    $pick = $picked[$i]
+    $v = $pick.Vm
+    Log "[LAUNCH $($i+1)/$($clans.Count)] Clan=$($c.clan) | CM=$($c.cmId) -> $($v.Name) (Prio=$($pick.Prio), SavedIdpwLen=$($pick.SavedIdpw.Length))"
 
     # 1. Stop sisa proses + bersihkan kode lama di C:\
     $null = Invoke-Vmrun ("-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($v.Path)`" `"$stopBat`" `"C:\Windows\Temp\s2_kick_stop.bat`"") 10000
@@ -224,6 +258,7 @@ for ($i = 0; $i -lt $clans.Count; $i++) {
         slot      = $v.Slot
         vmName    = $v.Name
         vmx       = $v.Path
+        savedIdpw = $(if ($pick.HasPending) { $pick.SavedIdpw } else { "" })
         startedAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
     }
     Start-Sleep -Seconds 2
