@@ -85,32 +85,76 @@ foreach ($vr in @(Get-Process -Name "vmrun" -EA SilentlyContinue)) {
 $vmrun = Resolve-Vmrun
 if (-not $vmrun) { [Console]::WriteLine("[ERROR] vmrun.exe tidak ditemukan!"); exit 1 }
 
-# 2. Kumpulkan seluruh VM target dari inventory.vmls + yang sedang berjalan
+# 2. Kumpulkan seluruh VM target dari inventory.vmls (100% hormati folder CADANGAN + AutoBootFolders!) + yang sedang berjalan
+$s2HostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
+$s2PcName = ""
+$cfgAutoBootFolders = @()
+try {
+    $s2Cfg = Join-Path $s2HostDir "config.ini"
+    if (Test-Path -LiteralPath $s2Cfg) {
+        foreach ($cl in [System.IO.File]::ReadAllLines($s2Cfg, [System.Text.Encoding]::UTF8)) {
+            $tcl = $cl.Trim()
+            if ($tcl -match '^PcName\s*=\s*(.+)$') { $s2PcName = $Matches[1].Trim() }
+            elseif ($tcl -match '^AutoBootFolders\s*=\s*(.+)$') {
+                $cfgAutoBootFolders = @($Matches[1].Trim() -split '[,;|]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            }
+        }
+    }
+} catch {}
+
 $allSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $runSet = Get-RunningVmxSet
-foreach ($r in $runSet) { $null = $allSet.Add($r) }
+foreach ($r in $runSet) { $null = $allSet.Add([System.IO.Path]::GetFullPath($r)) }
 $invPath = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "VMware\inventory.vmls"
 if (Test-Path -LiteralPath $invPath) {
+    $invEntries = @{}
     foreach ($ln in [System.IO.File]::ReadAllLines($invPath, [System.Text.Encoding]::Default)) {
-        if ($ln -match '^\s*vmlist\d+\.config\s*=\s*"([^"]+\.vmx)"') {
-            $vp = $Matches[1].Trim() -replace '\\\\', '\'
-            if ($vp -notmatch '(?i)cadangan|master|backup|template|00' -and (Test-Path -LiteralPath $vp)) { $null = $allSet.Add($vp) }
+        if ($ln -match '^(vmlist\d+)\.([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$') {
+            $iid = $Matches[1]; $ik = $Matches[2]; $iv = $Matches[3]
+            if (-not $invEntries.ContainsKey($iid)) { $invEntries[$iid] = @{} }
+            $invEntries[$iid][$ik] = $iv
         }
+    }
+    $folderMap = @{}
+    foreach ($e in $invEntries.Values) {
+        $ec = [string]$e["config"]; $et = [string]$e["Type"]; $ei = [string]$e["ItemID"]; $ed = [string]$e["DisplayName"]; $eu = [string]$e["UUID"]
+        if (($et -eq "2" -or $ec -match '^folder' -or $eu -match '^folder:' -or -not $ec) -and $ei -and $ed) {
+            $folderMap[$ei] = $ed
+        }
+    }
+    $hasValidExplicit = $false
+    if ($cfgAutoBootFolders.Count -gt 0 -and $folderMap.Count -gt 0) {
+        foreach ($fnVal in $folderMap.Values) {
+            if ($cfgAutoBootFolders -contains $fnVal.Trim()) { $hasValidExplicit = $true; break }
+        }
+    }
+    $skippedCadangan = 0
+    foreach ($e in $invEntries.Values) {
+        $vp = ([string]$e["config"]).Trim() -replace '\\\\', '\'
+        if (-not $vp -or -not $vp.EndsWith(".vmx", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not (Test-Path -LiteralPath $vp)) { continue }
+        $pidVal = [string]$e["ParentID"]
+        $fName = if ($pidVal -and $folderMap.ContainsKey($pidVal)) { $folderMap[$pidVal].Trim() } else { "" }
+        if ($fName) {
+            if ($hasValidExplicit) {
+                if ($cfgAutoBootFolders -notcontains $fName) { $skippedCadangan++; continue }
+            } elseif ($fName -match '(?i)cadangan|backup|bak|off|mati|hapus|unused|arsip|nonaktif|old|rusak|master|template|sisa|sampah|out\s*clan') {
+                $skippedCadangan++; continue
+            }
+        } elseif ($folderMap.Count -gt 0) {
+            # Jika sudah ada folder aktif, VM tercecer di root diabaikan
+            $skippedCadangan++; continue
+        }
+        if ($vp -match '(?i)cadangan|master|backup|template') { $skippedCadangan++; continue }
+        $null = $allSet.Add([System.IO.Path]::GetFullPath($vp))
+    }
+    if ($skippedCadangan -gt 0) {
+        [Console]::WriteLine("[CADANGAN LOCK] $skippedCadangan VM di folder CADANGAN/non-aktif 100% DILEWATI (tidak akan dinyalakan)!")
     }
 }
 $allVms = @($allSet | Sort-Object { Get-VmxOrder $_ }, { $_ })
 
 # GUARD KHUSUS PC SCRAPE 2: jangan pernah menyalakan VM WEB idle (maks 10 VM dari scrape2_active_vms.json, default PB VM 1..8)!
-$s2HostDir = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "VMwareBot\Host"
-$s2PcName = ""
-try {
-    $s2Cfg = Join-Path $s2HostDir "config.ini"
-    if (Test-Path -LiteralPath $s2Cfg) {
-        foreach ($cl in [System.IO.File]::ReadAllLines($s2Cfg, [System.Text.Encoding]::UTF8)) {
-            if ($cl.Trim() -match '^PcName\s*=\s*(.+)$') { $s2PcName = $Matches[1].Trim(); break }
-        }
-    }
-} catch {}
 if (($s2PcName -match '(?i)\bSCRAPE\s*2\b') -or ($env:COMPUTERNAME -match '(?i)\bSCRAPE\s*2\b')) {
     $s2Allowed = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $s2Json = Join-Path $s2HostDir "scrape2_active_vms.json"

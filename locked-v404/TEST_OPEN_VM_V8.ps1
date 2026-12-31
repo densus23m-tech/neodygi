@@ -37,7 +37,7 @@ $currentUptimeSec = [int][Math]::Floor(([PbUptimeNative]::GetTickCount64()) / 10
 $effectiveUptimeSec = if ($InitialUptimeSec -ge 0) { $InitialUptimeSec } else { $currentUptimeSec }
 
 Write-Host "============================================================================" -ForegroundColor Cyan
-Write-Host "  BOT OPEN VM v9.4 (PC SCRAPE 2 SELECTIVE ACTIVE-VM GUARD + ANTI TYPE_ALREADY_EXISTS + GOLDEN INVENTORY GUARDIAN + 3 KONDISI)" -ForegroundColor Cyan
+Write-Host "  BOT OPEN VM v9.5 (AUTO-BOOT-FOLDERS CONFIG LOCK + PC SCRAPE 2 SELECTIVE GUARD + GOLDEN INVENTORY GUARDIAN + 3 KONDISI)" -ForegroundColor Cyan
 Write-Host "  Aturan Resmi Open Semua VM HANYA diizinkan saat:" -ForegroundColor Yellow
 Write-Host "    1) PC habis restart (CPU Up Time < ${MaxRebootUptimeSec} detik / 2 menit)" -ForegroundColor Yellow
 Write-Host "    2) Maintenance PB (MT_PB)" -ForegroundColor Yellow
@@ -3119,11 +3119,52 @@ public static class VmHybridOpenerV8
             }
         }
 
+        // Baca AutoBootFolders & AutoBootTargetVm dari Host\config.ini jika argumen tidak diisi eksplisit (kunci permanen 2R / 3R!)
+        bool foldersFromConfig = false;
+        try
+        {
+            string cfgIniPath = Path.Combine(hostDir, "config.ini");
+            if (File.Exists(cfgIniPath))
+            {
+                foreach (string rawCfg in File.ReadAllLines(cfgIniPath, Encoding.UTF8))
+                {
+                    string tc = rawCfg.Trim();
+                    if (string.IsNullOrEmpty(foldersArg))
+                    {
+                        Match mF = Regex.Match(tc, @"^AutoBootFolders\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+                        if (mF.Success && !string.IsNullOrWhiteSpace(mF.Groups[1].Value))
+                        {
+                            foldersArg = mF.Groups[1].Value.Trim();
+                            foldersFromConfig = true;
+                        }
+                    }
+                    if (targetVmArg <= 0)
+                    {
+                        Match mT = Regex.Match(tc, @"^AutoBootTargetVm\s*=\s*(\d+)$", RegexOptions.IgnoreCase);
+                        if (mT.Success)
+                        {
+                            int parsedT = 0;
+                            if (int.TryParse(mT.Groups[1].Value.Trim(), out parsedT) && parsedT > 0) targetVmArg = parsedT;
+                        }
+                    }
+                }
+                if (foldersFromConfig)
+                    Log("  [CONFIG LOCK] Memakai AutoBootFolders dari config.ini: '" + foldersArg + "'" + (targetVmArg > 0 ? (" | TargetVm=" + targetVmArg) : ""), ConsoleColor.Cyan);
+            }
+        }
+        catch { }
+
         List<FolderGroup> folders;
         List<VmItemInfo> rootVms;
         List<string> skipped;
         List<string> warnings;
         LoadStrictInventory(foldersArg, maxFoldersArg, targetVmArg, out folders, out rootVms, out skipped, out warnings);
+        if (foldersFromConfig && folders.Count == 0)
+        {
+            Log("  [CONFIG LOCK FALLBACK] AutoBootFolders='" + foldersArg + "' tidak ditemukan di inventory.vmls -> fallback mode standar (tetap 100% skip CADANGAN)!", ConsoleColor.Yellow);
+            foldersArg = "";
+            LoadStrictInventory(foldersArg, maxFoldersArg, targetVmArg, out folders, out rootVms, out skipped, out warnings);
+        }
 
         bool isVmw10 = (vmwMaj > 0 && vmwMaj <= 10);
         // SOP Owner: VMware 10 DIPAKSA 1 jendela penuh (100%) walaupun kebaca >=2 folder!
