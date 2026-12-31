@@ -98,8 +98,10 @@ $res = [ordered]@{
     vmMissingZLnk = @()
     vmBadZLnkName = @()
     vmNoMacro    = @()
+    vmMacroStalled = @()
     vmNoAgent    = @()
     vmNoPb       = @()
+    vmAuthErr    = @()
     vmIdError    = @()
     vmIdRed      = @()
     vmIdKelar    = @()
@@ -187,6 +189,7 @@ try {
     $res.overlayProcs = @(Get-Process -Name "NVIDIA Overlay","nvsphelper64" -EA SilentlyContinue).Count
     $res.chromeProcs  = @(Get-Process -Name "chrome" -EA SilentlyContinue).Count
     $cPol = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "BackgroundModeEnabled" -EA SilentlyContinue).BackgroundModeEnabled
+    if ($null -eq $cPol) { $cPol = (Get-ItemProperty -LiteralPath "HKCU:\SOFTWARE\Policies\Google\Chrome" -Name "BackgroundModeEnabled" -EA SilentlyContinue).BackgroundModeEnabled }
     if ($null -ne $cPol) { $res.chromeBgPol = [int]$cPol }
 } catch {}
 
@@ -453,12 +456,18 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
     foreach ($vr in $vmResults) {
         if (-not $vr.ok) {
             $res.vmFailed++
+            if ($vr.err -match 'empty passwords|Logon failure|credentials|Anonymous guest|Authentication') {
+                $res.vmAuthErr += $vr.vn
+            }
             if (-not $res.vmErrSample -and $vr.err) { $res.vmErrSample = "$($vr.vn): $($vr.err)" }
             continue
         }
         $res.vmChecked++
         if ($vr.pb -eq 1) { $res.vmPbOn++ } else { $res.vmNoPb += $vr.vn }
         if ($vr.macro -eq 1) { $res.vmMacroOn++ } else { $res.vmNoMacro += $vr.vn }
+        if ($vr.macro -eq 1 -and $vr.pb -eq 0 -and $vr.zl -eq 0 -and $vr.idStat -eq "ACTIVE") {
+            $res.vmMacroStalled += $vr.vn
+        }
         if ($vr.zl -eq 1) { $res.vmZLaunchOn++ }
         if ($vr.agent -eq 1) { $res.vmAgentOn++ } else { $res.vmNoAgent += $vr.vn }
         if ($vr.zlnk -eq 0) { $res.vmMissingZLnk += $vr.vn }
