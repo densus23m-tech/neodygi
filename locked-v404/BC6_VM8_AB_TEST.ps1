@@ -85,15 +85,13 @@ if ($Mode -eq "restore") {
     Copy-Item -LiteralPath $bak -Destination $vmx -Force
     Log "  Restored pristine VM 8.vmx from backup."
 } elseif ($Mode -eq "exp1") {
-    # D3D9Ex + GDI-Backend + SVGA Cap + 30 FPS FrameRateLimit + Lazy Creation
+    # D3D9Ex + SVGA Cap + 30 FPS FrameRateLimit + Lazy Creation (keep D3D-Backend enabled!)
     Set-VmxKey $lines "svga.autodetect" "FALSE"
     Set-VmxKey $lines "svga.numDisplays" "1"
     Set-VmxKey $lines "svga.maxWidth" "1024"
     Set-VmxKey $lines "svga.maxHeight" "768"
     Set-VmxKey $lines "svga.vramSize" "67108864"
     Set-VmxKey $lines "mks.d3d.use9Ex" "TRUE"
-    Set-VmxKey $lines "mks.enableD3DBackend" "FALSE"
-    Set-VmxKey $lines "mks.enableGDIBackend" "TRUE"
     Set-VmxKey $lines "svga.frameRateLimitUS" "33333"
     Set-VmxKey $lines "mks.maxRefreshRate" "30"
     Set-VmxKey $lines "mks.rateLimitedWindowMaxFPS" "15"
@@ -103,9 +101,9 @@ if ($Mode -eq "restore") {
     Set-VmxKey $lines "svga.lazyContextCreation" "TRUE"
     Set-VmxKey $lines "priority.ungrabbed" "normal"
     [System.IO.File]::WriteAllLines($vmx, $lines.ToArray(), [System.Text.Encoding]::ASCII)
-    Log "  Applied EXP1 (D3D9Ex + GDI-Backend + SVGA Cap + 30FPS + Lazy) to VM 8.vmx"
+    Log "  Applied EXP1 (D3D9Ex + SVGA Cap + 30FPS + Lazy) to VM 8.vmx"
 } elseif ($Mode -eq "exp2") {
-    # OpenGL Renderer (nvoglv64.dll) + GDI-Backend + SVGA Cap + 30 FPS
+    # OpenGL Renderer (nvoglv64.dll) + SVGA Cap + 30 FPS
     Set-VmxKey $lines "svga.autodetect" "FALSE"
     Set-VmxKey $lines "svga.numDisplays" "1"
     Set-VmxKey $lines "svga.maxWidth" "1024"
@@ -113,34 +111,31 @@ if ($Mode -eq "restore") {
     Set-VmxKey $lines "svga.vramSize" "67108864"
     Set-VmxKey $lines "mks.enableGLRenderer" "TRUE"
     Set-VmxKey $lines "mks.enableD3DRenderer" "FALSE"
-    Set-VmxKey $lines "mks.enableD3DBackend" "FALSE"
-    Set-VmxKey $lines "mks.enableGDIBackend" "TRUE"
+    Set-VmxKey $lines "mks.enableGLBackend" "TRUE"
     Set-VmxKey $lines "svga.frameRateLimitUS" "33333"
     Set-VmxKey $lines "mks.maxRefreshRate" "30"
     Set-VmxKey $lines "mks.rateLimitedWindowMaxFPS" "15"
     Set-VmxKey $lines "mks.thumb.updatePeriodSecs" "15"
     Set-VmxKey $lines "priority.ungrabbed" "normal"
     [System.IO.File]::WriteAllLines($vmx, $lines.ToArray(), [System.Text.Encoding]::ASCII)
-    Log "  Applied EXP2 (GLRenderer OpenGL + GDI-Backend + SVGA Cap + 30FPS) to VM 8.vmx"
+    Log "  Applied EXP2 (GLRenderer OpenGL + SVGA Cap + 30FPS) to VM 8.vmx"
 } elseif ($Mode -eq "exp3") {
-    # D3D9 + GDI-Backend + SVGA Cap + 20FPS (50000us) WITHOUT use9Ex (in case use9Ex helps or hurts)
+    # D3D9Ex + SVGA Cap + Aggressive 15FPS (66667us)
     Set-VmxKey $lines "svga.autodetect" "FALSE"
     Set-VmxKey $lines "svga.numDisplays" "1"
     Set-VmxKey $lines "svga.maxWidth" "1024"
     Set-VmxKey $lines "svga.maxHeight" "768"
     Set-VmxKey $lines "svga.vramSize" "67108864"
-    Set-VmxKey $lines "mks.d3d.use9Ex" "FALSE"
-    Set-VmxKey $lines "mks.enableD3DBackend" "FALSE"
-    Set-VmxKey $lines "mks.enableGDIBackend" "TRUE"
-    Set-VmxKey $lines "svga.frameRateLimitUS" "50000"
-    Set-VmxKey $lines "mks.maxRefreshRate" "20"
+    Set-VmxKey $lines "mks.d3d.use9Ex" "TRUE"
+    Set-VmxKey $lines "svga.frameRateLimitUS" "66667"
+    Set-VmxKey $lines "mks.maxRefreshRate" "15"
     Set-VmxKey $lines "mks.rateLimitedWindowMaxFPS" "10"
     Set-VmxKey $lines "mks.thumb.updatePeriodSecs" "15"
     Set-VmxKey $lines "priority.ungrabbed" "normal"
     [System.IO.File]::WriteAllLines($vmx, $lines.ToArray(), [System.Text.Encoding]::ASCII)
-    Log "  Applied EXP3 (D3D9 + GDI-Backend + SVGA Cap + 20FPS) to VM 8.vmx"
+    Log "  Applied EXP3 (D3D9Ex + SVGA Cap + 15FPS) to VM 8.vmx"
 } elseif ($Mode -eq "exp4") {
-    # OpenGL Renderer PURE (no frameRateLimitUS) to isolate GLRenderer vs FrameRateLimit!
+    # OpenGL Renderer PURE (no frameRateLimitUS)
     Set-VmxKey $lines "svga.autodetect" "FALSE"
     Set-VmxKey $lines "svga.numDisplays" "1"
     Set-VmxKey $lines "svga.maxWidth" "1024"
@@ -148,11 +143,10 @@ if ($Mode -eq "restore") {
     Set-VmxKey $lines "svga.vramSize" "67108864"
     Set-VmxKey $lines "mks.enableGLRenderer" "TRUE"
     Set-VmxKey $lines "mks.enableD3DRenderer" "FALSE"
-    Set-VmxKey $lines "mks.enableD3DBackend" "FALSE"
-    Set-VmxKey $lines "mks.enableGDIBackend" "TRUE"
+    Set-VmxKey $lines "mks.enableGLBackend" "TRUE"
     Set-VmxKey $lines "priority.ungrabbed" "normal"
     [System.IO.File]::WriteAllLines($vmx, $lines.ToArray(), [System.Text.Encoding]::ASCII)
-    Log "  Applied EXP4 (GLRenderer PURE + GDI-Backend + SVGA Cap) to VM 8.vmx"
+    Log "  Applied EXP4 (GLRenderer PURE + SVGA Cap) to VM 8.vmx"
 }
 
 # 3. Start VM 8
@@ -213,7 +207,7 @@ if ($vm8Pid -gt 0) {
     } catch { Log "  DLL read err: $($_.Exception.Message)" }
 }
 if (Test-Path -LiteralPath $vlog) {
-    Get-Content -LiteralPath $vlog -EA SilentlyContinue | Where-Object { $_ -match '(?i)Renderer|D3D-Backend|GDI-Backend|GL-Backend|use9Ex|Ignoring svga|SVGA: Number|Maximum display|WDDM|vm3d:|notEnumAndNoDefault|frameRateLimit|Error|Fail|Crash|Panic|OvhdUser_VmxMks' } | Select-Object -First 45 | ForEach-Object {
+    Get-Content -LiteralPath $vlog -EA SilentlyContinue | Where-Object { $_ -notmatch 'FileCreateDirectoryRetry|FileDeletionRetry|FileRemoveDirectoryRetry|ConfigDB:' -and $_ -match '(?i)Renderer|D3D-Backend|GDI-Backend|GL-Backend|use9Ex|Ignoring svga|SVGA: Number|Maximum display|WDDM|vm3d:|notEnumAndNoDefault|frameRateLimit|MKS-SLC|MKS-Render|svga3d|D3D9|OpenGL|GLRenderer' } | Select-Object -First 45 | ForEach-Object {
         Log ("  LOG: " + $_.Substring(0, [Math]::Min(185, $_.Length)))
     }
 }
@@ -283,7 +277,8 @@ for ($i = 1; $i -le 35; $i++) {
     if ($cAvg -ge 5.0) { $v8Spike.Add($v8); $ctSpike.Add($cAvg) }
     else { $v8Steady.Add($v8); $ctSteady.Add($cAvg) }
     $nv = ((nvidia-smi --query-gpu=utilization.gpu,memory.used,power.draw --format=csv,noheader,nounits 2>&1) | Select-Object -First 1)
-    Log ("  T#{0,2}: VM8({1})={2,5:N2}% | CTRL_AVG(VM2-7)={3,5:N2}% [min={4,4:N1} max={5,4:N1}] | diff={6,+5:N2}% | nv=({7})" -f $i, $Mode, $v8, $cAvg, $cMin, $cMax, ($v8 - $cAvg), $nv)
+    $dStr = ("{0:+0.00;-0.00;0.00}" -f ($v8 - $cAvg))
+    Log ("  T#{0,2}: VM8({1})={2,5:N2}% | CTRL_AVG(VM2-7)={3,5:N2}% [min={4,4:N1} max={5,4:N1}] | diff={6}% | nv=({7})" -f $i, $Mode, $v8, $cAvg, $cMin, $cMax, $dStr, $nv)
 }
 
 # 8. GPU MEMORY COMPARISON (VM 8 vs VM 2..7)
