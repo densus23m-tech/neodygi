@@ -99,6 +99,7 @@ $res = [ordered]@{
     vmBadZLnkName = @()
     vmNoMacro    = @()
     vmMacroStalled = @()
+    vmNoKode     = @()
     vmNoAgent    = @()
     vmNoPb       = @()
     vmAuthErr    = @()
@@ -467,6 +468,9 @@ tasklist /nh /fo csv >> C:\Windows\Temp\va.txt
         if ($vr.macro -eq 1) { $res.vmMacroOn++ } else { $res.vmNoMacro += $vr.vn }
         if ($vr.macro -eq 1 -and $vr.pb -eq 0 -and $vr.zl -eq 0 -and $vr.idStat -eq "ACTIVE") {
             $res.vmMacroStalled += $vr.vn
+        }
+        if (-not $vr.kode -and $vr.macro -eq 1 -and ($vr.idStat -in @("ACTIVE", "ALL_KELAR"))) {
+            $res.vmNoKode += $vr.vn
         }
         if ($vr.zl -eq 1) { $res.vmZLaunchOn++ }
         if ($vr.agent -eq 1) { $res.vmAgentOn++ } else { $res.vmNoAgent += $vr.vn }
