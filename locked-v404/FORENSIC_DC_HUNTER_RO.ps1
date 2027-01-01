@@ -109,11 +109,11 @@ function Analyze-VmScreen([string]$pngPath) {
 
         if ($info.tealDesk -ge 0.55) {
             $info.tag = "BLUE_DESKTOP"
-        } elseif ($info.darkCenter -ge 0.45 -and $okBtn -ge 180 -and $blueTxt -ge 35) {
+        } elseif ($info.darkCenter -ge 0.38 -and $okBtn -ge 140 -and $blueTxt -ge 25) {
             $info.tag = "NOTICE_BIRU"
-        } elseif ($info.darkCenter -ge 0.45 -and $okBtn -ge 180 -and $redTxt -ge 35) {
+        } elseif ($info.darkCenter -ge 0.38 -and $okBtn -ge 140 -and $redTxt -ge 25) {
             $info.tag = "NOTICE_MERAH"
-        } elseif ($info.darkCenter -ge 0.45 -and $okBtn -ge 180) {
+        } elseif ($info.darkCenter -ge 0.38 -and $okBtn -ge 140) {
             $info.tag = "NOTICE_MODAL"
         } elseif ($info.blackPct -ge 0.85) {
             $info.tag = "BLACK_SCREEN"
@@ -148,6 +148,7 @@ $res = [ordered]@{
     bcLogMTime = ""
     bcLogMsgs = @()
     bcLogTail = @()
+    crashTrace = ""
     pbRecentLogs = @()
     pingInetLoss = -1
     pingInetAvgMs = -1
@@ -178,6 +179,17 @@ try {
             $hits = @($lines | Where-Object { $_ -match '(?i)(MSGBOX|ilegal|virus|duplikasi|terputus|abnormal|hack|cheat|disconnect|notice|banned|suspend|kick|error)' } | Select-Object -Last 20)
             $res.bcLogMsgs = @($hits | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0,160) } else { $_ } })
             $res.bcLogTail = @($lines | Select-Object -Last 8 | ForEach-Object { if ($_.Length -gt 140) { $_.Substring(0,140) } else { $_ } })
+        }
+        $ctLog = Join-Path $pbDir "CrashTrace.log"
+        if (Test-Path -LiteralPath $ctLog) {
+            try {
+                $fsC = [System.IO.File]::Open($ctLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                $srC = New-Object System.IO.StreamReader($fsC)
+                $ctTxt = ($srC.ReadToEnd() -replace '\r?\n', ' | ').Trim()
+                $srC.Close(); $fsC.Close()
+                if ($ctTxt.Length -gt 200) { $ctTxt = $ctTxt.Substring(0, 200) }
+                $res.crashTrace = $ctTxt
+            } catch {}
         }
         $cutLog = (Get-Date).AddHours(-2)
         $res.pbRecentLogs = @(Get-ChildItem -LiteralPath $pbDir -Filter "*.log" -EA SilentlyContinue | Where-Object { $_.LastWriteTime -ge $cutLog } | ForEach-Object { "$($_.Name)($($_.Length)B,$($_.LastWriteTime.ToString('HH:mm:ss')))" })
@@ -257,10 +269,6 @@ if exist "C:\Ssc\LogPB.txt" (
     )
   )
 )
-echo ===AGENT_TAIL=== >> C:\Windows\Temp\f_ro.txt
-if exist "C:\VMQueueAgent\agent.log" (
-  powershell -NoP -C "Get-Content 'C:\VMQueueAgent\agent.log' -Tail 12" >> C:\Windows\Temp\f_ro.txt 2>nul
-)
 echo ===TASKS=== >> C:\Windows\Temp\f_ro.txt
 tasklist /v /fo csv | findstr /i "PointBlank MacroRecorder ZLauncher CB.exe BugTrap WerFault notepad VMQueueAgent" >> C:\Windows\Temp\f_ro.txt 2>nul
 '@
@@ -326,24 +334,33 @@ foreach ($m in $selected) {
                 elseif ($sec -eq "TASKS") { $vo.tasks += $t }
             }
         }
+        # Copy C:\VMQueueAgent\agent.log directly from guest (works on Win7/Tiny without guest PowerShell!)
+        $agLoc = Join-Path $tmpRoot "ag_$safe.log"
+        $rAg = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$($m.Vmx)`" `"C:\VMQueueAgent\agent.log`" `"$agLoc`"" 8000
+        if ($rAg.ec -eq 0 -and (Test-Path -LiteralPath $agLoc)) {
+            $vo.agentLog = @(Get-Content -LiteralPath $agLoc -Tail 10 -EA SilentlyContinue | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne "" })
+        }
     }
 
     if (($vo.kode -match '(?i)\bTB\d*\b') -or ($vo.disp -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])') -or ($vo.base -match '(?i)(^|[\s\-_|])TB\d*($|[\s\-_|])')) {
         $vo.role = "TB"
     }
 
-    # Immediate screen capture on Host (0% inside-guest load!)
+    # Immediate screen capture on Host (REQUIRES -gu/-gp for VMware Workstation!)
     $png0 = Join-Path $tmpRoot "scr_${safe}_0.png"
-    $rc = Invoke-Vmrun "-T ws captureScreen `"$($m.Vmx)`" `"$png0`"" 8000
+    $rc = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" captureScreen `"$($m.Vmx)`" `"$png0`"" 10000
     if ($rc.ec -eq 0 -and (Test-Path -LiteralPath $png0)) {
         $an = Analyze-VmScreen $png0
         $vo.screenTag = $an.tag
-        $vo.screenStats = "bTxt=$($an.blueTxt),rTxt=$($an.redTxt),ok=$($an.okBtn),dk=$($an.darkCenter),teal=$($an.tealDesk)"
+        $vo.screenStats = "$($an.w)x$($an.h),bTxt=$($an.blueTxt),rTxt=$($an.redTxt),ok=$($an.okBtn),dk=$($an.darkCenter),teal=$($an.tealDesk)"
         if ($an.cropB64) {
             $capturedImgFor[$m.Base] = $true
             Write-Output ("CAPTURE_IMG|{0}|{1}|{2}|{3}|{4}|{5}|{6}" -f $m.Base, $m.Disp, $vo.role, $vo.idUser, $an.tag, (Get-Date -Format "HH:mm:ss"), $an.cropB64)
         }
         Remove-Item -LiteralPath $png0 -Force -EA SilentlyContinue
+    } else {
+        $vo.screenTag = "CAP_ERR"
+        $vo.screenStats = "ec=$($rc.ec):$($rc.msg -replace '\r?\n',' ')"
     }
     $res.vms += $vo
 }
@@ -363,7 +380,7 @@ if ($WatchSec -gt 0 -and $selected.Count -gt 0) {
             $anyLeft = $true
             $safe = $m.Base -replace '[^A-Za-z0-9_-]', '_'
             $png = Join-Path $tmpRoot "scr_${safe}_${iter}.png"
-            $rc = Invoke-Vmrun "-T ws captureScreen `"$($m.Vmx)`" `"$png`"" 6000
+            $rc = Invoke-Vmrun "-T ws -gu Administrator -gp `"`" captureScreen `"$($m.Vmx)`" `"$png`"" 8000
             if ($rc.ec -eq 0 -and (Test-Path -LiteralPath $png)) {
                 $an = Analyze-VmScreen $png
                 if ($an.tag -in @("NOTICE_BIRU", "NOTICE_MERAH", "NOTICE_MODAL")) {
