@@ -299,14 +299,19 @@ if (Test-Path -LiteralPath $statusScript) {
     if (Test-Path -LiteralPath $logDir) {
       $latestLog = Get-ChildItem -LiteralPath $logDir -Filter "Log_*.txt" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
       if ($latestLog) {
-        $rawBytes = [System.IO.File]::ReadAllBytes($latestLog.FullName)
-        $txt = if ($rawBytes.Length -ge 2 -and $rawBytes[1] -eq 0) { [System.Text.Encoding]::Unicode.GetString($rawBytes) } else { [System.Text.Encoding]::UTF8.GetString($rawBytes) }
-        $logLines = ($txt -replace "`0", "") -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 }
-        for ($i = $logLines.Count - 1; $i -ge 0; $i--) {
-          if ($logLines[$i] -match 'ID Login Response\s*\((-?\d+)\).*?Cafe\s*:\s*(\d+).*?Using IP\s*:\s*([0-9.]+)') {
-            $res.logLoginCode = [int]$Matches[1]; $res.cafeId = $Matches[2]; $res.logUsingIp = $Matches[3]; break
+        try {
+          $fs = [System.IO.File]::Open($latestLog.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+          $ms = New-Object System.IO.MemoryStream
+          $fs.CopyTo($ms); $fs.Close()
+          $rawBytes = $ms.ToArray(); $ms.Close()
+          $txt = if ($rawBytes.Length -ge 2 -and $rawBytes[1] -eq 0) { [System.Text.Encoding]::Unicode.GetString($rawBytes) } else { [System.Text.Encoding]::UTF8.GetString($rawBytes) }
+          $logLines = ($txt -replace "`0", "") -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 }
+          for ($i = $logLines.Count - 1; $i -ge 0; $i--) {
+            if ($logLines[$i] -match 'ID Login Response\s*\((-?\d+)\).*?Cafe\s*:\s*(\d+).*?Using IP\s*:\s*([0-9.]+)') {
+              $res.logLoginCode = [int]$Matches[1]; $res.cafeId = $Matches[2]; $res.logUsingIp = $Matches[3]; break
+            }
           }
-        }
+        } catch {}
       }
     }
     if ($pUi) {

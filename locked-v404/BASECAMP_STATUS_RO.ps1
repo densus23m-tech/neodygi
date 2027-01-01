@@ -113,7 +113,10 @@ try {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
       if ($latestLog) {
         try {
-          $rawBytes = [System.IO.File]::ReadAllBytes($latestLog.FullName)
+          $fs = [System.IO.File]::Open($latestLog.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+          $ms = New-Object System.IO.MemoryStream
+          $fs.CopyTo($ms); $fs.Close()
+          $rawBytes = $ms.ToArray(); $ms.Close()
           $txt = if ($rawBytes.Length -ge 2 -and $rawBytes[1] -eq 0) {
             [System.Text.Encoding]::Unicode.GetString($rawBytes)
           } else {
