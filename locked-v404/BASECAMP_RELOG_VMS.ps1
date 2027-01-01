@@ -1,15 +1,16 @@
 ﻿<#
 .SYNOPSIS
-    BASECAMP_RELOG_VMS.ps1 v1.0 — Safe Staggered PB Relog (0 VM Reboot) for Basecamp Activation.
+    BASECAMP_RELOG_VMS.ps1 v1.1 — Fast Single-Pass Staggered PB Relog (0 VM Reboot) for Basecamp Activation.
     1) Verifies host's LIVE Public IP matches -ExpectedIp (1 network with Basecamp Representative PC).
        If mismatch -> HARD ABORT (0 VMs touched).
-    2) Inspects each running VM's PointBlank.exe start time & MacroRecorder.exe status (read-only).
-    3) Skips any VM whose PointBlank.exe ALREADY started AFTER -ActivatedSince (already has Basecamp!).
-    4) In -Mode RelogPb: relogs ONLY stale VMs in gentle waves (-BatchSize 2..3, -BatchDelaySec 35)
-       by closing PointBlank.exe / CB.exe (0 Windows VM reboot!) so MacroRecorder auto-relogs into PB
-       and picks up the BASE CAMP badge. If MacroRecorder is not running in a relogged VM, relaunches
-       it cleanly in Console Session 1.
-    5) Emits structured marker: BASECAMP_RELOG_JSON:{...}
+    2) Single-pass guest script per VM (JOB VMs first, TB VMs last):
+       - Reads PointBlank.exe CreationDate & MacroRecorder.exe status.
+       - If PointBlank.exe ALREADY started >= -ActivatedSince -> SKIP (ALREADY_BC).
+       - If PointBlank.exe started < -ActivatedSince -> closes PointBlank.exe/CB.exe (0 Windows VM reboot!)
+         so MacroRecorder auto-relogs PB & picks up BASE CAMP badge.
+       - If MacroRecorder was not running, relaunches it cleanly in Console Session 1 (/IT).
+    3) Staggers every -BatchSize relogged VMs with -BatchDelaySec pause so CPU/RAM/rooms stay rock-solid.
+    4) Emits structured marker: BASECAMP_RELOG_JSON:{...}
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -18,10 +19,9 @@ param(
     [ValidateSet("AuditOnly", "RelogPb")]
     [string]$Mode = "RelogPb",
     [int]$BatchSize = 3,
-    [int]$BatchDelaySec = 30,
+    [int]$BatchDelaySec = 20,
     [int]$MaxVmsToRelog = 0,
-    [switch]$ForceAll,
-    [switch]$VerifyFirstBatch
+    [switch]$ForceAll
 )
 
 $ErrorActionPreference = "Continue"
@@ -30,15 +30,15 @@ function Log($m) { Write-Output ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $
 
 $ExpectedIpClean = $ExpectedIp.Trim()
 $BatchSize = [math]::Max(1, [math]::Min(6, $BatchSize))
-$BatchDelaySec = [math]::Max(10, [math]::Min(120, $BatchDelaySec))
+$BatchDelaySec = [math]::Max(8, [math]::Min(120, $BatchDelaySec))
 
-# Parse ActivatedSince (WIB "yyyy-MM-dd HH:mm:ss"), default = 30 min ago if omitted
 $cutoffDt = (Get-Date).AddMinutes(-30)
 if ($ActivatedSince) {
     try { $cutoffDt = [DateTime]::ParseExact($ActivatedSince.Trim(), "yyyy-MM-dd HH:mm:ss", $null) } catch {
         try { $cutoffDt = [DateTime]::Parse($ActivatedSince.Trim()) } catch {}
     }
 }
+$cutoffStamp = $cutoffDt.ToString("yyyyMMddHHmmss")
 
 $summary = [ordered]@{
     ok = $true
@@ -56,7 +56,6 @@ $summary = [ordered]@{
     noPbRunningCount = 0
     guestUnreachableCount = 0
     macroRelaunchedCount = 0
-    verifiedNewPbCount = 0
     skippedReason = ""
     finishedAt = ""
 }
@@ -79,7 +78,7 @@ $summary.publicIp = $pubIp
 if (-not $pubIp) {
     $summary.ok = $false
     $summary.skippedReason = "PUBLIC_IP_CHECK_FAILED"
-    Log "ABORT|PUBLIC_IP_CHECK_FAILED (tidak dapat cek IP Publik — 0 VM disentuh)"
+    Log "ABORT|PUBLIC_IP_CHECK_FAILED (0 VM disentuh)"
     Emit-Summary
     exit 0
 }
@@ -88,7 +87,7 @@ if ($pubIp -ne $ExpectedIpClean) {
     $summary.ok = $false
     $summary.ipMatched = $false
     $summary.skippedReason = "IP_MISMATCH"
-    Log "ABORT|IP_MISMATCH|PublicIP=$pubIp != ExpectedBC=$ExpectedIpClean (PC ini TIDAK 1 jaringan dengan PC Perwakilan — 0 VM disentuh!)"
+    Log "ABORT|IP_MISMATCH|PublicIP=$pubIp != ExpectedBC=$ExpectedIpClean (0 VM disentuh!)"
     Emit-Summary
     exit 0
 }
@@ -142,7 +141,7 @@ if ($running.Count -eq 0) {
     exit 0
 }
 
-# Build VM list: JOB VMs first, TB VMs last (so room stays anchored during JOB relog!)
+# Order: JOB VMs first, TB VMs last (rooms stay anchored during JOB relog!)
 $vmInfos = New-Object 'System.Collections.Generic.List[object]'
 foreach ($vmx in $running) {
     $base = [System.IO.Path]::GetFileNameWithoutExtension($vmx)
@@ -159,16 +158,22 @@ foreach ($vmx in $running) {
 }
 $orderedVms = @($vmInfos | Sort-Object @{Expression={$_.IsTb}}, @{Expression={$_.Num}}, @{Expression={$_.Disp}})
 
-# Guest helper VBScript: reads PointBlank.exe CreationDate & MacroRecorder.exe count cleanly (instant, works on Win7/Win10 guest!)
 $tmpDir = Join-Path $env:TEMP ("bc_relog_" + (Get-Date -Format "yyyyMMdd_HHmmssfff"))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
-$probeVbs = @'
+# Single-pass guest VBScript: args = cutoffStamp mode(AuditOnly|RelogPb) force(0|1)
+$onePassVbs = @'
 On Error Resume Next
-Dim wmi, fso, ts, procs, p, pbStart, pbPid, mcrCnt, zCnt
+Dim wmi, fso, sh, ts, procs, p, pbStart, pbPid, mcrCnt, zCnt, cutoff, mode, forceAll, actionTaken, mcrLaunched
 Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh  = CreateObject("WScript.Shell")
+cutoff = "" : mode = "AuditOnly" : forceAll = "0"
+If WScript.Arguments.Count >= 1 Then cutoff = Trim(WScript.Arguments(0))
+If WScript.Arguments.Count >= 2 Then mode = Trim(WScript.Arguments(1))
+If WScript.Arguments.Count >= 3 Then forceAll = Trim(WScript.Arguments(2))
+
+pbStart = "" : pbPid = 0 : mcrCnt = 0 : zCnt = 0 : actionTaken = "NONE" : mcrLaunched = 0
 Set wmi = GetObject("winmgmts:\\.\root\cimv2")
-pbStart = "" : pbPid = 0 : mcrCnt = 0 : zCnt = 0
 If Err.Number = 0 Then
   Set procs = wmi.ExecQuery("SELECT Name, ProcessId, CreationDate FROM Win32_Process WHERE Name='PointBlank.exe' OR Name='MacroRecorder.exe' OR Name='MacroRecorder64.exe' OR Name='PBLauncher.exe' OR Name='ZLauncher.exe'")
   For Each p In procs
@@ -183,177 +188,132 @@ If Err.Number = 0 Then
     End If
   Next
 End If
-Set ts = fso.CreateTextFile("C:\Windows\Temp\_bc_probe.txt", True)
-ts.WriteLine "PB_PID=" & pbPid & "|PB_START=" & pbStart & "|MCR=" & mcrCnt & "|LNCH=" & zCnt
+
+If pbPid = 0 Then
+  If zCnt > 0 Then
+    actionTaken = "LAUNCHING"
+  Else
+    actionTaken = "NO_PB"
+  End If
+Else
+  Dim isStale : isStale = False
+  If forceAll = "1" Or Len(pbStart) <> 14 Or Len(cutoff) <> 14 Then
+    isStale = True
+  ElseIf StrComp(pbStart, cutoff, 1) < 0 Then
+    isStale = True
+  End If
+
+  If Not isStale Then
+    actionTaken = "ALREADY_BC"
+  ElseIf mode = "RelogPb" Then
+    sh.Run "cmd /c taskkill /F /IM PointBlank.exe /IM CB.exe /IM PBLauncher.exe /IM ZLauncher.exe >nul 2>&1", 0, True
+    actionTaken = "RELOGGED"
+    If mcrCnt = 0 Then
+      Dim lnk1, lnk2, trCmd
+      lnk1 = "C:\Users\Administrator\Desktop\_Single X-Code AIO.lnk"
+      lnk2 = "C:\Users\Administrator\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\_Single X-Code AIO.lnk"
+      trCmd = ""
+      If fso.FileExists(lnk1) Then
+        trCmd = "cmd /c start """" """ & lnk1 & """"
+      ElseIf fso.FileExists(lnk2) Then
+        trCmd = "cmd /c start """" """ & lnk2 & """"
+      End If
+      If Len(trCmd) > 0 Then
+        sh.Run "schtasks /Delete /TN _BcRelogMcrS1 /F >nul 2>&1", 0, True
+        sh.Run "schtasks /Create /TN _BcRelogMcrS1 /TR """ & Replace(trCmd, """", "\""") & """ /SC ONCE /ST 23:59 /RU Administrator /IT /F >nul 2>&1", 0, True
+        sh.Run "schtasks /Run /TN _BcRelogMcrS1 >nul 2>&1", 0, True
+        WScript.Sleep 1500
+        sh.Run "schtasks /Delete /TN _BcRelogMcrS1 /F >nul 2>&1", 0, True
+        mcrLaunched = 1
+      End If
+    End If
+  Else
+    actionTaken = "NEED_RELOG"
+  End If
+End If
+
+Set ts = fso.CreateTextFile("C:\Windows\Temp\_bc_onepass.txt", True)
+ts.WriteLine "ACT=" & actionTaken & "|PB_PID=" & pbPid & "|PB_START=" & pbStart & "|MCR=" & mcrCnt & "|MCR_L=" & mcrLaunched
 ts.Close
 '@
 
-$relogVbs = @'
-On Error Resume Next
-Dim sh
-Set sh = CreateObject("WScript.Shell")
-sh.Run "cmd /c taskkill /F /IM PointBlank.exe /IM CB.exe /IM PBLauncher.exe /IM ZLauncher.exe >nul 2>&1", 0, True
-'@
+$onePassHost = Join-Path $tmpDir "_bc_onepass.vbs"
+[System.IO.File]::WriteAllText($onePassHost, $onePassVbs, [System.Text.Encoding]::ASCII)
 
-$launchMcrVbs = @'
-On Error Resume Next
-Dim fso, sh, lnk1, lnk2
-Set fso = CreateObject("Scripting.FileSystemObject")
-Set sh = CreateObject("WScript.Shell")
-lnk1 = "C:\Users\Administrator\Desktop\_Single X-Code AIO.lnk"
-lnk2 = "C:\Users\Administrator\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\_Single X-Code AIO.lnk"
-If fso.FileExists(lnk1) Then
-  sh.Run """" & lnk1 & """", 1, False
-ElseIf fso.FileExists(lnk2) Then
-  sh.Run """" & lnk2 & """", 1, False
-End If
-'@
-
-$schMcrBat = @'
-@echo off
-schtasks /Delete /TN "_BcRelogMcrS1" /F >nul 2>&1
-schtasks /Create /TN "_BcRelogMcrS1" /TR "C:\Windows\System32\wscript.exe //nologo C:\Windows\Temp\_bc_launch_mcr.vbs" /SC ONCE /ST 23:59 /RU Administrator /IT /F >nul 2>&1
-schtasks /Run /TN "_BcRelogMcrS1" >nul 2>&1
-ping -n 3 127.0.0.1 >nul
-schtasks /Delete /TN "_BcRelogMcrS1" /F >nul 2>&1
-exit /b 0
-'@
-
-$probeHost = Join-Path $tmpDir "_bc_probe.vbs"
-$relogHost = Join-Path $tmpDir "_bc_relog.vbs"
-$launchHost = Join-Path $tmpDir "_bc_launch_mcr.vbs"
-$schHost = Join-Path $tmpDir "_bc_sch_mcr.bat"
-[System.IO.File]::WriteAllText($probeHost, $probeVbs, [System.Text.Encoding]::ASCII)
-[System.IO.File]::WriteAllText($relogHost, $relogVbs, [System.Text.Encoding]::ASCII)
-[System.IO.File]::WriteAllText($launchHost, $launchMcrVbs, [System.Text.Encoding]::ASCII)
-[System.IO.File]::WriteAllText($schHost, $schMcrBat, [System.Text.Encoding]::ASCII)
-
-function Probe-GuestPb([string]$vmxPath, [int]$idx) {
-    $c1 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$vmxPath`" `"$probeHost`" `"C:\Windows\Temp\_bc_probe.vbs`"" 10000
-    if ($c1.ExitCode -ne 0) { return [PSCustomObject]@{ Reachable = $false; PbPid = 0; PbStartDt = $null; Mcr = 0; Lnch = 0 } }
-    $r1 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$vmxPath`" `"C:\Windows\System32\wscript.exe`" //nologo C:\Windows\Temp\_bc_probe.vbs" 10000
-    $dst = Join-Path $tmpDir ("prb_" + $idx + ".txt")
-    $c2 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$vmxPath`" `"C:\Windows\Temp\_bc_probe.txt`" `"$dst`"" 10000
-    if ($c2.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dst)) {
-        return [PSCustomObject]@{ Reachable = $false; PbPid = 0; PbStartDt = $null; Mcr = 0; Lnch = 0 }
-    }
-    $line = ([System.IO.File]::ReadAllText($dst)).Trim()
-    $pbPid = 0; $pbStartDt = $null; $mcr = 0; $lnch = 0
-    if ($line -match 'PB_PID=(\d+)\|PB_START=([^|]*)\|MCR=(\d+)\|LNCH=(\d+)') {
-        $pbPid = [int]$Matches[1]
-        $rawDt = $Matches[2].Trim()
-        $mcr = [int]$Matches[3]
-        $lnch = [int]$Matches[4]
-        if ($rawDt.Length -eq 14) {
-            try { $pbStartDt = [DateTime]::ParseExact($rawDt, "yyyyMMddHHmmss", $null) } catch {}
-        }
-    }
-    return [PSCustomObject]@{ Reachable = $true; PbPid = $pbPid; PbStartDt = $pbStartDt; Mcr = $mcr; Lnch = $lnch }
-}
-
-# 3. Probe all running VMs to identify ONLY those needing PB relog
-$targets = New-Object 'System.Collections.Generic.List[object]'
+$forceFlag = if ($ForceAll) { "1" } else { "0" }
+$reloggedInWave = 0
+$waveNo = 1
 $idx = 0
+
 foreach ($vm in $orderedVms) {
     $idx++
-    $pr = Probe-GuestPb $vm.Vmx $idx
-    if (-not $pr.Reachable) {
+    $effectiveMode = $Mode
+    if ($Mode -eq "RelogPb" -and $MaxVmsToRelog -gt 0 -and $summary.reloggedCount -ge $MaxVmsToRelog) {
+        $effectiveMode = "AuditOnly"
+    }
+
+    $c1 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($vm.Vmx)`" `"$onePassHost`" `"C:\Windows\Temp\_bc_onepass.vbs`"" 10000
+    if ($c1.ExitCode -ne 0) {
         $summary.guestUnreachableCount++
         Log "  [UNREACH] $($vm.Disp)"
         continue
     }
-    if ($pr.PbPid -eq 0) {
-        $summary.noPbRunningCount++
-        if ($pr.Lnch -gt 0) {
-            Log "  [LAUNCHING] $($vm.Disp) (sedang buka PB — otomatis kena BC)"
-            $summary.alreadyBcCount++
-        } else {
-            Log "  [NO_PB] $($vm.Disp) (MCR=$($pr.Mcr))"
-        }
+    $r1 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($vm.Vmx)`" `"C:\Windows\System32\wscript.exe`" //nologo C:\Windows\Temp\_bc_onepass.vbs $cutoffStamp $effectiveMode $forceFlag" 12000
+    $dst = Join-Path $tmpDir ("res_" + $idx + ".txt")
+    $c2 = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromGuestToHost `"$($vm.Vmx)`" `"C:\Windows\Temp\_bc_onepass.txt`" `"$dst`"" 10000
+    if ($c2.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dst)) {
+        $summary.relogFailedCount++
+        Log "  [READ_ERR] $($vm.Disp)"
         continue
     }
-    $isStale = $ForceAll -or ($null -eq $pr.PbStartDt) -or ($pr.PbStartDt -lt $cutoffDt)
-    if ($isStale) {
-        $summary.needRelogCount++
-        $targets.Add([PSCustomObject]@{ Vm = $vm; Probe = $pr })
-        $stStr = if ($pr.PbStartDt) { $pr.PbStartDt.ToString("HH:mm:ss") } else { "?" }
-        Log "  [NEED_RELOG] $($vm.Disp) | PB_Start=$stStr (< $($cutoffDt.ToString('HH:mm:ss'))) | MCR=$($pr.Mcr)"
-    } else {
-        $summary.alreadyBcCount++
-        Log "  [ALREADY_BC] $($vm.Disp) | PB_Start=$($pr.PbStartDt.ToString('HH:mm:ss')) (>= $($cutoffDt.ToString('HH:mm:ss')))"
+    $line = ([System.IO.File]::ReadAllText($dst)).Trim()
+    $act = "UNKNOWN"; $pbStart = ""; $mcr = 0; $mcrL = 0
+    if ($line -match 'ACT=([^|]+)\|PB_PID=(\d+)\|PB_START=([^|]*)\|MCR=(\d+)\|MCR_L=(\d+)') {
+        $act = $Matches[1].Trim()
+        $pbStart = $Matches[3].Trim()
+        $mcr = [int]$Matches[4]
+        $mcrL = [int]$Matches[5]
     }
-}
+    $stFmt = if ($pbStart.Length -eq 14) { "$($pbStart.Substring(8,2)):$($pbStart.Substring(10,2)):$($pbStart.Substring(12,2))" } else { "-" }
 
-Log "SCAN_SUMMARY: Running=$($summary.totalRunningVms) AlreadyBC=$($summary.alreadyBcCount) NeedRelog=$($summary.needRelogCount) NoPB=$($summary.noPbRunningCount) Unreach=$($summary.guestUnreachableCount)"
-
-if ($Mode -eq "AuditOnly" -or $targets.Count -eq 0) {
-    try { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-    Emit-Summary
-    exit 0
-}
-
-# 4. Execute Gentle Staggered PB Relog ONLY on stale VMs
-$effectiveTargets = if ($MaxVmsToRelog -gt 0 -and $targets.Count -gt $MaxVmsToRelog) {
-    @($targets | Select-Object -First $MaxVmsToRelog)
-} else {
-    @($targets)
-}
-
-$totalWaves = [math]::Ceiling($effectiveTargets.Count / $BatchSize)
-$firstWaveVms = @()
-
-for ($w = 0; $w -lt $totalWaves; $w++) {
-    $start = $w * $BatchSize
-    $end = [math]::Min($start + $BatchSize - 1, $effectiveTargets.Count - 1)
-    $wave = $effectiveTargets[$start..$end]
-    Log ("--- WAVE {0}/{1} ({2} VM) ---" -f ($w + 1), $totalWaves, $wave.Count)
-    foreach ($item in $wave) {
-        $vm = $item.Vm
-        $pr = $item.Probe
-        $cp = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($vm.Vmx)`" `"$relogHost`" `"C:\Windows\Temp\_bc_relog.vbs`"" 10000
-        if ($cp.ExitCode -ne 0) {
-            $summary.relogFailedCount++
-            Log "  [FAIL_COPY] $($vm.Disp)"
-            continue
+    switch ($act) {
+        "ALREADY_BC" {
+            $summary.alreadyBcCount++
+            Log "  [ALREADY_BC] $($vm.Disp) | PB_Start=$stFmt"
         }
-        $rk = Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($vm.Vmx)`" `"C:\Windows\System32\wscript.exe`" //nologo C:\Windows\Temp\_bc_relog.vbs" 12000
-        if ($rk.ExitCode -eq 0) {
+        "LAUNCHING" {
+            $summary.alreadyBcCount++
+            $summary.noPbRunningCount++
+            Log "  [LAUNCHING]  $($vm.Disp)"
+        }
+        "NO_PB" {
+            $summary.noPbRunningCount++
+            Log "  [NO_PB]      $($vm.Disp) | MCR=$mcr"
+        }
+        "NEED_RELOG" {
+            $summary.needRelogCount++
+            Log "  [NEED_RELOG] $($vm.Disp) | PB_Start=$stFmt"
+        }
+        "RELOGGED" {
+            $summary.needRelogCount++
             $summary.reloggedCount++
-            Log "  [RELOG_SENT] $($vm.Disp) (PointBlank.exe ditutup -> auto-relog via Macro)"
-            if ($w -eq 0) { $firstWaveVms += $vm }
-            # If MacroRecorder was NOT running, relaunch it safely in Session 1!
-            if ($pr.Mcr -eq 0) {
-                Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($vm.Vmx)`" `"$launchHost`" `"C:\Windows\Temp\_bc_launch_mcr.vbs`"" 10000 | Out-Null
-                Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" copyFileFromHostToGuest `"$($vm.Vmx)`" `"$schHost`" `"C:\Windows\Temp\_bc_sch_mcr.bat`"" 10000 | Out-Null
-                Invoke-VmrunProc "-T ws -gu Administrator -gp `"`" runProgramInGuest `"$($vm.Vmx)`" `"C:\Windows\System32\cmd.exe`" /c C:\Windows\Temp\_bc_sch_mcr.bat" 15000 | Out-Null
-                $summary.macroRelaunchedCount++
-                Log "  [MCR_LAUNCH] $($vm.Disp) (MacroRecorder sempat mati -> dinyalakan di Session 1)"
+            if ($mcrL -gt 0) { $summary.macroRelaunchedCount++ }
+            $reloggedInWave++
+            Log "  [RELOGGED W$waveNo] $($vm.Disp) | oldPB=$stFmt | MCR=$mcr$(if($mcrL -gt 0){' (MCR relaunched)'})"
+            if ($reloggedInWave -ge $BatchSize -and $idx -lt $orderedVms.Count) {
+                Log "  --- Jeda gelombang W$waveNo ($BatchDelaySec dtk) agar PB login ulang mulus ---"
+                Start-Sleep -Seconds $BatchDelaySec
+                $reloggedInWave = 0
+                $waveNo++
             }
-        } else {
-            $summary.relogFailedCount++
-            Log "  [FAIL_EXEC] $($vm.Disp) (Exit=$($rk.ExitCode))"
         }
-    }
-    if ($w -lt ($totalWaves - 1)) {
-        Start-Sleep -Seconds $BatchDelaySec
-    }
-}
-
-# Optional quick verification of Wave 1 (used for canary test to confirm PB relaunched with fresh StartTime!)
-if ($VerifyFirstBatch -and $firstWaveVms.Count -gt 0) {
-    Log "Menunggu 40 detik untuk verifikasi Wave 1 sudah auto-login PB baru..."
-    Start-Sleep -Seconds 40
-    $vIdx = 900
-    foreach ($vm in $firstWaveVms) {
-        $vIdx++
-        $vPr = Probe-GuestPb $vm.Vmx $vIdx
-        $stStr = if ($vPr.PbStartDt) { $vPr.PbStartDt.ToString("HH:mm:ss") } else { "NONE" }
-        $isFresh = ($vPr.PbPid -gt 0 -and $null -ne $vPr.PbStartDt -and $vPr.PbStartDt -ge $cutoffDt)
-        if ($isFresh) { $summary.verifiedNewPbCount++ }
-        Log "  [VERIFY] $($vm.Disp) | PB_PID=$($vPr.PbPid) | PB_Start=$stStr | LNCH=$($vPr.Lnch) | MCR=$($vPr.Mcr) | FreshBC=$isFresh"
+        default {
+            $summary.relogFailedCount++
+            Log "  [ERR] $($vm.Disp) | raw=$line"
+        }
     }
 }
 
 try { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-Log "DONE: Relogged=$($summary.reloggedCount)/$($summary.needRelogCount) AlreadyBC=$($summary.alreadyBcCount) Failed=$($summary.relogFailedCount)"
+Log "DONE: Relogged=$($summary.reloggedCount)/$($summary.needRelogCount) AlreadyBC=$($summary.alreadyBcCount) NoPB=$($summary.noPbRunningCount) Unreach=$($summary.guestUnreachableCount) Failed=$($summary.relogFailedCount)"
 Emit-Summary
