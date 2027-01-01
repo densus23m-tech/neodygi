@@ -57,6 +57,38 @@ if (-not (Test-Path -LiteralPath $bak)) {
     Log "  Using existing pristine backup: $bak"
 }
 
+# 1b. Pre-stop 20s live A/B check of CURRENT VM 8 vs VM 2..7 (captures settled in-match stats!)
+if ($Mode -eq "exp2" -or $Mode -eq "restore") {
+    Log "`n--- [0] PRE-STOP 20s SETTLED IN-MATCH CHECK OF CURRENT VM 8 vs VM 2..7 ---"
+    $cur8 = Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue | Where-Object { $_.CommandLine -like '*\VM 8\VM 8.vmx*' } | Select-Object -First 1
+    $ctrl0 = @{}
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -EA SilentlyContinue)) {
+        if ([string]$p.CommandLine -match '\\(VM\s*[2-7])\\') { $ctrl0[[int]$p.ProcessId] = $Matches[1] }
+    }
+    if ($cur8 -and $ctrl0.Count -gt 0) {
+        $c8id = [int]$cur8.ProcessId
+        $glPre = Run-Vmrun "-T ws -gu Administrator -gp `"`" listProcessesInGuest `"$vmx`"" 10000
+        $pbPre = ($glPre -split "`r?`n" | Where-Object { $_ -match 'PointBlank\.exe' } | Select-Object -First 1)
+        Log ("  Pre-check VM 8 PID=$c8id | Guest PB: " + $(if($pbPre){$pbPre.Trim()}else{"NONE"}))
+        if ($pbPre -match 'pid=(\d+)') {
+            $gpid0 = $Matches[1]
+            $ev0 = @(Get-Content "C:\Zepetto\PointBlank ID\BC.log" -Tail 500 -EA SilentlyContinue | Where-Object { $_ -match "\[p$gpid0\]" -and $_ -match 'PHASE|FPSLOG|PRESTART|RESPAWN|NetThrow|EndBattle|OnLoad' } | Select-Object -Last 6)
+            Log "  Pre-check VM 8 BC.log events (count=$($ev0.Count)):"
+            foreach ($e in $ev0) { Log ("    " + $e.Substring(0, [Math]::Min(150, $e.Length))) }
+        }
+        $p8s = New-Object System.Collections.Generic.List[double]; $pCs = New-Object System.Collections.Generic.List[double]
+        for ($i = 1; $i -le 20; $i++) {
+            $c = (Get-Counter "\GPU Engine(*engtype_3D)\Utilization Percentage" -SampleInterval 1 -MaxSamples 1 -EA SilentlyContinue).CounterSamples
+            $bm = @{}; foreach ($s in $c) { if ($s.CookedValue -gt 0.01 -and $s.Path -match 'pid_(\d+)_') { $bm[[int]$Matches[1]] = [double]$bm[[int]$Matches[1]] + $s.CookedValue } }
+            $v8 = [double]$bm[$c8id]; $csum = 0.0; foreach ($k in $ctrl0.Keys) { $csum += [double]$bm[$k] }; $cavg = $csum / $ctrl0.Count
+            $p8s.Add($v8); $pCs.Add($cavg)
+            Log ("  PRE#{0,2}: VM8={1,5:N2}% | CTRL(VM2-7)={2,5:N2}% | diff={3}%" -f $i, $v8, $cavg, ("{0:+0.00;-0.00;0.00}" -f ($v8-$cavg)))
+        }
+        $m8 = ($p8s | Measure-Object -Average -Maximum); $mC = ($pCs | Measure-Object -Average -Maximum)
+        Log ("  PRE SUMMARY (20s): VM8_Avg={0:N2}% (max={1:N2}%) vs CTRL_Avg={2:N2}% (max={3:N2}%)" -f $m8.Average, $m8.Maximum, $mC.Average, $mC.Maximum)
+    }
+}
+
 # 2. Stop VM 8 cleanly (hard stop if soft takes >6s)
 Log "`n--- [1] STOPPING VM 8 & APPLYING MODE=$Mode ---"
 $stOut = Run-Vmrun "-T ws stop `"$vmx`" hard" 15000
@@ -190,10 +222,10 @@ for ($s = 1; $s -le 24; $s++) {
         foreach ($x in $cs) { $d8 += ($x.CookedValue / 1MB) }
     }
     Log ("  +{0,3}s | QA={1} Macro={2} PB={3} | VM8_DedVRAM={4:N1}MB" -f $el, $hasQa, $hasMac, $hasPb, $d8)
-    if ($hasPb -and $d8 -ge 70.0) {
+    if ($hasPb -and $d8 -ge 40.0) {
         $pbReady = $true
-        Log "  PB 3D is ACTIVE in VM 8! Waiting 25s for VM 8 to join Room 1 match..."
-        Start-Sleep -Seconds 25
+        Log "  PB 3D is ACTIVE in VM 8! Waiting 50s for VM 8 to finish loading & join Room 1 match..."
+        Start-Sleep -Seconds 50
         break
     }
 }
